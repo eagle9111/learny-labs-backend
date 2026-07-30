@@ -1,44 +1,106 @@
+import logging
+import requests
 import pycountry
+from sqlalchemy.orm import Session
+from app.models.project import CurriculumOption
 
-def get_all_countries():
+logger = logging.getLogger(__name__)
+
+def seed_curriculum_options(db: Session):
     """
-    Returns list of all global countries formatted without emojis for enterprise UI.
-    Priority educational curriculums are placed at the top.
+    Seeds the curriculum_options table by fetching global country data from the RestCountries API.
+    Falls back to pycountry database if the API is offline.
     """
+    # Check if we already have records
+    count = db.query(CurriculumOption).count()
+    if count > 0:
+        return
+
+    logger.info("Seeding curriculum options...")
     countries = []
 
-    priority_map = {
-        "saudi": "Saudi Arabia (المنهج السعودي)",
-        "egyptian": "Egypt (المنهج المصري)",
-        "emirati": "United Arab Emirates (المنهج الإماراتي)",
-        "american": "United States (American Curriculum)",
-        "british": "United Kingdom (British Curriculum)"
-    }
-
-    # Add priority curriculum countries first
-    for code, name in priority_map.items():
-        countries.append({
-            "code": code,
-            "name": name,
-            "label": name
-        })
-
+    api_success = False
     try:
-        sorted_countries = sorted(list(pycountry.countries), key=lambda c: c.name)
-        for c in sorted_countries:
-            code = getattr(c, "alpha_2", "").lower()
-            name = getattr(c, "name", "")
-            
-            # Skip if already added in priority list
-            if code in ["sa", "eg", "ae", "us", "gb"]:
-                continue
+        # Use a real user agent to prevent Cloudflare/WAF block
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+        }
+        response = requests.get("https://restcountries.com/v3.1/all", headers=headers, timeout=5.0)
+        if response.status_code == 200:
+            api_data = response.json()
+            if isinstance(api_data, list):
+                api_countries = []
+                for item in api_data:
+                    if isinstance(item, dict):
+                        name_dict = item.get("name", {})
+                        common_name = name_dict.get("common", "")
+                        code = item.get("cca2", "").lower()
+                        if common_name and code:
+                            api_countries.append((code, common_name))
+                
+                # Sort alphabetically by common name
+                api_countries.sort(key=lambda x: x[1])
 
-            countries.append({
-                "code": code,
-                "name": name,
-                "label": name
-            })
-    except Exception:
-        pass
+                for code, name in api_countries:
+                    countries.append({
+                        "code": code,
+                        "name": name,
+                        "label": name,
+                        "is_priority": False
+                    })
+                api_success = True
+            else:
+                logger.warning("REST Countries API did not return a list. Response: %s", api_data)
+    except Exception as e:
+        logger.warning(f"Failed to fetch countries from REST Countries API: {e}. Falling back to pycountry.")
 
-    return countries
+    if not api_success:
+        try:
+            sorted_countries = sorted(list(pycountry.countries), key=lambda c: c.name)
+            for c in sorted_countries:
+                code = getattr(c, "alpha_2", "").lower()
+                name = getattr(c, "name", "")
+                if code and name:
+                    countries.append({
+                        "code": code,
+                        "name": name,
+                        "label": name,
+                        "is_priority": False
+                    })
+        except Exception as e:
+            logger.error(f"Failed to load fallback pycountry data: {e}")
+
+    # Bulk insert
+    for c in countries:
+        db_option = CurriculumOption(
+            code=c["code"],
+            name=c["name"],
+            label=c["label"],
+            is_priority=c["is_priority"]
+        )
+        db.add(db_option)
+    
+    try:
+        db.commit()
+        logger.info(f"Successfully seeded {len(countries)} curriculum options.")
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Failed to commit curriculum options: {e}")
+
+def get_db_curriculum_options(db: Session):
+    """
+    Retrieves all curriculum options from the database.
+    Options are returned sorted by label.
+    """
+    # Try fetching from DB
+    options = db.query(CurriculumOption).all()
+    
+    if not options:
+        # If DB is empty, run seeder first
+        seed_curriculum_options(db)
+        options = db.query(CurriculumOption).all()
+    
+    # Sort alphabetically by label
+    options.sort(key=lambda o: o.label.lower())
+    
+    return options

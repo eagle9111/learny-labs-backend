@@ -4,7 +4,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import logging
 
 # Set up a basic logger for the application
-logger = logging.getLogger("bloom")
+logger = logging.getLogger("learny_labs")
 logging.basicConfig(level=logging.INFO)
 
 def setup_exception_handlers(app: FastAPI):

@@ -54,30 +54,25 @@ async def stream_classroom_chat_interaction(
         )
 
     from app.models.session_memory import SessionMemory
-    from app.services.agent.question_analyzer_service import question_analyzer_service
 
     # Retrieve or create session memory context
     session_memory = db.query(SessionMemory).filter(SessionMemory.session_id == db_session.id).first()
     if not session_memory:
         session_memory = SessionMemory(
             session_id=db_session.id,
-            topics_mastered="Initial introduction to " + (db_session.learning_goal or "subject"),
-            topics_pending=db_session.learning_goal or "Core principles",
+            topics_mastered="Initial introduction to " + (db_session.project.learning_goal or "subject") if db_session.project else "Initial introduction to subject",
+            topics_pending=db_session.project.learning_goal or "Core principles" if db_session.project else "Core principles",
             summary="New session started."
         )
         db.add(session_memory)
         db.commit()
         db.refresh(session_memory)
 
-    # Retrieve or create question analyzer for this session
-    question_analyzer = question_analyzer_service.get_or_create_analyzer(db, db_session)
-
     # Build context-aware system instruction dynamically using TutorPromptBuilder
     system_instruction = tutor_prompt_builder.build_classroom_prompt(
         session=db_session,
         memory=session_memory,
-        analyzer=question_analyzer,
-        documents=getattr(db_session, 'documents', None)
+        documents=getattr(db_session.project, 'documents', None) if db_session.project else None
     )
 
     tools = get_tutor_agent_tools()
@@ -93,4 +88,3 @@ async def stream_classroom_chat_interaction(
         ),
         media_type="text/event-stream"
     )
-

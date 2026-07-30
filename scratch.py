@@ -1,6 +1,6 @@
 import urllib.parse
 
-secure_url = "https://res.cloudinary.com/demo/image/upload/v1234/bloom_sessions/my%20test%20image.png"
+secure_url = "https://res.cloudinary.com/demo/image/upload/v1234/learny_labs_sessions/my%20test%20image.png"
 parts = secure_url.split('/upload/')
 path = parts[1]
 if path.startswith('v') and '/' in path:

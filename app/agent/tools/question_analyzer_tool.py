@@ -7,25 +7,21 @@ from google.genai import types
 
 QUESTION_ANALYZER_TOOL_DECLARATION = types.FunctionDeclaration(
     name="record_question_analysis",
-    description="Records and updates the session scope table with the determined subject, grade level, curriculum, and main learning objectives.",
+    description="Records and updates the session scope table with the determined subject, grade level, and curriculum.",
     parameters=types.Schema(
         type=types.Type.OBJECT,
         properties={
             "subject": types.Schema(
                 type=types.Type.STRING,
-                description="The academic subject. MUST be one of: reading, writing, spelling, social_studies, art, math, science, physics, chemistry, biology, history, geography, english, arabic, computer_science, calculus, linear_algebra, mechanics, thermodynamics, organic_chemistry, biochemistry, economics, psychology, literature, medicine, engineering, vocational_training, accounting, business_administration, marketing, web_development, programming, other, general."
+                description="The academic subject (e.g. Mathematics, Calculus, Organic Chemistry, World History)."
             ),
             "grade_level": types.Schema(
                 type=types.Type.STRING,
-                description="The student's grade level. MUST be one of: elementary, middle_school, high_school, institute, university."
+                description="The student's grade level. Must be one of: Grade 1, Grade 2, ..., Grade 12, University, Institute."
             ),
             "curriculum": types.Schema(
                 type=types.Type.STRING,
-                description="The curriculum country/framework. MUST be one of: saudi, egyptian, emirati, american, british, general."
-            ),
-            "learning_objectives": types.Schema(
-                type=types.Type.STRING,
-                description="The main learning objectives or topics for this session."
+                description="The curriculum country/framework. Must be a valid lowercase country code or name (e.g. saudi, egyptian, emirati, american, british, general, or ISO 2-letter code like us, sa, eg, ae, gb, fr, de, etc.)."
             )
         }
     )

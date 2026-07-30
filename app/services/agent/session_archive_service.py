@@ -26,34 +26,34 @@ class SessionArchiveService:
 
     def save_image_as_document(self, db: Session, session_id: str, title: str, img_url: str) -> None:
         """
-        Saves the searched image metadata as a SessionDocument in the database.
+        Saves the searched image metadata as a ProjectDocument in the database.
         """
-        from app.models.session_document import SessionDocument
+        from app.models.project_document import ProjectDocument
         from app.models.session import Session as SessionModel
         try:
             s_uuid = uuid.UUID(session_id)
             session_obj = db.query(SessionModel).filter(SessionModel.id == s_uuid).first()
-            if not session_obj:
+            if not session_obj or not session_obj.project_id:
                 return
 
-            existing = db.query(SessionDocument).filter(
-                SessionDocument.session_id == s_uuid,
-                SessionDocument.file_path == img_url
+            existing = db.query(ProjectDocument).filter(
+                ProjectDocument.project_id == session_obj.project_id,
+                ProjectDocument.file_path == img_url
             ).first()
             if existing:
                 return
 
             ext = ".svg" if img_url.lower().endswith(".svg") else ".png"
-            doc = SessionDocument(
+            doc = ProjectDocument(
                 user_id=session_obj.user_id,
-                session_id=s_uuid,
+                project_id=session_obj.project_id,
                 filename=f"{title}{ext}",
                 file_path=img_url,
                 size_bytes=0
             )
             db.add(doc)
             db.commit()
-            logger.info(f"[SessionArchiveService] Saved image {title} as SessionDocument for session {session_id}")
+            logger.info(f"[SessionArchiveService] Saved image {title} as ProjectDocument for session {session_id}")
         except Exception as err:
             logger.error(f"[SessionArchiveService] Failed to save image as document: {err}")
             db.rollback()

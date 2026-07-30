@@ -15,4 +15,4 @@ class User(Base):
 
     connectors = relationship("UserConnector", back_populates="user", cascade="all, delete")
     sessions = relationship("Session", back_populates="user", cascade="all, delete")
-    question_analyzers = relationship("QuestionAnalyzer", back_populates="user", cascade="all, delete")
+    projects = relationship("Project", back_populates="user", cascade="all, delete")

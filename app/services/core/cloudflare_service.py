@@ -35,7 +35,7 @@ def upload_file_to_r2(file: UploadFile, folder_name: str) -> dict:
     Uploads a file to Cloudflare R2 bucket.
     If the file is an image, compresses it to WebP format to optimize storage and transfer.
     Files are stored in a session-specific or category-specific folder structure:
-      bloom_sessions/{folder_name}/{subfolder}/{unique_filename}
+      learny_labs_sessions/{folder_name}/{subfolder}/{unique_filename}
     """
     r2_client = get_r2_client()
     if not r2_client:
@@ -102,7 +102,7 @@ def upload_file_to_r2(file: UploadFile, folder_name: str) -> dict:
 
     # Generate unique filename to avoid collision
     unique_id = uuid.uuid4().hex
-    object_key = f"bloom_sessions/{folder_name}/{subfolder}/{unique_id}_{filename}"
+    object_key = f"learny_labs_sessions/{folder_name}/{subfolder}/{unique_id}_{filename}"
 
     # Upload to R2 S3 bucket
     try:

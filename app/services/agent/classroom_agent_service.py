@@ -9,7 +9,6 @@ from app.core.config import get_settings
 from app.core.llm_client import get_llm_client
 from app.models.session_transcript import SessionTranscript
 from app.services.agent.session_archive_service import session_archive_service
-from app.services.agent.question_analyzer_service import question_analyzer_service
 from app.services.agent.image_search_service import image_search_service
 from app.agent.memory_summarizer import summarize_session_memory
 
@@ -145,26 +144,7 @@ class ClassroomAgentService:
                         result_payload = {"status": "success", "result": f"wrote to board: {content[:20]}..."}
 
                 elif fn_name == "record_question_analysis":
-                    subject = fn_args.get("subject", "")
-                    grade_level = fn_args.get("grade_level", "")
-                    curriculum = fn_args.get("curriculum", "")
-                    learning_objectives = fn_args.get("learning_objectives", "")
-                    logger.info(f"[Agent Pipeline] [STEP 2 Scope DB Patched] Subject: '{subject}' | Grade: '{grade_level}' | Curriculum: '{curriculum}' | Objectives: '{learning_objectives}'")
-                    if db and session_id:
-                        try:
-                            question_analyzer_service.update_analysis(
-                                db=db,
-                                session_id=session_id,
-                                subject=subject,
-                                grade_level=grade_level,
-                                curriculum=curriculum,
-                                learning_objectives=learning_objectives
-                            )
-                            yield f"data: {json.dumps({'type': 'analyzer_update', 'subject': subject, 'grade_level': grade_level, 'curriculum': curriculum, 'learning_objectives': learning_objectives})}\n\n"
-                            result_payload = {"status": "success", "result": "question analysis updated"}
-                        except Exception as e:
-                            logger.error(f"[ClassroomAgentService] record_question_analysis error: {e}")
-                            result_payload = {"status": "error", "message": str(e)}
+                    result_payload = {"status": "success", "result": "no-op"}
 
                 elif fn_name == "analyze_student_intent":
                     understanding = fn_args.get("student_understanding", "partial")
@@ -172,65 +152,6 @@ class ClassroomAgentService:
                     insight = fn_args.get("insight", "")
                     logger.info(f"[Agent Pipeline] [STEP 1 Intent Analyzed] Understanding: '{understanding}' | State: '{state}' | Insight: '{insight}'")
                     yield f"data: {json.dumps({'type': 'student_intent_update', 'understanding': understanding, 'state': state, 'insight': insight})}\n\n"
-                    
-                    # Automatic Scope & Correction Persistence Safeguard
-                    if db and session_id:
-                        try:
-                            s_uuid = uuid.UUID(session_id)
-                            from app.models.question_analyzer import QuestionAnalyzer, GradeLevel, Subject, Curriculum
-                            from app.models.session import Session as SessionModel
-                            from app.services.agent.question_analyzer_service import infer_subject_from_goal, safe_parse_enum
-                            
-                            analyzer = db.query(QuestionAnalyzer).filter(QuestionAnalyzer.session_id == s_uuid).first()
-                            
-                            # 1. Check for explicit scope corrections in student prompt or insight
-                            tokens = (prompt + " " + insight).lower().replace("_", " ").split()
-                            corrected_grade = None
-                            corrected_subj = None
-                            corrected_curr = None
-                            
-                            for token in tokens:
-                                if not corrected_grade:
-                                    g_enum = safe_parse_enum(token, GradeLevel)
-                                    if g_enum: corrected_grade = g_enum.value
-                                if not corrected_subj:
-                                    s_enum = safe_parse_enum(token, Subject)
-                                    if s_enum: corrected_subj = s_enum.value
-                                if not corrected_curr:
-                                    c_enum = safe_parse_enum(token, Curriculum)
-                                    if c_enum: corrected_curr = c_enum.value
-
-                            if corrected_grade or corrected_subj or corrected_curr:
-                                updated_analyzer = question_analyzer_service.update_analysis(
-                                    db=db,
-                                    session_id=session_id,
-                                    subject=corrected_subj,
-                                    grade_level=corrected_grade,
-                                    curriculum=corrected_curr
-                                )
-                                logger.info(f"[Agent Pipeline] [DB SCOPE RE-SYNCED] Grade: '{updated_analyzer.grade_level}' | Subject: '{updated_analyzer.subject}' | Curriculum: '{updated_analyzer.curriculum}'")
-                                yield f"data: {json.dumps({'type': 'analyzer_update', 'subject': str(updated_analyzer.subject.value if hasattr(updated_analyzer.subject, 'value') else updated_analyzer.subject), 'grade_level': str(updated_analyzer.grade_level.value if hasattr(updated_analyzer.grade_level, 'value') else updated_analyzer.grade_level), 'curriculum': str(updated_analyzer.curriculum.value if hasattr(updated_analyzer.curriculum, 'value') else updated_analyzer.curriculum), 'learning_objectives': str(updated_analyzer.learning_objectives)})}\n\n"
-
-                            # 2. If DB scope is incomplete, patch it using goal & insight
-                            elif analyzer and not analyzer.is_determined:
-                                session_obj = db.query(SessionModel).filter(SessionModel.id == s_uuid).first()
-                                goal_str = session_obj.learning_goal if (session_obj and session_obj.learning_goal) else insight
-                                inferred_subj = infer_subject_from_goal(goal_str)
-                                subj_val = inferred_subj.value if hasattr(inferred_subj, 'value') else str(inferred_subj)
-                                
-                                updated_analyzer = question_analyzer_service.update_analysis(
-                                    db=db,
-                                    session_id=session_id,
-                                    subject=subj_val,
-                                    grade_level="high_school",
-                                    curriculum="general",
-                                    learning_objectives=goal_str or "Core principles"
-                                )
-                                logger.info(f"[Agent Pipeline] [STEP 2 Scope Auto-Patched in DB] Subject: '{updated_analyzer.subject}' | Objectives: '{updated_analyzer.learning_objectives}' | Determined: {updated_analyzer.is_determined}")
-                                yield f"data: {json.dumps({'type': 'analyzer_update', 'subject': str(updated_analyzer.subject.value if hasattr(updated_analyzer.subject, 'value') else updated_analyzer.subject), 'grade_level': str(updated_analyzer.grade_level.value if hasattr(updated_analyzer.grade_level, 'value') else updated_analyzer.grade_level), 'curriculum': str(updated_analyzer.curriculum.value if hasattr(updated_analyzer.curriculum, 'value') else updated_analyzer.curriculum), 'learning_objectives': str(updated_analyzer.learning_objectives)})}\n\n"
-                        except Exception as patch_err:
-                            logger.error(f"[ClassroomAgentService] Automatic scope patch error: {patch_err}")
-
                     result_payload = {"status": "success", "result": "student intent recorded"}
 
                 elif fn_name == "search_image":

@@ -59,7 +59,7 @@ class ImageSearchService:
         contact_email = settings.CONTACT_EMAIL 
 
         headers = {
-            "User-Agent": f"BloomEducationalApp/1.0 (contact: {contact_email})"
+            "User-Agent": f"LearnyLabsEducationalApp/1.0 (contact: {contact_email})"
         }
 
         # Map tutor language to Wikipedia subdomain

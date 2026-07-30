@@ -1,4 +1,4 @@
-# Bloom AI — Backend Service
+# Learny Labs — Backend Service
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.112+-009688?style=flat-square&logo=fastapi)](https://fastapi.tiangolo.com/)
 [![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python)](https://www.python.org/)
@@ -6,7 +6,7 @@
 [![Gemini](https://img.shields.io/badge/Google_Gemini-2.5_%2F_3.5_Flash-8E75B2?style=flat-square&logo=googlecloud)](https://ai.google.dev/)
 [![Cloudflare R2](https://img.shields.io/badge/Cloudflare-R2_Storage-F38020?style=flat-square&logo=cloudflare)](https://www.cloudflare.com/)
 
-The **Bloom AI Backend** is a high-performance, asynchronous FastAPI service that powers an interactive, real-time AI tutor. It features text and tool stream synthesis via Server-Sent Events (SSE), Whisper-powered speech-to-text transcription, Cloudflare R2 object storage for educational materials, and robust PostgreSQL session archiving.
+The **Learny Labs Backend** is a high-performance, asynchronous FastAPI service that powers an interactive, real-time AI tutor. It features text and tool stream synthesis via Server-Sent Events (SSE), Whisper-powered speech-to-text transcription, Cloudflare R2 object storage for educational materials, and robust PostgreSQL session archiving.
 
 ---
 
@@ -74,7 +74,7 @@ Create a `.env` file in the `backend/` directory with the following variables:
 CORS_ORIGINS=http://localhost:3000,http://localhost:5173
 
 # Database Connection
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/bloom
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/learny_labs
 
 # JWT Authentication
 JWT_SECRET_KEY=your_super_secret_jwt_access_key
@@ -95,7 +95,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 CLOUDFLARE_ACCOUNT_ID=your_cloudflare_account_id
 CLOUDFLARE_R2_ACCESS_KEY_ID=your_r2_access_key_id
 CLOUDFLARE_R2_SECRET_ACCESS_KEY=your_r2_secret_access_key
-CLOUDFLARE_R2_BUCKET_NAME=bloom
+CLOUDFLARE_R2_BUCKET_NAME=learny-labs
 CLOUDFLARE_R2_PUBLIC_URL=https://pub-your_id.r2.dev
 
 # Whisper STT Settings (Optional)
