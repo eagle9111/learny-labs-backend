@@ -1,4 +1,5 @@
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 from fastapi import HTTPException
 from google.oauth2 import id_token
 from google.auth.transport import requests
@@ -10,7 +11,7 @@ from app.common.enums import Provider
 
 settings = get_settings()
 
-def authenticate_google_user(token: str, db: Session):
+async def authenticate_google_user(token: str, db: AsyncSession):
     try:
         # Verify Google token
         idinfo = id_token.verify_oauth2_token(
@@ -26,16 +27,23 @@ def authenticate_google_user(token: str, db: Session):
             raise HTTPException(status_code=400, detail="Invalid Google token payload")
 
         # Check if connector exists
-        connector = db.query(UserConnector).filter(
-            UserConnector.provider == Provider.GOOGLE,
-            UserConnector.provider_id == google_id
-        ).first()
+        result = await db.execute(
+            select(UserConnector).filter(
+                UserConnector.provider == Provider.GOOGLE,
+                UserConnector.provider_id == google_id
+            )
+        )
+        connector = result.scalars().first()
 
         if connector:
-            user = connector.user
+            result_user = await db.execute(select(User).filter(User.id == connector.user_id))
+            user = result_user.scalars().first()
+            if not user:
+                raise HTTPException(status_code=404, detail="User associated with this account no longer exists")
         else:
             # Check if user exists by email (if they logged in another way before)
-            user = db.query(User).filter(User.email == email).first()
+            result = await db.execute(select(User).filter(User.email == email))
+            user = result.scalars().first()
             if not user:
                 # Create new user
                 user = User(
@@ -44,8 +52,8 @@ def authenticate_google_user(token: str, db: Session):
                     pic=pic
                 )
                 db.add(user)
-                db.commit()
-                db.refresh(user)
+                await db.commit()
+                await db.refresh(user)
 
             # Create connector
             new_connector = UserConnector(
@@ -54,8 +62,8 @@ def authenticate_google_user(token: str, db: Session):
                 provider_id=google_id
             )
             db.add(new_connector)
-            db.commit()
-            db.refresh(user) # Refresh user to get connectors mapped
+            await db.commit()
+            await db.refresh(user) # Refresh user to get connectors mapped
 
         # Generate JWT tokens
         access_token = create_access_token(subject=str(user.id))
@@ -67,12 +75,13 @@ def authenticate_google_user(token: str, db: Session):
         print(f"[AUTH ERROR] Google token verification failed: {e}")
         raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
 
-def refresh_user_token(refresh_token: str, db: Session):
+async def refresh_user_token(refresh_token: str, db: AsyncSession):
     user_id = verify_token(refresh_token, is_refresh=True)
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid or expired refresh token")
 
-    user = db.query(User).filter(User.id == user_id).first()
+    result = await db.execute(select(User).filter(User.id == user_id))
+    user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 

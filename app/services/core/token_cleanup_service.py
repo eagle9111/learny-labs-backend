@@ -1,6 +1,7 @@
 import random
 from datetime import datetime, timedelta, timezone
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete
 from app.models.token_blocklist import TokenBlocklist
 from app.core.config import get_settings
 
@@ -11,7 +12,7 @@ settings = get_settings()
 CLEANUP_PROBABILITY = 0.02
 
 
-def maybe_cleanup_blocklist(db: Session) -> None:
+async def maybe_cleanup_blocklist(db: AsyncSession) -> None:
     """Probabilistically purge expired blocklist entries.
     
     Since refresh tokens expire after REFRESH_TOKEN_EXPIRE_DAYS,
@@ -22,5 +23,5 @@ def maybe_cleanup_blocklist(db: Session) -> None:
         return
 
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
-    db.query(TokenBlocklist).filter(TokenBlocklist.blocked_at < cutoff).delete()
-    db.commit()
+    await db.execute(delete(TokenBlocklist).where(TokenBlocklist.blocked_at < cutoff))
+    await db.commit()

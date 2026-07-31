@@ -1,3 +1,4 @@
+import os
 from typing import Callable, cast
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -6,29 +7,74 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.api.v1.routes import auth, sessions, documents, classroom, projects
 from app.db.connection import Base, engine
-from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory  # Import models so Base knows about them before create_all
+from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory, session_image, active_board_item, session_board_note, session_transcript  # Import models so Base knows about them before create_all
 from app.core.exceptions import setup_exception_handlers
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
 
+from asgi_correlation_id import CorrelationIdMiddleware
+import logging.config
+
+os.environ["ANYIO_MAX_THREADS"] = "200"
+
+LOGGING_CONFIG = {
+    'version': 1,
+    'disable_existing_loggers': False,
+    'filters': {
+        'correlation_id': {
+            '()': 'asgi_correlation_id.CorrelationIdFilter',
+            'uuid_length': 32,
+            'default_value': '-'
+        },
+    },
+    'formatters': {
+        'default': {
+            'format': '%(levelname)s: [%(correlation_id)s] %(name)s - %(message)s'
+        },
+    },
+    'handlers': {
+        'console': {
+            'class': 'logging.StreamHandler',
+            'formatter': 'default',
+            'filters': ['correlation_id'],
+        },
+    },
+    'loggers': {
+        'app': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+        'uvicorn': {
+            'handlers': ['console'],
+            'level': 'INFO',
+            'propagate': False,
+        },
+    }
+}
+logging.config.dictConfig(LOGGING_CONFIG)
+
 settings = get_settings()
 
-# Create tables if they don't exist
-Base.metadata.create_all(bind=engine)
-
-# Seed curriculum options if table is empty on startup
+from contextlib import asynccontextmanager
 from app.db.connection import SessionLocal
 from app.services.core.country_service import seed_curriculum_options
 
-db = SessionLocal()
-try:
-    seed_curriculum_options(db)
-finally:
-    db.close()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Create tables if they don't exist
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    # Seed curriculum options if table is empty on startup
+    async with SessionLocal() as db:
+        await seed_curriculum_options(db)
+        
+    yield
 
 from fastapi.responses import JSONResponse
 
-app = FastAPI(title="Learny Labs API", description="Backend for Smart Blackboard Tutor")
+app = FastAPI(title="Learny Labs API", description="Backend for Smart Blackboard Tutor", lifespan=lifespan)
 app.state.limiter = limiter
 
 @app.exception_handler(RateLimitExceeded)
@@ -46,6 +92,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 1.5 Global Idempotency Middleware (Removed for small scale)
+
+
+# 1.6 Distributed Tracing (Correlation ID) Middleware
+app.add_middleware(CorrelationIdMiddleware)
 
 # 2. Global Exception Handlers
 setup_exception_handlers(app)

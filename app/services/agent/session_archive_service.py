@@ -1,13 +1,15 @@
 import logging
 import uuid
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy import func
 from app.models.session_transcript import SessionTranscript
 from app.models.session_board_note import SessionBoardNote
 
 logger = logging.getLogger(__name__)
 
 class SessionArchiveService:
-    def save_classroom_transcript(self, db: Session, session_id: str, sender: str, text: str) -> None:
+    async def save_classroom_transcript(self, db: AsyncSession, session_id: str, sender: str, text: str) -> None:
         """
         Saves a single transcript chunk to the database for history tracking.
         """
@@ -19,72 +21,74 @@ class SessionArchiveService:
                     text=text.strip()
                 )
                 db.add(tx)
-                db.commit()
+                await db.commit()
             except Exception as e:
                 logger.error(f"[SessionArchiveService] Failed to save transcript ({sender}): {e}")
-                db.rollback()
+                await db.rollback()
 
-    def save_image_as_document(self, db: Session, session_id: str, title: str, img_url: str) -> None:
+    async def save_image_as_document(self, db: AsyncSession, session_id: str, title: str, img_url: str) -> None:
         """
-        Saves the searched image metadata as a ProjectDocument in the database.
+        Saves the searched image metadata as a SessionImage in the database,
+        ensuring it is NOT mixed into the AI's memory context like ProjectDocuments are.
         """
-        from app.models.project_document import ProjectDocument
+        from app.models.session_image import SessionImage
         from app.models.session import Session as SessionModel
         try:
             s_uuid = uuid.UUID(session_id)
-            session_obj = db.query(SessionModel).filter(SessionModel.id == s_uuid).first()
-            if not session_obj or not session_obj.project_id:
+            result = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+            session_obj = result.scalars().first()
+            if not session_obj:
                 return
 
-            existing = db.query(ProjectDocument).filter(
-                ProjectDocument.project_id == session_obj.project_id,
-                ProjectDocument.file_path == img_url
-            ).first()
+            result_img = await db.execute(select(SessionImage).filter(
+                SessionImage.session_id == s_uuid,
+                SessionImage.image_url == img_url
+            ))
+            existing = result_img.scalars().first()
             if existing:
                 return
 
-            ext = ".svg" if img_url.lower().endswith(".svg") else ".png"
-            doc = ProjectDocument(
-                user_id=session_obj.user_id,
-                project_id=session_obj.project_id,
-                filename=f"{title}{ext}",
-                file_path=img_url,
-                size_bytes=0
+            doc = SessionImage(
+                session_id=s_uuid,
+                title=title,
+                image_url=img_url
             )
             db.add(doc)
-            db.commit()
-            logger.info(f"[SessionArchiveService] Saved image {title} as ProjectDocument for session {session_id}")
+            await db.commit()
+            logger.info(f"[SessionArchiveService] Saved image {title} as SessionImage for session {session_id}")
         except Exception as err:
-            logger.error(f"[SessionArchiveService] Failed to save image as document: {err}")
-            db.rollback()
+            logger.error(f"[SessionArchiveService] Failed to save SessionImage: {err}")
+            await db.rollback()
 
-    def save_classroom_board_note(self, db: Session, session_id: str, content_text: str, max_capacity: int = 5) -> None:
+    async def save_classroom_board_note(self, db: AsyncSession, session_id: str, content_text: str, max_capacity: int = 5) -> None:
         """
         Saves blackboard note content, managing layout size constraints by evicting oldest notes.
         """
         if db and session_id and content_text and content_text.strip():
             try:
                 s_uuid = uuid.UUID(session_id)
-                existing_notes = db.query(SessionBoardNote).filter(
+                result_notes = await db.execute(select(SessionBoardNote).filter(
                     SessionBoardNote.session_id == s_uuid
-                ).order_by(SessionBoardNote.created_at.asc()).all()
+                ).order_by(SessionBoardNote.created_at.asc()))
+                existing_notes = list(result_notes.scalars().all())
 
                 while len(existing_notes) >= max_capacity:
                     evicted = existing_notes.pop(0)
-                    db.delete(evicted)
+                    await db.delete(evicted)
                     logger.info(f"[SessionArchiveService] Evicted board note ID {evicted.id} for session {session_id}")
 
-                existing_count = db.query(SessionBoardNote).filter(SessionBoardNote.session_id == s_uuid).count()
+                result_count = await db.execute(select(func.count(SessionBoardNote.id)).filter(SessionBoardNote.session_id == s_uuid))
+                existing_count = result_count.scalar() or 0
                 bn = SessionBoardNote(
                     session_id=s_uuid,
                     note_index=existing_count + 1,
                     content=content_text.strip()
                 )
                 db.add(bn)
-                db.commit()
+                await db.commit()
                 logger.info(f"[SessionArchiveService] Saved BoardNote #{existing_count + 1} for session {session_id}")
             except Exception as err:
                 logger.error(f"[SessionArchiveService] Failed to save BoardNote: {err}")
-                db.rollback()
+                await db.rollback()
 
 session_archive_service = SessionArchiveService()

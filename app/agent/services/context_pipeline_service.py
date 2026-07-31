@@ -1,9 +1,9 @@
-from typing import Optional, List, Tuple
+from typing import Optional, Sequence, Tuple
 from app.models.session import Session as SessionModel
 
 class ContextPipelineService:
     @staticmethod
-    def build_context_prompt(session: SessionModel, documents: Optional[List] = None) -> Tuple[str, str]:
+    def build_context_prompt(session: SessionModel, documents: Optional[Sequence] = None) -> Tuple[str, str]:
         """
         Formats board history and attached document context.
         Returns: (board_history_prompt, documents_prompt)

@@ -11,4 +11,4 @@ class TokenBlocklist(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     jti = Column(String, unique=True, nullable=False, index=True)  # The token string hash
-    blocked_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    blocked_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc).replace(tzinfo=None))

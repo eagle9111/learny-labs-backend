@@ -44,7 +44,7 @@ class Session(Base):
     learning_goal: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     custom_prompt: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     
-    created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)  # type: ignore
+    created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
 
     user = relationship("User", back_populates="sessions")
     project = relationship("Project", back_populates="sessions")

@@ -5,6 +5,7 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str
     GOOGLE_CLIENT_SECRET: str
     DATABASE_URL: str
+    REDIS_URL: str = "redis://localhost:6379/0"
     JWT_SECRET_KEY: str
     JWT_REFRESH_SECRET_KEY: str
     JWT_ALGORITHM: str = "HS256"
@@ -23,6 +24,7 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
+    GOOGLE_TTS_API_KEY: str = ""
 
     @property
     def cors_origins_list(self) -> list[str]:

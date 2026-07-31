@@ -1,16 +1,21 @@
-import json
-import asyncio
 import logging
-import uuid
+import asyncio
 from typing import AsyncGenerator
 from google.genai import types
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.llm_client import get_llm_client
-from app.models.session_transcript import SessionTranscript
 from app.services.agent.session_archive_service import session_archive_service
-from app.services.agent.image_search_service import image_search_service
-from app.agent.memory_summarizer import summarize_session_memory
+
+# Import our new sliced modules
+from app.services.agent.hydration.history_builder import build_history_contents
+from app.services.agent.hydration.config_resolver import resolve_tts_language
+from app.services.agent.pre_processing.user_input_study import generate_user_input_study_instruction
+from app.services.agent.streaming.sse_formatter import format_sse
+from app.services.agent.streaming.tts_chunker import process_tts_chunk
+from app.services.agent.tools.tool_registry import route_tool_call
+from app.services.agent.post_processing.turn_finalizer import finalize_turn
+from app.db.connection import SessionLocal as AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +26,8 @@ class ClassroomAgentService:
         prompt: str,
         system_instruction: str,
         tools: list | None = None,
-        db: Session | None = None
+        db: AsyncSession | None = None,
+        gender: str = "MALE"
     ) -> AsyncGenerator[str, None]:
         """
         Generates streaming Server-Sent Events (SSE) responses by feeding user input to Gemini
@@ -30,39 +36,37 @@ class ClassroomAgentService:
         settings = get_settings()
         client = get_llm_client()
 
+        import re
+        # Basic PII Scrubbing (SSN, Credit Cards)
+        prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
+
         # 1. Save user transcript
-        if db and session_id:
-            session_archive_service.save_classroom_transcript(db, session_id, "user", prompt)
+        if session_id:
+            async with AsyncSessionLocal() as local_db:
+                await session_archive_service.save_classroom_transcript(local_db, session_id, "user", prompt)
 
-        # 2. Build history contents
-        contents = []
-        if db and session_id:
-            try:
-                s_uuid = uuid.UUID(session_id)
-                transcripts = db.query(SessionTranscript).filter(
-                    SessionTranscript.session_id == s_uuid
-                ).order_by(SessionTranscript.created_at.asc()).all()
+        # 2. Hydration: Build history and resolve configs concurrently
+        async def _build_history():
+            async with AsyncSessionLocal() as local_db:
+                return await build_history_contents(local_db, session_id, prompt)
+                
+        async def _resolve_tts():
+            async with AsyncSessionLocal() as local_db:
+                return await resolve_tts_language(local_db, session_id)
+                
+        async def _generate_user_study():
+            async with AsyncSessionLocal() as local_db:
+                return await generate_user_input_study_instruction(local_db, session_id)
 
-                # Build model chat format history
-                for tx in transcripts:
-                    role = "user" if tx.sender == "user" else "model"
-                    contents.append(
-                        types.Content(
-                            role=role,
-                            parts=[types.Part.from_text(text=str(tx.text))]
-                        )
-                    )
-            except Exception as err:
-                logger.error(f"[ClassroomAgentService] Failed to fetch transcripts history: {err}")
+        contents, session_lang_code, study_instructions = await asyncio.gather(
+            _build_history(),
+            _resolve_tts(),
+            _generate_user_study()
+        )
 
-        # If no history or history fetch failed, start with the user prompt
-        if not contents:
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=prompt)]
-                )
-            )
+        # 2.5 User Input Study / Metadata Extraction
+        if study_instructions:
+            system_instruction = f"{system_instruction}\n{study_instructions}"
 
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
@@ -71,26 +75,49 @@ class ClassroomAgentService:
         )
 
         ai_accumulated_text = []
+        tts_buffer = ""
 
-        logger.info(f"[Agent Pipeline] --- STARTING TURN --- Session: {session_id} | User Prompt: '{prompt}'")
-        yield f"data: {json.dumps({'type': 'agent_pipeline_log', 'step': 'pipeline_start', 'session_id': session_id, 'prompt': prompt})}\n\n"
+        logger.info(f"[Agent Pipeline] --- STARTING TURN --- Session: {session_id} | User Prompt Length: {len(prompt)} chars")
+        yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
+
+        MAX_TOOL_CALLS_PER_TURN = 5
+        tool_iterations = 0
 
         # Tool loop: continuous execution until model decides to stop calling tools
         while True:
+            tool_iterations += 1
+            if tool_iterations > MAX_TOOL_CALLS_PER_TURN:
+                logger.warning(f"[ClassroomAgentService] Hit MAX_TOOL_CALLS_PER_TURN ({MAX_TOOL_CALLS_PER_TURN}). Aborting loop to prevent hallucination drain.")
+                fallback_msg = "*I seem to be caught in a loop internally. Let's step back—could you rephrase your question?*"
+                ai_accumulated_text.append(fallback_msg)
+                yield format_sse('transcript', sender='ai', text=fallback_msg)
+                break
+
             has_tool_calls = False
             function_calls_to_run = []
             model_parts = []
 
             try:
-                async for response in await client.aio.models.generate_content_stream(
+                from app.services.agent.llm_resilience_service import llm_resilience_service
+                
+                stream = await llm_resilience_service.generate_content_stream_safe(
+                    client=client,
                     model=settings.GEMINI_MODEL,
                     contents=contents,
                     config=config
-                ):
+                )
+
+                async for response in stream:
                     # Yield text response chunk
                     if response.text:
                         ai_accumulated_text.append(response.text)
-                        yield f"data: {json.dumps({'type': 'transcript', 'sender': 'ai', 'text': response.text})}\n\n"
+                        yield format_sse('transcript', sender='ai', text=response.text)
+                        
+                        # Streaming TTS chunking
+                        tts_buffer += response.text
+                        tts_buffer, audio_chunks = await process_tts_chunk(tts_buffer, session_lang_code, gender)
+                        for chunk in audio_chunks:
+                            yield chunk
 
                     # Collect all parts returned in the candidates to preserve thoughts/signatures
                     if response.candidates and len(response.candidates) > 0:
@@ -104,8 +131,8 @@ class ClassroomAgentService:
                         for call in response.function_calls:
                             function_calls_to_run.append(call)
             except Exception as stream_err:
-                logger.error(f"[ClassroomAgentService] Error streaming from Gemini: {stream_err}")
-                yield f"data: {json.dumps({'type': 'error', 'message': str(stream_err)})}\n\n"
+                logger.error(f"[ClassroomAgentService] Error streaming from Gemini: {stream_err}", exc_info=True)
+                yield format_sse('error', message="The AI service encountered a temporary error.")
                 break
 
             if not has_tool_calls:
@@ -127,68 +154,14 @@ class ClassroomAgentService:
                 fn_id = call.id
 
                 logger.info(f"[Agent Pipeline] [TOOL EXECUTION] Tool: '{fn_name}' | Args: {fn_args}")
-                yield f"data: {json.dumps({'type': 'agent_pipeline_log', 'step': 'tool_exec', 'tool_name': fn_name, 'args': fn_args})}\n\n"
+                yield format_sse('agent_pipeline_log', step='tool_exec', tool_name=fn_name, args=fn_args)
 
-                result_payload = {"status": "success", "result": "action completed"}
+                # Route tool execution
+                async with AsyncSessionLocal() as local_db:
+                    result_payload, sse_chunks = await route_tool_call(fn_name, fn_args, local_db, session_id)
 
-                if fn_name == "write_to_board_grid":
-                    content = fn_args.get("content", "")
-                    content_type = fn_args.get("content_type", "text")
-                    priority = fn_args.get("priority", "medium")
-                    if content:
-                        logger.info(f"[Agent Pipeline] [STEP 3 Board Updated] Content: '{content[:40]}...' | Type: {content_type}")
-                        yield f"data: {json.dumps({'type': 'board_grid_update', 'content': content, 'content_type': content_type, 'priority': priority})}\n\n"
-                        yield f"data: {json.dumps({'type': 'transcript', 'sender': 'ai', 'text': f'[BOARD] {content} [/BOARD]'})}\n\n"
-                        if db and session_id:
-                            session_archive_service.save_classroom_board_note(db, session_id, content)
-                        result_payload = {"status": "success", "result": f"wrote to board: {content[:20]}..."}
-
-                elif fn_name == "record_question_analysis":
-                    result_payload = {"status": "success", "result": "no-op"}
-
-                elif fn_name == "analyze_student_intent":
-                    understanding = fn_args.get("student_understanding", "partial")
-                    state = fn_args.get("perceived_state", "engaged")
-                    insight = fn_args.get("insight", "")
-                    logger.info(f"[Agent Pipeline] [STEP 1 Intent Analyzed] Understanding: '{understanding}' | State: '{state}' | Insight: '{insight}'")
-                    yield f"data: {json.dumps({'type': 'student_intent_update', 'understanding': understanding, 'state': state, 'insight': insight})}\n\n"
-                    result_payload = {"status": "success", "result": "student intent recorded"}
-
-                elif fn_name == "search_image":
-                    query = fn_args.get("query", "")
-                    desc = fn_args.get("description", "")
-                    priority = fn_args.get("priority", "high")
-                    logger.info(f"[Agent Pipeline] [STEP 3 Image Searched] Query: '{query}'")
-                    if query:
-                        try:
-                            # Resolve tutor language from the database session object
-                            from app.models.session import Session as SessionModel
-                            session_lang = "english"
-                            if db and session_id:
-                                try:
-                                    s_uuid = uuid.UUID(session_id)
-                                    session_obj = db.query(SessionModel).filter(SessionModel.id == s_uuid).first()
-                                    if session_obj and session_obj.language:
-                                        session_lang = session_obj.language.value if hasattr(session_obj.language, 'value') else str(session_obj.language)
-                                except Exception as err:
-                                    logger.warning(f"[ClassroomAgentService] Failed to resolve session language: {err}")
-
-                            image_data = await image_search_service.search_image(query, language=session_lang)
-                            img_url = image_data.get("image_url") or ""
-                            title_val = image_data.get("title")
-                            title = title_val if isinstance(title_val, str) else str(query)
-                            board_content = f"{desc}\n![{title}]({img_url})" if desc else f"![{title}]({img_url})"
-
-                            yield f"data: {json.dumps({'type': 'board_grid_update', 'content': img_url, 'content_type': 'image', 'priority': priority, 'title': title, 'description': desc})}\n\n"
-                            yield f"data: {json.dumps({'type': 'transcript', 'sender': 'ai', 'text': f'[BOARD] {board_content} [/BOARD]'})}\n\n"
-                            if db and session_id:
-                                session_archive_service.save_classroom_board_note(db, session_id, board_content)
-                                if img_url:
-                                    session_archive_service.save_image_as_document(db, session_id, title, img_url)
-                            result_payload = {"status": "success", "image_url": img_url, "title": title}
-                        except Exception as e:
-                            logger.error(f"[ClassroomAgentService] search_image tool error: {e}")
-                            result_payload = {"status": "error", "message": str(e)}
+                for chunk in sse_chunks:
+                    yield chunk
 
                 tool_responses.append(
                     types.Part(
@@ -208,24 +181,16 @@ class ClassroomAgentService:
                 )
             )
 
-        # 3. Save full AI transcript to DB
-        full_ai_response = "".join(ai_accumulated_text).strip()
-        if db and session_id and full_ai_response:
-            session_archive_service.save_classroom_transcript(db, session_id, "ai", full_ai_response)
+        # Catch any remaining text in the TTS buffer
+        _, audio_chunks = await process_tts_chunk(tts_buffer, session_lang_code, gender, is_final=True)
+        for chunk in audio_chunks:
+            yield chunk
 
-            # 4. Trigger memory summarizer background task
-            try:
-                s_uuid = uuid.UUID(session_id)
-                db_txs = db.query(SessionTranscript).filter(
-                    SessionTranscript.session_id == s_uuid
-                ).order_by(SessionTranscript.created_at.asc()).all()
-                tx_dicts = [{"sender": t.sender, "text": t.text} for t in db_txs]
-                if len(tx_dicts) >= 2:
-                    asyncio.create_task(summarize_session_memory(s_uuid, db, tx_dicts))
-            except Exception as m_err:
-                logger.error(f"[ClassroomAgentService] Memory summarizer call failed: {m_err}")
+        # 3. Save full AI transcript to DB and trigger summarizer
+        async with AsyncSessionLocal() as local_db:
+            await finalize_turn(local_db, session_id, ai_accumulated_text)
 
         # Signal turn complete
-        yield f"data: {json.dumps({'type': 'turn_complete'})}\n\n"
+        yield format_sse('turn_complete')
 
 classroom_agent_service = ClassroomAgentService()

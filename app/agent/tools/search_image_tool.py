@@ -3,13 +3,13 @@ from google.genai import types
 def get_search_image_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="search_image",
-        description="Searches for an educational image, diagram, illustration, or map and displays it directly on the classroom blackboard. Call this whenever an image or visual reference would help explain a concept.",
+        description="Searches for an image or visual reference and displays it directly on the classroom blackboard. Call this whenever a concept cannot be adequately explained or returned by pure text.",
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "query": types.Schema(
                     type=types.Type.STRING,
-                    description="The search query for the image or diagram (e.g. 'human heart anatomy labeled', 'photosynthesis diagram', 'world map oceans', 'pythagorean theorem visual proof')."
+                    description="A dynamic and highly relevant search query to fetch the exact visual needed to explain the current concept."
                 ),
                 "description": types.Schema(
                     type=types.Type.STRING,

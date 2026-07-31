@@ -1,7 +1,10 @@
 from typing import List
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session as DBSession
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy import update, func
+from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
@@ -14,17 +17,22 @@ from app.schemas.session import SessionResponse, SessionCreate, ProjectDocumentR
 router = APIRouter()
 
 @router.get("/", response_model=List[ProjectResponse])
-def get_user_projects(
-    db: DBSession = Depends(get_db),
+async def get_user_projects(
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    projects = db.query(Project).filter(Project.user_id == current_user.id).order_by(Project.created_at.desc()).all()
-    return projects
+    result = await db.execute(
+        select(Project)
+        .options(selectinload(Project.sessions))
+        .filter(Project.user_id == current_user.id)
+        .order_by(Project.created_at.desc())
+    )
+    return list(result.scalars().all())
 
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
-def create_project(
+async def create_project(
     payload: ProjectCreate,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     project = Project(
@@ -38,39 +46,57 @@ def create_project(
         curriculum=payload.curriculum
     )
     db.add(project)
-    db.commit()
-    db.refresh(project)
+    await db.commit()
+    await db.refresh(project)
 
     # Link standalone documents if provided
     if payload.document_ids:
-        db.query(ProjectDocument).filter(
-            ProjectDocument.id.in_(payload.document_ids),
-            ProjectDocument.user_id == current_user.id
-        ).update({ProjectDocument.project_id: project.id}, synchronize_session=False)
-        db.commit()
-        db.refresh(project)
+        await db.execute(
+            update(ProjectDocument)
+            .where(ProjectDocument.id.in_(payload.document_ids))
+            .where(ProjectDocument.user_id == current_user.id)
+            .values(project_id=project.id)
+        )
+        await db.commit()
+        await db.refresh(project)
 
-    return project
+    # Reload project to get relationships
+    result = await db.execute(
+        select(Project)
+        .options(selectinload(Project.sessions))
+        .filter(Project.id == project.id)
+    )
+    return result.scalars().first()
 
 @router.get("/{project_id}", response_model=ProjectResponse)
-def get_project(
+async def get_project(
     project_id: UUID,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(
+        select(Project)
+        .options(selectinload(Project.sessions))
+        .filter(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
-def update_project(
+async def update_project(
     project_id: UUID,
     payload: ProjectUpdate,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(
+        select(Project)
+        .options(selectinload(Project.sessions))
+        .filter(Project.id == project_id, Project.user_id == current_user.id)
+    )
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
@@ -89,36 +115,39 @@ def update_project(
     if payload.curriculum is not None:
         project.curriculum = payload.curriculum
         
-    db.commit()
-    db.refresh(project)
+    await db.commit()
+    await db.refresh(project)
     return project
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_project(
+async def delete_project(
     project_id: UUID,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
-    db.delete(project)
-    db.commit()
+    await db.delete(project)
+    await db.commit()
     return
 
 @router.post("/{project_id}/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
-def create_project_session(
+async def create_project_session(
     project_id: UUID,
     payload: SessionCreate,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    session_count = db.query(SessionModel).filter(SessionModel.project_id == project.id).count()
+    result_count = await db.execute(select(func.count(SessionModel.id)).filter(SessionModel.project_id == project.id))
+    session_count = result_count.scalar() or 0
     if session_count >= 10:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -134,32 +163,34 @@ def create_project_session(
         custom_prompt=payload.custom_prompt
     )
     db.add(session)
-    db.commit()
-    db.refresh(session)
+    await db.commit()
+    await db.refresh(session)
     return session
 
 @router.get("/{project_id}/sessions", response_model=List[SessionResponse])
-def get_project_sessions(
+async def get_project_sessions(
     project_id: UUID,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    sessions = db.query(SessionModel).filter(SessionModel.project_id == project.id).order_by(SessionModel.created_at.desc()).all()
-    return sessions
+    result_sessions = await db.execute(select(SessionModel).filter(SessionModel.project_id == project.id).order_by(SessionModel.created_at.desc()))
+    return list(result_sessions.scalars().all())
 
 @router.get("/{project_id}/documents", response_model=List[ProjectDocumentResponse])
-def get_project_documents(
+async def get_project_documents(
     project_id: UUID,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    documents = db.query(ProjectDocument).filter(ProjectDocument.project_id == project.id).all()
-    return documents
+    result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == project.id))
+    return list(result_docs.scalars().all())

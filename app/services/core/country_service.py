@@ -1,18 +1,21 @@
 import logging
 import requests
 import pycountry
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy import func
 from app.models.project import CurriculumOption
 
 logger = logging.getLogger(__name__)
 
-def seed_curriculum_options(db: Session):
+async def seed_curriculum_options(db: AsyncSession):
     """
     Seeds the curriculum_options table by fetching global country data from the RestCountries API.
     Falls back to pycountry database if the API is offline.
     """
     # Check if we already have records
-    count = db.query(CurriculumOption).count()
+    result = await db.execute(select(func.count(CurriculumOption.code)))
+    count = result.scalar() or 0
     if count > 0:
         return
 
@@ -81,26 +84,29 @@ def seed_curriculum_options(db: Session):
         db.add(db_option)
     
     try:
-        db.commit()
+        await db.commit()
         logger.info(f"Successfully seeded {len(countries)} curriculum options.")
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         logger.error(f"Failed to commit curriculum options: {e}")
 
-def get_db_curriculum_options(db: Session):
+async def get_db_curriculum_options(db: AsyncSession):
     """
     Retrieves all curriculum options from the database.
     Options are returned sorted by label.
     """
     # Try fetching from DB
-    options = db.query(CurriculumOption).all()
+    result = await db.execute(select(CurriculumOption))
+    options = result.scalars().all()
     
     if not options:
         # If DB is empty, run seeder first
-        seed_curriculum_options(db)
-        options = db.query(CurriculumOption).all()
+        await seed_curriculum_options(db)
+        result = await db.execute(select(CurriculumOption))
+        options = result.scalars().all()
     
     # Sort alphabetically by label
-    options.sort(key=lambda o: o.label.lower())
+    options_list = list(options)
+    options_list.sort(key=lambda o: o.label.lower())
     
-    return options
+    return options_list

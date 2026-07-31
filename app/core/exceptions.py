@@ -5,7 +5,6 @@ import logging
 
 # Set up a basic logger for the application
 logger = logging.getLogger("learny_labs")
-logging.basicConfig(level=logging.INFO)
 
 def setup_exception_handlers(app: FastAPI):
     # This ensures that even expected HTTP errors are formatted cleanly

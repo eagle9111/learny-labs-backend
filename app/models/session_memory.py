@@ -16,8 +16,8 @@ class SessionMemory(Base):
     summary = Column(Text, nullable=True, default="")          # Overall summary of lesson progress
     greeting_context = Column(Text, nullable=True, default="") # Warm custom greeting memory context
     
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
 
     session = relationship("Session", back_populates="memory")
 

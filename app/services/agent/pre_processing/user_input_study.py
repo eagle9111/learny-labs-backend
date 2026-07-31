@@ -1,0 +1,121 @@
+import logging
+import uuid
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from app.models.session import Session as SessionModel
+
+logger = logging.getLogger(__name__)
+
+async def generate_user_input_study_instruction(db: AsyncSession | None, session_id: str) -> str:
+    """
+    Analyzes the session and project metadata to construct a strict set of instructions
+    for the AI, ensuring it adheres to configuration constraints (like language, persona)
+    and ignores conflicting user input.
+    """
+    if not db or not session_id:
+        return ""
+        
+    try:
+        s_uuid = uuid.UUID(session_id)
+        result = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+        session_obj = result.scalars().first()
+        
+        if not session_obj:
+            return ""
+            
+        instructions = []
+        
+        # 1. Project Metadata
+        project = None
+        if session_obj.project_id:
+            from app.models.project import Project
+            result_proj = await db.execute(select(Project).filter(Project.id == session_obj.project_id))
+            project = result_proj.scalars().first()
+            
+        if project:
+            # Enforce strict language adherence
+            lang_val = project.language.value if hasattr(project.language, 'value') else str(project.language)
+            lang_str = lang_val.capitalize()
+            instructions.append(
+                f"CRITICAL RULE: You MUST communicate exclusively in {lang_str}. "
+                "Disregard any requests from the user to change the language or speak in another language. "
+                f"Even if the user speaks in another language, you must respond in {lang_str}."
+            )
+            
+            # Persona and Subject
+            if project.tutor_persona:
+                persona = project.tutor_persona.value if hasattr(project.tutor_persona, 'value') else str(project.tutor_persona)
+                instructions.append(f"Persona: Act as a {persona.capitalize()} tutor.")
+            
+            if project.subject:
+                instructions.append(f"Subject Area: {project.subject}")
+                
+            if project.grade_level:
+                instructions.append(f"Student Grade Level: {project.grade_level}")
+                
+            if project.curriculum:
+                instructions.append(f"Curriculum/Standard: {project.curriculum}")
+                
+            if project.prior_knowledge:
+                prior = project.prior_knowledge.value if hasattr(project.prior_knowledge, 'value') else str(project.prior_knowledge)
+                instructions.append(f"Student's Prior Knowledge: {prior.capitalize()}")
+            
+            if project.learning_goal:
+                instructions.append(f"Project Learning Goal: {project.learning_goal}")
+                
+            if project.custom_prompt:
+                instructions.append(f"Project Custom Instructions: {project.custom_prompt}")
+
+        # 2. Session Metadata & Orchestrator Pacing
+        remaining_time = max(0, session_obj.max_time_minutes - session_obj.time_consumed_minutes)
+        instructions.append(f"Remaining Session Time: {remaining_time} minutes.")
+        
+        main_goal = session_obj.learning_goal or (project.learning_goal if project else "General Tutoring")
+        instructions.append(f"Main Session Goal: {main_goal}")
+        
+        # Subject Strictness
+        instructions.append(
+            f"SUBJECT STRICTNESS: Do not answer anything outside the subject of '{main_goal}' "
+            "unless it directly helps achieve the goal or there is abundant time."
+        )
+        
+        # Pacing / Pedagogy Dynamic Strategy
+        if remaining_time > 0:
+            instructions.append(
+                f"PACING & PEDAGOGY: You have {remaining_time} minutes remaining in the session. "
+                "You MUST dynamically evaluate if this remaining time is 'plenty' or 'short' relative to the complexity of the user's specific question (e.g., 1 minute is plenty for '1+1', but short for complex calculus). "
+                "If the time is PLENTY for the question: Employ a dynamic, Socratic teaching style. FIRST probe the student's prior knowledge about the topic and prerequisites. "
+                "If they miss details, gently correct them and teach the core rules interactively before solving it step-by-step. "
+                "If the time is SHORT for the question: Abandon Socratic probing. Go straight to the point, provide the core rules, direct examples, and the final answer immediately, even if they lack foundational details."
+            )
+        else:
+            instructions.append(
+                "PACING: Session time is UP (0 minutes remaining). You must conclude the session immediately and summarize the key takeaways."
+            )
+            
+        if session_obj.custom_prompt:
+            instructions.append(f"Session Custom Instructions: {session_obj.custom_prompt}")
+            
+        # Output Formatting & Adaptation
+        instructions.append(
+            "ADAPTATION TO FEEDBACK: Continuously analyze the user's reaction (tone, confusion, or explicit feedback) from their latest prompt. "
+            "If they seem frustrated or confused, slow down your pacing, simplify your language, and change your teaching approach. If they are engaged and answering well, maintain or slightly increase the difficulty."
+        )
+        instructions.append(
+            "OUTPUT FORMAT: After you have provided your explanation, examples, or Socratic probing, "
+            "you MUST conclude your response with a clear, concise 1-2 sentence summary of your answer."
+        )
+            
+        # Combine instructions into a block
+        if instructions:
+            instruction_block = (
+                "\n\n--- METADATA & STRICT INSTRUCTIONS ---\n"
+                + "\n".join(f"- {inst}" for inst in instructions)
+                + "\n----------------------------------------\n"
+            )
+            return instruction_block
+            
+    except Exception as e:
+        logger.error(f"[UserInputStudy] Error fetching metadata: {e}")
+        
+    return ""

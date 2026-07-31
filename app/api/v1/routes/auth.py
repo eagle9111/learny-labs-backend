@@ -1,6 +1,7 @@
 import hashlib
 from fastapi import APIRouter, Depends, Response, Request, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 from app.db.connection import get_db
 from app.schemas.auth_schema import GoogleLoginRequest, LoginResponse, UserResponse
 from app.services.core.auth_service import authenticate_google_user, refresh_user_token
@@ -14,18 +15,35 @@ router = APIRouter()
 settings = get_settings()
 
 
-def _cookie_params() -> dict:
+def _cookie_params(request: Request | None = None) -> dict:
     """Returns consistent cookie parameters for set and delete operations."""
+    is_prod = settings.ENVIRONMENT == "production"
+    
+    # Check if request is secure (HTTPS) either directly or via proxy headers
+    is_secure = False
+    if request:
+        if request.url.scheme == "https":
+            is_secure = True
+        elif request.headers.get("x-forwarded-proto") == "https":
+            is_secure = True
+
+    if is_prod or is_secure:
+        return {
+            "httponly": True,
+            "secure": True,
+            "samesite": "none",
+            "path": "/",
+        }
     return {
         "httponly": True,
-        "secure": settings.ENVIRONMENT == "production",
+        "secure": False,
         "samesite": "lax",
         "path": "/",
     }
 
 
-def set_auth_cookies(response: Response, access_token: str, refresh_token: str):
-    params = _cookie_params()
+def set_auth_cookies(request: Request, response: Response, access_token: str, refresh_token: str):
+    params = _cookie_params(request)
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -58,53 +76,55 @@ def _hash_token(token: str) -> str:
 
 @router.post("/google/login", response_model=LoginResponse)
 @limiter.limit("5/minute")
-def google_login(request: Request, request_data: GoogleLoginRequest, response: Response, db: Session = Depends(get_db)):
-    user, access_token, refresh_token = authenticate_google_user(request_data.token, db)
-    set_auth_cookies(response, access_token, refresh_token)
+async def google_login(request: Request, request_data: GoogleLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    user, access_token, refresh_token = await authenticate_google_user(request_data.token, db)
+    set_auth_cookies(request, response, access_token, refresh_token)
     return {"message": "Successfully logged in", "user": user}
 
 
 @router.post("/refresh", response_model=LoginResponse)
 @limiter.limit("10/minute")
-def refresh_token(request: Request, response: Response, db: Session = Depends(get_db)):
+async def refresh_token(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     token = request.cookies.get("refresh_token")
     if not token:
         raise HTTPException(status_code=401, detail="Refresh token missing")
 
     # Check if this token has been blocklisted (logged out)
     token_hash = _hash_token(token)
-    blocked = db.query(TokenBlocklist).filter(TokenBlocklist.jti == token_hash).first()
+    result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
+    blocked = result.scalars().first()
     if blocked:
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
-    user, new_access_token, new_refresh_token = refresh_user_token(token, db)
+    user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
 
     # Blocklist the old refresh token so it can't be reused
     db.add(TokenBlocklist(jti=token_hash))
-    db.commit()
+    await db.commit()
 
     # Probabilistically clean up expired tokens from the blocklist
     from app.services.core.token_cleanup_service import maybe_cleanup_blocklist
-    maybe_cleanup_blocklist(db)
+    await maybe_cleanup_blocklist(db)
 
-    set_auth_cookies(response, new_access_token, new_refresh_token)
+    set_auth_cookies(request, response, new_access_token, new_refresh_token)
     return {"message": "Successfully refreshed token", "user": user}
 
 
 @router.post("/logout")
 @limiter.limit("10/minute")
-def logout(request: Request, response: Response, db: Session = Depends(get_db)):
+async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     # Blocklist the current refresh token so it can never be reused
     token = request.cookies.get("refresh_token")
     if token:
         token_hash = _hash_token(token)
-        existing = db.query(TokenBlocklist).filter(TokenBlocklist.jti == token_hash).first()
+        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
+        existing = result.scalars().first()
         if not existing:
             db.add(TokenBlocklist(jti=token_hash))
-            db.commit()
+            await db.commit()
 
     # Delete cookies with matching attributes
-    params = _cookie_params()
+    params = _cookie_params(request)
     response.delete_cookie(key="access_token", **params)
     response.delete_cookie(key="refresh_token", **params)
     
@@ -115,5 +135,5 @@ def logout(request: Request, response: Response, db: Session = Depends(get_db)):
 
 
 @router.get("/me", response_model=UserResponse)
-def get_me(current_user: User = Depends(get_current_user)):
+async def get_me(current_user: User = Depends(get_current_user)):
     return current_user

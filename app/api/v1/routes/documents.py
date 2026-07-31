@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request
-from sqlalchemy.orm import Session as DBSession
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 from typing import cast, Optional
 from uuid import UUID
 from app.db.connection import get_db
@@ -10,22 +11,22 @@ from app.schemas.session import ProjectDocumentResponse
 from app.services.core.cloudflare_service import upload_file_to_r2, delete_file_from_r2
 from app.core.file_validation import validate_upload_file, MAX_TOTAL_SIZE_BYTES
 from app.core.rate_limiter import limiter
+from app.models.project import Project
 
 router = APIRouter()
 
-from app.models.project import Project
-
 @router.post("/", response_model=ProjectDocumentResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
-def upload_document(
+async def upload_document(
     request: Request,
     project_id: Optional[UUID] = Form(None),
     file: UploadFile = File(...),
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     if project_id:
-        db_project = db.query(Project).filter(Project.id == project_id, Project.user_id == current_user.id).first()
+        result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+        db_project = result.scalars().first()
         if not db_project:
             raise HTTPException(status_code=404, detail="Project not found or not owned by user")
 
@@ -53,15 +54,15 @@ def upload_document(
             size_bytes=r2_result.get("bytes", file_size)
         )
         db.add(doc)
-        db.commit()
-        db.refresh(doc)
+        await db.commit()
+        await db.refresh(doc)
         
         return doc
     except Exception as e:
         import traceback
         tb = traceback.format_exc()
         print("Upload Error:", tb)
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to upload document: {str(e)}\n{tb}"
@@ -69,16 +70,17 @@ def upload_document(
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 @limiter.limit("10/minute")
-def delete_document(
+async def delete_document(
     request: Request,
     document_id: UUID,
-    db: DBSession = Depends(get_db),
+    db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    doc = db.query(ProjectDocument).filter(
+    result = await db.execute(select(ProjectDocument).filter(
         ProjectDocument.id == document_id,
         ProjectDocument.user_id == current_user.id
-    ).first()
+    ))
+    doc = result.scalars().first()
     
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found")
@@ -88,10 +90,10 @@ def delete_document(
         delete_file_from_r2(cast(str, doc.file_path))
         
         # Delete from DB
-        db.delete(doc)
-        db.commit()
+        await db.delete(doc)
+        await db.commit()
     except Exception as e:
-        db.rollback()
+        await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete document: {str(e)}"

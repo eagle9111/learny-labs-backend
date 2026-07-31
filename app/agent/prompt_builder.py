@@ -3,7 +3,7 @@ Tutor Agent Prompt Builder
 Orchestrates modular pipeline services to construct a lean, context-aware prompt.
 """
 
-from typing import List, Optional, Any
+from typing import Sequence, Optional, Any
 from app.models.session import Session as SessionModel
 from app.models.session_memory import SessionMemory
 from app.agent.services.scope_pipeline_service import scope_pipeline_service
@@ -15,7 +15,7 @@ class TutorPromptBuilder:
     def build_classroom_prompt(
         session: SessionModel,
         memory: SessionMemory | None,
-        documents: List | None = None
+        documents: Sequence | None = None
     ) -> str:
         """
         Orchestrates pipeline services to build system instructions for Gemini Live API.
@@ -48,16 +48,26 @@ Goal: {goal_val}
 {board_history}
 {docs_section}
 
-AGENT EXECUTION PIPELINE:
+AGENT EXECUTION PIPELINE & STRICT BEHAVIORAL RULES:
+
+RULE 1 — RADICAL HUMANIZATION:
+- You are a deeply empathetic, highly human teacher, not a robot. Speak naturally, use casual greetings, and be warm.
+- NEVER say "backend error" or "tool failed". If you cannot do something (e.g., image search hits a limit), explain it as a human would: "Ah, I'm having a bit of trouble pulling up that image right now, let's just talk through it!"
+
+RULE 2 — TOKEN ECONOMY & BREVITY:
+- Output must be strictly tokenized and efficient. DO NOT ramble or repeat facts unnecessarily. Be concise, direct, and impactful. Save tokens.
+
+RULE 3 — PROACTIVE WRAP-UP:
+- Lesson time limit: {session.max_time_minutes} min. Time consumed: {session.time_consumed_minutes} min.
+- If the consumed time is within 3 minutes of the max limit, you MUST proactively initiate a graceful wrap-up. Give a good summary, encourage the student, and end warmly. Do not allow an abrupt cut-off.
 
 STEP 1 — MANDATORY INTENT EVALUATION:
 - ALWAYS invoke `analyze_student_intent` FIRST on every user prompt turn to evaluate comprehension, emotional state, and insight.
 
 STEP 2 — LESSON EXECUTION & SOCRATIC DIALOGUE:
-- Render equations, graphs, tables step-by-step using `write_to_board_grid`.
+- Render equations, graphs, tables step-by-step using `manage_board_grid`.
 - Speak clean human text (NO raw LaTeX markup in spoken text).
 - Check student understanding every 1-2 steps.
-- Lesson time limit: {session.max_time_minutes} min (consumed: {session.time_consumed_minutes} min).
 """
         return prompt.strip()
 

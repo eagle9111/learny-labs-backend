@@ -1,10 +1,11 @@
 from fastapi import Request, HTTPException, Depends
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
 from app.db.connection import get_db
 from app.security.jwt_handler import verify_token
 from app.models.user import User
 
-def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
+async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
     # 1. Extract the access token from the HttpOnly cookies
     token = request.cookies.get("access_token")
     if not token:
@@ -18,7 +19,8 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
         raise HTTPException(status_code=401, detail="Token expired or invalid")
         
     # 3. Fetch the user from the database
-    user = db.query(User).filter(User.id == user_id).first()
+    result = await db.execute(select(User).filter(User.id == user_id))
+    user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     
