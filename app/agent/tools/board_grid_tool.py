@@ -13,16 +13,17 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
                 ),
                 "content": types.Schema(
                   type=types.Type.STRING,
-                  description="Required if action is 'add'. The exact text, formula, or diagram content to write on the board."
+                  description="Required if action is 'add'. The exact text, formula, diagram content, OR stringified JSON. If content_type is 'json_table', provide a JSON string. If 'mermaid_diagram', provide the raw Mermaid code. IMPORTANT for Mermaid: Use true newlines (not spaces) to separate statements, and ALWAYS wrap node text containing special characters like +, -, or () in double quotes (e.g. A[\"Node (+)\"])."
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,
-                  description="Type of content: 'text', 'image', 'drawing', 'graph', or 'formula'."
+                  description="Type of content: 'text', 'image', 'drawing', 'graph', 'formula', 'json_table', 'json_chart', or 'mermaid_diagram'."
                 ),
-                "priority": types.Schema(
-                  type=types.Type.STRING,
-                  description="Priority of this item: 'high', 'medium', or 'low'. Low priority items are evicted first if board limit is reached."
-                ),
+                "priority": {
+                  "type": "string",
+                  "enum": ["high", "medium", "low"],
+                  "description": "Priority of this item: 'high', 'medium', or 'low'. Helps frontend organize the layout."
+                },
                 "item_id": types.Schema(
                   type=types.Type.STRING,
                   description="Required if action is 'remove'. The unique ID of the item to remove."

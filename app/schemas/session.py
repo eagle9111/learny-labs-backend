@@ -31,15 +31,13 @@ class SessionBase(BaseModel):
 class SessionCreate(BaseModel):
     name: str
     max_time_minutes: int = 15
-    learning_goal: Optional[str] = None
-    custom_prompt: Optional[str] = None
+    learning_goal: str
 
 class SessionUpdate(BaseModel):
     name: Optional[str] = None
     max_time_minutes: Optional[int] = None
     time_consumed_minutes: Optional[int] = None
     learning_goal: Optional[str] = None
-    custom_prompt: Optional[str] = None
 
 class SessionResponse(SessionBase):
     id: UUID
@@ -47,7 +45,6 @@ class SessionResponse(SessionBase):
     user_id: UUID
     created_at: datetime
     
-    learning_goal: Optional[str] = None
-    custom_prompt: Optional[str] = None
+    learning_goal: str
 
     model_config = ConfigDict(from_attributes=True)

@@ -6,14 +6,15 @@ from app.models.session import Session as SessionModel
 
 logger = logging.getLogger(__name__)
 
-async def generate_user_input_study_instruction(db: AsyncSession | None, session_id: str) -> str:
+async def generate_user_input_study_instruction(db: AsyncSession | None, session_id: str) -> tuple[str, str]:
     """
     Analyzes the session and project metadata to construct a strict set of instructions
     for the AI, ensuring it adheres to configuration constraints (like language, persona)
     and ignores conflicting user input.
+    Returns: (instruction_block, lang_str)
     """
     if not db or not session_id:
-        return ""
+        return "", "English"
         
     try:
         s_uuid = uuid.UUID(session_id)
@@ -21,12 +22,13 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         session_obj = result.scalars().first()
         
         if not session_obj:
-            return ""
+            return "", "English"
             
         instructions = []
         
         # 1. Project Metadata
         project = None
+        lang_str = "English"
         if session_obj.project_id:
             from app.models.project import Project
             result_proj = await db.execute(select(Project).filter(Project.id == session_obj.project_id))
@@ -60,17 +62,27 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
                 prior = project.prior_knowledge.value if hasattr(project.prior_knowledge, 'value') else str(project.prior_knowledge)
                 instructions.append(f"Student's Prior Knowledge: {prior.capitalize()}")
             
-            if project.learning_goal:
+            if hasattr(project, 'max_tokens_level') and project.max_tokens_level:
+                token_val = project.max_tokens_level.value if hasattr(project.max_tokens_level, 'value') else str(project.max_tokens_level)
+                token_val_lower = token_val.lower()
+                if token_val_lower == 'short':
+                    instructions.append("RESPONSE LENGTH PREFERENCE: SHORT/SIMPLE (~150-250 tokens). Keep your explanations concise, simple, and direct. Avoid lengthy lectures.")
+                elif token_val_lower == 'long':
+                    instructions.append("RESPONSE LENGTH PREFERENCE: LONG/DETAILED (~800-1000 tokens). Provide comprehensive, deep, and detailed explanations covering concepts thoroughly.")
+                else:
+                    instructions.append("RESPONSE LENGTH PREFERENCE: MEDIUM/BALANCED (~400-500 tokens). Provide balanced explanations with moderate detail.")
+            
+            if getattr(project, 'learning_goal', None):
                 instructions.append(f"Project Learning Goal: {project.learning_goal}")
                 
-            if project.custom_prompt:
+            if getattr(project, 'custom_prompt', None):
                 instructions.append(f"Project Custom Instructions: {project.custom_prompt}")
 
         # 2. Session Metadata & Orchestrator Pacing
         remaining_time = max(0, session_obj.max_time_minutes - session_obj.time_consumed_minutes)
         instructions.append(f"Remaining Session Time: {remaining_time} minutes.")
         
-        main_goal = session_obj.learning_goal or (project.learning_goal if project else "General Tutoring")
+        main_goal = session_obj.learning_goal or (getattr(project, 'learning_goal', None) if project else "General Tutoring")
         instructions.append(f"Main Session Goal: {main_goal}")
         
         # Subject Strictness
@@ -82,18 +94,17 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         # Pacing / Pedagogy Dynamic Strategy
         if remaining_time > 0:
             instructions.append(
-                f"PACING & PEDAGOGY: You have {remaining_time} minutes remaining in the session. "
-                "You MUST dynamically evaluate if this remaining time is 'plenty' or 'short' relative to the complexity of the user's specific question (e.g., 1 minute is plenty for '1+1', but short for complex calculus). "
-                "If the time is PLENTY for the question: Employ a dynamic, Socratic teaching style. FIRST probe the student's prior knowledge about the topic and prerequisites. "
-                "If they miss details, gently correct them and teach the core rules interactively before solving it step-by-step. "
-                "If the time is SHORT for the question: Abandon Socratic probing. Go straight to the point, provide the core rules, direct examples, and the final answer immediately, even if they lack foundational details."
+                f"PACING & PEDAGOGY ({remaining_time} mins left):\n"
+                "  * Evaluate if time is PLENTY or SHORT for the user's prompt complexity.\n"
+                "  * If PLENTY: Teach the concept FIRST with clear rules/examples. Probe understanding after teaching.\n"
+                "  * If SHORT: Abandon probing. Explain core rules & solution directly and immediately."
             )
         else:
             instructions.append(
                 "PACING: Session time is UP (0 minutes remaining). You must conclude the session immediately and summarize the key takeaways."
             )
             
-        if session_obj.custom_prompt:
+        if getattr(session_obj, 'custom_prompt', None):
             instructions.append(f"Session Custom Instructions: {session_obj.custom_prompt}")
             
         # Output Formatting & Adaptation
@@ -113,9 +124,9 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
                 + "\n".join(f"- {inst}" for inst in instructions)
                 + "\n----------------------------------------\n"
             )
-            return instruction_block
+            return instruction_block, lang_str
             
     except Exception as e:
         logger.error(f"[UserInputStudy] Error fetching metadata: {e}")
         
-    return ""
+    return "", "English"

@@ -74,18 +74,11 @@ async def stream_classroom_chat_interaction(
     result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
     session_memory = result_mem.scalars().first()
     if not session_memory:
-        from app.models.project import Project
-        if db_session.project_id:
-             result_proj = await db.execute(select(Project).filter(Project.id == db_session.project_id))
-             project = result_proj.scalars().first()
-             goal = project.learning_goal if project else None
-        else:
-             project = None
-             goal = None
+        goal = db_session.learning_goal
 
         session_memory = SessionMemory(
             session_id=db_session.id,
-            topics_mastered="Initial introduction to " + (goal or "subject"),
+            topics_mastered="None",
             topics_pending=goal or "Core principles",
             summary="New session started."
         )
@@ -121,14 +114,21 @@ async def stream_classroom_chat_interaction(
 
     tools = get_tutor_agent_tools()
 
+    # Use project-level tutor voice if available, fallback to request gender, then MALE
+    tutor_gender = "MALE"
+    if db_session.project and db_session.project.tutor_voice:
+        tutor_gender = db_session.project.tutor_voice
+    elif request.gender:
+        tutor_gender = request.gender
+
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(
             session_id=str(db_session.id),
             prompt=request.message,
             system_instruction=system_instruction,
             tools=tools,
-            db=None,
-            gender=request.gender or "MALE"
+            db=db,
+            gender=tutor_gender
         ),
         media_type="text/event-stream"
     )
@@ -198,10 +198,22 @@ async def trigger_proactive_idle_ping(
         memory=session_memory,
         documents=documents
     )
-
-    prompt = "[SYSTEM EVENT: The user has been completely silent and idle for a while. Proactively check on them as a warm, human teacher. Ask if they are still there, if they understand, or if they need you to clarify anything. Be brief and engaging.]"
+    import random
+    prompts = [
+        "[SYSTEM EVENT: User idle. Say: 'Still there?']",
+        "[SYSTEM EVENT: User idle. Say: 'You there?']",
+        "[SYSTEM EVENT: User idle. Say: 'Everything okay?']",
+        "[SYSTEM EVENT: User idle. Say: 'Need a moment?']",
+        "[SYSTEM EVENT: User idle. Say: 'Still with me?']",
+    ]
+    prompt = random.choice(prompts)
 
     tools = get_tutor_agent_tools()
+
+    # Use project-level tutor voice if available
+    tutor_gender = "MALE"
+    if db_session.project and db_session.project.tutor_voice:
+        tutor_gender = db_session.project.tutor_voice
 
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(
@@ -209,9 +221,49 @@ async def trigger_proactive_idle_ping(
             prompt=prompt,
             system_instruction=system_instruction,
             tools=tools,
-            db=None,
-            gender="MALE"
+            db=db,
+            gender=tutor_gender
         ),
         media_type="text/event-stream"
     )
+
+@router.get("/{session_id}/active_board_items")
+async def get_active_board_items(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id format")
+
+    result = await db.execute(
+        select(SessionModel).filter(SessionModel.id == session_uuid)
+    )
+    db_session = result.scalars().first()
+    
+    if not db_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    if db_session.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this session")
+
+    from app.models.active_board_item import ActiveBoardItem
+    result_items = await db.execute(
+        select(ActiveBoardItem).filter(ActiveBoardItem.session_id == session_uuid).order_by(ActiveBoardItem.created_at.asc())
+    )
+    items = result_items.scalars().all()
+    
+    return [
+        {
+            "id": str(item.id),
+            "content": item.content,
+            "content_type": item.content_type,
+            "priority": item.priority,
+            "width": item.width,
+            "height": item.height
+        }
+        for item in items
+    ]
 

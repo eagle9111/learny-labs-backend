@@ -1,6 +1,6 @@
 import logging
 import uuid
-import requests
+import httpx
 import io
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -40,29 +40,33 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         lower_url = url.lower()
         if lower_url.endswith(('.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif')):
             width, height = None, None
-            try:
-                from PIL import Image
-                resp = requests.get(url, stream=True, timeout=5)
-                resp.raise_for_status()
-                img = Image.open(io.BytesIO(resp.content))
-                width, height = str(img.width), str(img.height)
-            except Exception as e:
-                logger.warning(f"[Agent Pipeline] Failed to fetch image dimensions for {url}: {e}")
+            async with httpx.AsyncClient(timeout=10.0) as http_client:
+                try:
+                    from PIL import Image
+                    resp = await http_client.get(url)
+                    resp.raise_for_status()
+                    img = Image.open(io.BytesIO(resp.content))
+                    width, height = str(img.width), str(img.height)
+                except Exception as e:
+                    logger.warning(f"[Agent Pipeline] Failed to fetch image dimensions for {url}: {e}")
 
-            return {
-                "status": "success",
-                "message": f"This is an image document. You cannot extract text from it. To show it to the student, use the 'manage_board_grid' tool with action='add', content='{url}', content_type='image', priority='high'. Use these dimensions if needed: width={width}, height={height}."
-            }, []
+                return {
+                    "status": "success",
+                    "message": f"This is an image document. You cannot extract text from it. To show it to the student, use the 'manage_board_grid' tool with action='add', content='{url}', content_type='image', priority='high'. Use these dimensions if needed: width={width}, height={height}."
+                }, []
 
         # Download the file into memory
         logger.info(f"[Agent Pipeline] [TOOL] Reading document: {filename} from {url}")
-        resp = requests.get(url, timeout=10)
-        resp.raise_for_status()
+        async with httpx.AsyncClient(timeout=15.0) as http_client:
+            resp = await http_client.get(url)
+            resp.raise_for_status()
+            doc_bytes = resp.content
+            doc_text = resp.text
 
         # Extract text based on file type
         text_content = ""
         if lower_url.endswith('.pdf'):
-            pdf_file = io.BytesIO(resp.content)
+            pdf_file = io.BytesIO(doc_bytes)
             reader = PdfReader(pdf_file)
             extracted_pages = []
             
@@ -77,7 +81,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                 text_content += f"\n\n... (Document truncated after 10 pages. Total pages: {len(reader.pages)})"
         else:
             # Assume text based
-            text_content = resp.text
+            text_content = doc_text
             
         # Truncate string if it's absurdly large (e.g. over 50,000 chars)
         if len(text_content) > 50000:

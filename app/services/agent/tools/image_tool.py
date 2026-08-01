@@ -62,13 +62,14 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             width, height = None, None
             if img_url:
                 try:
-                    import requests
+                    import httpx
                     from PIL import Image
                     import io
-                    resp = requests.get(img_url, stream=True, timeout=5)
-                    resp.raise_for_status()
-                    img = Image.open(io.BytesIO(resp.content))
-                    width, height = str(img.width), str(img.height)
+                    async with httpx.AsyncClient(timeout=5.0) as http_client:
+                        resp = await http_client.get(img_url)
+                        resp.raise_for_status()
+                        img = Image.open(io.BytesIO(resp.content))
+                        width, height = str(img.width), str(img.height)
                 except Exception as e:
                     logger.warning(f"[Agent Pipeline] Failed to fetch image dimensions for {img_url}: {e}")
 

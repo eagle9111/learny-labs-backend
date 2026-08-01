@@ -1,11 +1,11 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Column, String, Text, ForeignKey, DateTime, Enum, Boolean
+from sqlalchemy import Column, String, Text, ForeignKey, DateTime, Enum, Boolean, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, relationship
 from app.db.connection import Base
-from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona
+from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel
 import enum
 
 class CurriculumOption(Base):
@@ -25,14 +25,18 @@ class Project(Base):
     
     prior_knowledge: Mapped[PriorKnowledgeLevel] = Column(Enum(PriorKnowledgeLevel), default=PriorKnowledgeLevel.NONE, nullable=False)  # type: ignore
     language: Mapped[TutorLanguage] = Column(Enum(TutorLanguage), default=TutorLanguage.ENGLISH, nullable=False)  # type: ignore
-    learning_goal: Mapped[str] = Column(String, nullable=True)  # type: ignore
-    custom_prompt: Mapped[Optional[str]] = Column(Text, nullable=True)  # type: ignore
     tutor_persona: Mapped[TutorPersona] = Column(Enum(TutorPersona), default=TutorPersona.ENCOURAGING, nullable=True)  # type: ignore
+    tutor_voice: Mapped[str] = Column(String, default="MALE", nullable=False)  # type: ignore
+    max_tokens_level: Mapped[TokenManagementLevel] = Column(Enum(TokenManagementLevel), default=TokenManagementLevel.MEDIUM, nullable=False)  # type: ignore
 
     # Scope metadata (previously in question_analyzers table)
     subject: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     grade_level: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     curriculum: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
+
+    # Timeout Configuration
+    ping_timeout_seconds: Mapped[int] = Column(Integer, default=8, nullable=False)  # type: ignore
+    session_timeout_seconds: Mapped[int] = Column(Integer, default=25, nullable=False)  # type: ignore
 
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

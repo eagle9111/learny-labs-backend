@@ -1,7 +1,7 @@
 import pytest
 import uuid
 import json
-from unittest.mock import MagicMock, AsyncMock, patch
+from unittest.mock import MagicMock, AsyncMock, patch, ANY
 
 from app.services.agent.classroom_agent_service import ClassroomAgentService
 from google.genai import types
@@ -74,7 +74,7 @@ async def test_agent_trajectory_calls_board_grid():
                 mock_route_tool.assert_called_once_with(
                     "manage_board_grid",
                     {"action": "add", "text": "Prime Numbers: 2, 3, 5"},
-                    mock_db,
+                    ANY,
                     session_id
                 )
                 

@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     CLOUDFLARE_R2_PUBLIC_URL: str = ""
     
     GEMINI_API_KEY: str = ""
-    GEMINI_MODEL: str = "gemini-3.5-flash-lite"
+    GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
     GOOGLE_TTS_API_KEY: str = ""

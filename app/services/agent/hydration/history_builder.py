@@ -25,6 +25,26 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
                     )
                 )
 
+            # Inject Current Board State
+            from app.models.active_board_item import ActiveBoardItem
+            result_board = await db.execute(select(ActiveBoardItem).filter(
+                ActiveBoardItem.session_id == s_uuid
+            ).order_by(ActiveBoardItem.created_at.asc()))
+            active_board_items = result_board.scalars().all()
+            
+            if active_board_items:
+                board_state = "\n".join([f"- Note #{i+1} ({item.content_type}): {item.content}" for i, item in enumerate(active_board_items)])
+                board_context = f"CURRENT BOARD STATE (Visible to student):\n{board_state}\n\nIMPORTANT: Do NOT reference any board notes that are not in this list, as they have been cleared or removed."
+            else:
+                board_context = "CURRENT BOARD STATE: The board is currently EMPTY."
+
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=f"<system_context>\n{board_context}\n</system_context>")]
+                )
+            )
+
             # Fetch transcripts and only keep the last 10 to save tokens
             result_transcripts = await db.execute(select(SessionTranscript).filter(
                 SessionTranscript.session_id == s_uuid
@@ -35,24 +55,44 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
 
             for tx in recent_transcripts:
                 role = "user" if str(tx.sender) == "user" else "model"
-                text_content = str(tx.text)
-                if role == "user":
-                    text_content = f"<student_input>{text_content}</student_input>"
-                contents.append(
-                    types.Content(
-                        role=role,
-                        parts=[types.Part.from_text(text=text_content)]
+                text_content = str(tx.text or "").strip()
+                if not text_content or "[SYSTEM EVENT" in text_content:
+                    continue  # Ignore empty or system event prompts from history
+                
+                formatted_text = f"<student_input>{text_content}</student_input>" if role == "user" else text_content
+                
+                # Enforce alternating role sequence required by Gemini API
+                if contents and contents[-1].role == role:
+                    contents[-1].parts.append(types.Part.from_text(text=formatted_text))
+                else:
+                    contents.append(
+                        types.Content(
+                            role=role,
+                            parts=[types.Part.from_text(text=formatted_text)]
+                        )
                     )
-                )
         except Exception as err:
             logger.error(f"[ClassroomAgentService] Failed to fetch transcripts history: {err}")
 
-    # If no history or history fetch failed, start with the user prompt
-    if len(contents) == 0:
+    # Always append the current prompt (user input or system event) to the end of contents,
+    # ensuring the conversation history always ends with a 'user' role as required by Gemini API.
+    if prompt and str(prompt).strip():
+        formatted_prompt = f"<student_input>{prompt}</student_input>" if "[SYSTEM EVENT" not in prompt else prompt
+        if contents and contents[-1].role == "user":
+            contents[-1].parts.append(types.Part.from_text(text=formatted_prompt))
+        else:
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=formatted_prompt)]
+                )
+            )
+    elif len(contents) == 0:
         contents.append(
             types.Content(
                 role="user",
-                parts=[types.Part.from_text(text=f"<student_input>{prompt}</student_input>")]
+                parts=[types.Part.from_text(text="<student_input></student_input>")]
             )
         )
     return contents
+

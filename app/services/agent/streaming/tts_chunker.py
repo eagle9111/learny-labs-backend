@@ -24,6 +24,10 @@ async def process_tts_chunk(
                 sse_chunks.append(format_sse('audio', audioContent=audio_content))
         return "", sse_chunks
 
+    # If there is an unclosed [BOARD] tag in tts_buffer, wait for [/BOARD] before splitting sentences
+    if "[BOARD]" in tts_buffer.upper() and "[/BOARD]" not in tts_buffer.upper():
+        return tts_buffer, sse_chunks
+
     match = re.search(r'([.!?]\s+|\n)', tts_buffer)
     while match:
         split_idx = match.end()

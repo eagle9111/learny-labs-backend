@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import update, func
+from sqlalchemy import update, func, delete
 from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.dependencies import get_current_user
@@ -43,7 +43,11 @@ async def create_project(
         tutor_persona=payload.tutor_persona,
         subject=payload.subject,
         grade_level=payload.grade_level,
-        curriculum=payload.curriculum
+        curriculum=payload.curriculum,
+        tutor_voice=payload.tutor_voice,
+        max_tokens_level=payload.max_tokens_level or TokenManagementLevel.MEDIUM,
+        ping_timeout_seconds=payload.ping_timeout_seconds,
+        session_timeout_seconds=payload.session_timeout_seconds
     )
     db.add(project)
     await db.commit()
@@ -114,6 +118,23 @@ async def update_project(
         project.grade_level = payload.grade_level
     if payload.curriculum is not None:
         project.curriculum = payload.curriculum
+    if payload.tutor_voice is not None:
+        project.tutor_voice = payload.tutor_voice
+    if payload.max_tokens_level is not None:
+        project.max_tokens_level = payload.max_tokens_level
+    
+    target_ping = payload.ping_timeout_seconds if payload.ping_timeout_seconds is not None else project.ping_timeout_seconds
+    target_session = payload.session_timeout_seconds if payload.session_timeout_seconds is not None else project.session_timeout_seconds
+    if target_session < target_ping * 3:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Session timeout ({target_session}s) must be at least 3 times the ping timeout ({target_ping}s)"
+        )
+
+    if payload.ping_timeout_seconds is not None:
+        project.ping_timeout_seconds = payload.ping_timeout_seconds
+    if payload.session_timeout_seconds is not None:
+        project.session_timeout_seconds = payload.session_timeout_seconds
         
     await db.commit()
     await db.refresh(project)
@@ -130,6 +151,20 @@ async def delete_project(
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
+    # 1. Get all session IDs for this project
+    result_sessions = await db.execute(select(SessionModel.id).where(SessionModel.project_id == project_id))
+    session_ids = result_sessions.scalars().all()
+    
+    if session_ids:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot delete this project because it still has active sessions. Please delete all sessions first."
+        )
+        
+    # 2. Delete the project documents (if any)
+    await db.execute(delete(ProjectDocument).where(ProjectDocument.project_id == project_id))
+
+    # 3. Delete the project
     await db.delete(project)
     await db.commit()
     return
@@ -159,8 +194,7 @@ async def create_project_session(
         project_id=project.id,
         name=payload.name,
         max_time_minutes=payload.max_time_minutes,
-        learning_goal=payload.learning_goal,
-        custom_prompt=payload.custom_prompt
+        learning_goal=payload.learning_goal
     )
     db.add(session)
     await db.commit()

@@ -2,7 +2,7 @@ import logging
 import time
 from typing import Any, AsyncGenerator, Callable, Coroutine
 from google.genai.errors import APIError
-from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_fixed, before_sleep_log
+from tenacity import retry, retry_if_exception, stop_after_attempt, wait_fixed, before_sleep_log
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +18,7 @@ def should_retry_api_error(exception: BaseException) -> bool:
 resilient_retry = retry(
     wait=wait_fixed(4),
     stop=stop_after_attempt(4),
-    retry=retry_if_exception_type(APIError),
+    retry=retry_if_exception(should_retry_api_error),
     before_sleep=before_sleep_log(logger, logging.WARNING),
     reraise=True
 )

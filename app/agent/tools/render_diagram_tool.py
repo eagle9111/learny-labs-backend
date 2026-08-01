@@ -17,7 +17,7 @@ def get_render_diagram_tool() -> types.FunctionDeclaration:
                 ),
                 "data_payload": types.Schema(
                     type=types.Type.STRING,
-                    description="The raw data payload. For tables/charts, provide a valid JSON string (e.g. array of objects). For mermaid_diagram, provide the raw Mermaid.js syntax string."
+                    description="The raw data payload. For tables/charts, provide a valid JSON string (e.g. array of objects). For mermaid_diagram, provide the raw Mermaid.js syntax string. IMPORTANT for Mermaid: Use true newlines (not spaces) to separate statements, and ALWAYS wrap node text containing special characters like +, -, or () in double quotes (e.g. A[\"Node (+)\"])."
                 ),
             },
             required=["format_type", "title", "data_payload"]

@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import re
 from typing import AsyncGenerator
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,7 @@ from app.services.agent.session_archive_service import session_archive_service
 
 # Import our new sliced modules
 from app.services.agent.hydration.history_builder import build_history_contents
-from app.services.agent.hydration.config_resolver import resolve_tts_language
+from app.services.agent.hydration.config_resolver import resolve_tts_language, resolve_max_output_tokens
 from app.services.agent.pre_processing.user_input_study import generate_user_input_study_instruction
 from app.services.agent.streaming.sse_formatter import format_sse
 from app.services.agent.streaming.tts_chunker import process_tts_chunk
@@ -36,12 +37,11 @@ class ClassroomAgentService:
         settings = get_settings()
         client = get_llm_client()
 
-        import re
         # Basic PII Scrubbing (SSN, Credit Cards)
         prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
 
-        # 1. Save user transcript
-        if session_id:
+        # 1. Save user transcript (skip internal system event prompts like idle pings)
+        if session_id and not prompt.startswith("[SYSTEM EVENT"):
             async with AsyncSessionLocal() as local_db:
                 await session_archive_service.save_classroom_transcript(local_db, session_id, "user", prompt)
 
@@ -53,14 +53,19 @@ class ClassroomAgentService:
         async def _resolve_tts():
             async with AsyncSessionLocal() as local_db:
                 return await resolve_tts_language(local_db, session_id)
+
+        async def _resolve_tokens():
+            async with AsyncSessionLocal() as local_db:
+                return await resolve_max_output_tokens(local_db, session_id)
                 
         async def _generate_user_study():
             async with AsyncSessionLocal() as local_db:
                 return await generate_user_input_study_instruction(local_db, session_id)
 
-        contents, session_lang_code, study_instructions = await asyncio.gather(
+        contents, session_lang_code, max_output_tokens, (study_instructions, lang_str) = await asyncio.gather(
             _build_history(),
             _resolve_tts(),
+            _resolve_tokens(),
             _generate_user_study()
         )
 
@@ -68,10 +73,21 @@ class ClassroomAgentService:
         if study_instructions:
             system_instruction = f"{system_instruction}\n{study_instructions}"
 
+        # To prevent the AI from hallucinating a different language based on the conversation history or board items,
+        # we append a strict reminder to the very end of the latest user prompt (the last item in contents).
+        
+        if contents and contents[-1].role == "user" and lang_str:
+            reminder = f"\n\n[SYSTEM OVERRIDE REMINDER: You MUST answer exclusively in {lang_str}. Do not use any other language.]"
+            if not contents[-1].parts:
+                contents[-1].parts = [types.Part.from_text(text=reminder)]
+            else:
+                contents[-1].parts[-1].text = (contents[-1].parts[-1].text or "") + reminder
+
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=tools,
             temperature=0.7,
+            max_output_tokens=max_output_tokens,
         )
 
         ai_accumulated_text = []

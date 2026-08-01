@@ -25,6 +25,11 @@ class TutorPersona(enum.Enum):
     STRICT = "strict"
     SOCRATIC = "socratic"
 
+class TokenManagementLevel(enum.Enum):
+    SHORT = "short"
+    MEDIUM = "medium"
+    LONG = "long"
+
 class AIState(enum.Enum):
     SETUP = "setup"
     LISTENING = "listening"
@@ -41,8 +46,7 @@ class Session(Base):
     
     max_time_minutes: Mapped[int] = Column(Integer, default=15, nullable=False)  # type: ignore
     time_consumed_minutes: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
-    learning_goal: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
-    custom_prompt: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
+    learning_goal: Mapped[str] = Column(String, nullable=False)  # type: ignore
     
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
 

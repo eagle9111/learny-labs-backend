@@ -87,8 +87,8 @@ class BoardManagerService:
                 await db.delete(item)
                 await db.commit()
                 return True
-        except:
-            pass
+        except Exception as e:
+            logger.warning(f"[BoardManager] Failed to remove item {item_id}: {e}")
         return False
 
     async def clear_board(self, db: AsyncSession, session_id: str) -> None:

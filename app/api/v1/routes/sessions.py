@@ -74,8 +74,7 @@ async def create_session(
         user_id=current_user.id,
         name=session_data.name,
         max_time_minutes=session_data.max_time_minutes,
-        learning_goal=session_data.learning_goal,
-        custom_prompt=session_data.custom_prompt
+        learning_goal=session_data.learning_goal
     )
     db.add(db_session)
     await db.commit()
@@ -118,8 +117,6 @@ async def update_session(
         db_session.max_time_minutes = session_data.max_time_minutes
     if session_data.learning_goal is not None:
         db_session.learning_goal = session_data.learning_goal
-    if session_data.custom_prompt is not None:
-        db_session.custom_prompt = session_data.custom_prompt
         
     await db.commit()
     await db.refresh(db_session)
@@ -197,6 +194,22 @@ async def get_session_transcripts(
         
     result_items = await db.execute(query)
     return list(result_items.scalars().all())
+
+@router.delete("/{session_id}/transcripts", status_code=status.HTTP_200_OK)
+async def delete_session_transcripts(
+    session_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result_session = await db.execute(select(Session).filter(Session.id == session_id, Session.user_id == current_user.id))
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+        
+    from sqlalchemy import delete
+    await db.execute(delete(SessionTranscript).where(SessionTranscript.session_id == db_session.id))
+    await db.commit()
+    return {"status": "success", "message": "Transcripts deleted"}
 
 @router.get("/{session_id}/transcripts/export", status_code=status.HTTP_200_OK)
 async def export_session_transcripts(
