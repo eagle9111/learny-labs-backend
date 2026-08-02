@@ -41,41 +41,28 @@ class ClassroomAgentService:
         prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
 
         # 1. Save user transcript (skip internal system event prompts like idle pings)
-        if session_id and not prompt.startswith("[SYSTEM EVENT"):
+        is_system_event = prompt.startswith("[SYSTEM EVENT")
+
+        if session_id and not is_system_event:
             async with AsyncSessionLocal() as local_db:
                 await session_archive_service.save_classroom_transcript(local_db, session_id, "user", prompt)
 
-        # 2. Hydration: Build history and resolve configs concurrently
-        async def _build_history():
-            async with AsyncSessionLocal() as local_db:
-                return await build_history_contents(local_db, session_id, prompt)
-                
-        async def _resolve_tts():
-            async with AsyncSessionLocal() as local_db:
-                return await resolve_tts_language(local_db, session_id)
+        # 2. Hydration: Build history and resolve configs efficiently in a single fresh DB session
+        async with AsyncSessionLocal() as local_db:
+            contents = await build_history_contents(local_db, session_id, prompt)
+            session_lang_code = await resolve_tts_language(local_db, session_id)
+            max_output_tokens = await resolve_max_output_tokens(local_db, session_id)
+            study_instructions, lang_str = await generate_user_input_study_instruction(local_db, session_id)
 
-        async def _resolve_tokens():
-            async with AsyncSessionLocal() as local_db:
-                return await resolve_max_output_tokens(local_db, session_id)
-                
-        async def _generate_user_study():
-            async with AsyncSessionLocal() as local_db:
-                return await generate_user_input_study_instruction(local_db, session_id)
-
-        contents, session_lang_code, max_output_tokens, (study_instructions, lang_str) = await asyncio.gather(
-            _build_history(),
-            _resolve_tts(),
-            _resolve_tokens(),
-            _generate_user_study()
-        )
-
-        # 2.5 User Input Study / Metadata Extraction
-        if study_instructions:
+        # 2.5 User Input Study / Metadata Extraction (skip for system events like idle pings)
+        if study_instructions and not is_system_event:
             system_instruction = f"{system_instruction}\n{study_instructions}"
+
+        if is_system_event:
+            tools = None
 
         # To prevent the AI from hallucinating a different language based on the conversation history or board items,
         # we append a strict reminder to the very end of the latest user prompt (the last item in contents).
-        
         if contents and contents[-1].role == "user" and lang_str:
             reminder = f"\n\n[SYSTEM OVERRIDE REMINDER: You MUST answer exclusively in {lang_str}. Do not use any other language.]"
             if not contents[-1].parts:
@@ -111,7 +98,9 @@ class ClassroomAgentService:
 
             has_tool_calls = False
             function_calls_to_run = []
-            model_parts = []
+            seen_call_ids = set()
+            turn_text_chunks = []
+            turn_candidate_parts = []
 
             try:
                 from app.services.agent.llm_resilience_service import llm_resilience_service
@@ -124,28 +113,44 @@ class ClassroomAgentService:
                 )
 
                 async for response in stream:
-                    # Yield text response chunk
-                    if response.text:
-                        ai_accumulated_text.append(response.text)
-                        yield format_sse('transcript', sender='ai', text=response.text)
+                    # Preserve original candidate parts to retain thought_signature and metadata required for tool calls
+                    if response.candidates and len(response.candidates) > 0:
+                        cand = response.candidates[0]
+                        if cand.content and cand.content.parts:
+                            for p in cand.content.parts:
+                                turn_candidate_parts.append(p)
+
+                    # Safely extract text without triggering ValueError on non-text or function call candidate parts
+                    chunk_text = None
+                    try:
+                        chunk_text = response.text
+                    except Exception:
+                        if response.candidates and len(response.candidates) > 0:
+                            cand = response.candidates[0]
+                            if cand.content and cand.content.parts:
+                                parts_text = [p.text for p in cand.content.parts if getattr(p, 'text', None)]
+                                if parts_text:
+                                    chunk_text = "".join(parts_text)
+
+                    if chunk_text:
+                        ai_accumulated_text.append(chunk_text)
+                        turn_text_chunks.append(chunk_text)
+                        yield format_sse('transcript', sender='ai', text=chunk_text)
                         
                         # Streaming TTS chunking
-                        tts_buffer += response.text
+                        tts_buffer += chunk_text
                         tts_buffer, audio_chunks = await process_tts_chunk(tts_buffer, session_lang_code, gender)
                         for chunk in audio_chunks:
                             yield chunk
 
-                    # Collect all parts returned in the candidates to preserve thoughts/signatures
-                    if response.candidates and len(response.candidates) > 0:
-                        candidate = response.candidates[0]
-                        if candidate.content and candidate.content.parts:
-                            model_parts.extend(candidate.content.parts)
-
-                    # Collect function calls from response chunk
+                    # Collect function calls from response chunk safely without duplicates
                     if response.function_calls:
                         has_tool_calls = True
                         for call in response.function_calls:
-                            function_calls_to_run.append(call)
+                            call_key = call.id or (call.name, str(call.args))
+                            if call_key not in seen_call_ids:
+                                seen_call_ids.add(call_key)
+                                function_calls_to_run.append(call)
             except Exception as stream_err:
                 logger.error(f"[ClassroomAgentService] Error streaming from Gemini: {stream_err}", exc_info=True)
                 yield format_sse('error', message="The AI service encountered a temporary error.")
@@ -154,7 +159,27 @@ class ClassroomAgentService:
             if not has_tool_calls:
                 break
 
-            # Append the assistant's turn containing all parts (including thoughts and signatures) to the conversation history
+            # Construct clean model parts for conversation history (preserving original candidate parts if available)
+            if turn_candidate_parts:
+                model_parts = turn_candidate_parts
+            else:
+                model_parts = []
+                turn_text = "".join(turn_text_chunks).strip()
+                if turn_text:
+                    model_parts.append(types.Part.from_text(text=turn_text))
+                
+                for call in function_calls_to_run:
+                    model_parts.append(
+                        types.Part(
+                            function_call=types.FunctionCall(
+                                name=call.name,
+                                args=call.args or {},
+                                id=call.id
+                            )
+                        )
+                    )
+
+            # Append the assistant's turn containing model_parts to the conversation history
             contents.append(
                 types.Content(
                     role="model",

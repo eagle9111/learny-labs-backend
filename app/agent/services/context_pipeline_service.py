@@ -15,8 +15,20 @@ class ContextPipelineService:
 
         docs_section = ""
         if documents and len(documents) > 0:
-            doc_names = [getattr(d, 'filename', 'Attachment') for d in documents]
-            docs_section = f"\nATTACHED DOCUMENTS: {', '.join(doc_names)}\nCheck attached documents FIRST for answers and formulas."
+            doc_info = []
+            for d in documents:
+                fname = getattr(d, 'filename', 'Attachment')
+                fpath = getattr(d, 'file_path', '')
+                doc_info.append(f"- Filename: '{fname}' | URL: {fpath}")
+            
+            docs_list_str = "\n".join(doc_info)
+            docs_section = (
+                f"\nATTACHED LESSON DOCUMENTS:\n{docs_list_str}\n"
+                f"CRITICAL DOCUMENT INSTRUCTIONS:\n"
+                f"Whenever teaching or solving problems from a worksheet or lesson document, "
+                f"YOU MUST IMMEDIATELY CALL `read_project_document` with the target filename to read the actual math problems, "
+                f"text, and questions inside the document! NEVER guess or hallucinate math problems that are not inside the document."
+            )
 
         return board_history, docs_section
 

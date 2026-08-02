@@ -1,4 +1,4 @@
-from typing import List, Optional, Union
+from typing import List, Optional, Union, cast
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -10,9 +10,15 @@ from app.models.session import Session, PriorKnowledgeLevel, TutorLanguage, Tuto
 from app.models.project_document import ProjectDocument
 from app.models.session_transcript import SessionTranscript
 from app.models.session_board_note import SessionBoardNote
+from app.models.session_image import SessionImage
+from app.models.session_board_history import SessionBoardHistory
 from app.schemas.session import SessionResponse, SessionCreate, SessionUpdate, ProjectDocumentResponse, LANGUAGE_BCP47_MAP
 from app.schemas.session_transcript import SessionTranscriptResponse, PaginatedSessionTranscriptsResponse
 from app.schemas.session_board_note import SessionBoardNoteResponse
+from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchImagesRequest, PaginatedSessionImagesResponse
+from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse
+from app.common.enums import DiagramContentType
+from app.services.core.cloudflare_service import delete_file_from_r2
 from app.core.rate_limiter import limiter
 from app.services.core.country_service import get_db_curriculum_options
 from app.models.project import Project
@@ -317,3 +323,182 @@ async def delete_session(
     await db.delete(db_session)
     await db.commit()
     return
+
+
+@router.get("/{session_id}/media/images", response_model=PaginatedSessionImagesResponse, status_code=status.HTTP_200_OK)
+@limiter.limit("25/minute")
+async def get_session_media_images(
+    request: Request,
+    session_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(12, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_id, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    count_query = select(func.count()).select_from(SessionImage).filter(SessionImage.session_id == db_session.id)
+    total_result = await db.execute(count_query)
+    total = total_result.scalar() or 0
+
+    offset = (page - 1) * page_size
+    result_images = await db.execute(
+        select(SessionImage)
+        .filter(SessionImage.session_id == db_session.id)
+        .order_by(SessionImage.created_at.asc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    items = list(result_images.scalars().all())
+
+    has_more = (page * page_size) < total
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more
+    }
+
+
+@router.delete("/{session_id}/media/images/{image_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("15/minute")
+async def delete_session_media_image(
+    request: Request,
+    session_id: str,
+    image_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_id, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    import uuid
+    try:
+        img_uuid = uuid.UUID(image_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid image_id format")
+
+    result_img = await db.execute(
+        select(SessionImage).filter(
+            SessionImage.id == img_uuid,
+            SessionImage.session_id == db_session.id
+        )
+    )
+    img = result_img.scalars().first()
+    if not img:
+        raise HTTPException(status_code=404, detail="Image not found")
+
+    try:
+        delete_file_from_r2(cast(str, img.image_url))
+    except Exception as e:
+        print(f"Failed to delete image from R2: {e}")
+
+    await db.delete(img)
+    await db.commit()
+    return
+
+
+@router.post("/{session_id}/media/images/delete-batch", status_code=status.HTTP_200_OK)
+@limiter.limit("10/minute")
+async def delete_batch_session_media_images(
+    request: Request,
+    session_id: str,
+    payload: DeleteBatchImagesRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_id, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if not payload.image_ids:
+        return {"deleted_count": 0}
+
+    result_images = await db.execute(
+        select(SessionImage).filter(
+            SessionImage.session_id == db_session.id,
+            SessionImage.id.in_(payload.image_ids)
+        )
+    )
+    images_to_delete = result_images.scalars().all()
+    deleted_count = len(images_to_delete)
+
+    for img in images_to_delete:
+        try:
+            delete_file_from_r2(cast(str, img.image_url))
+        except Exception:
+            pass
+        await db.delete(img)
+
+    await db.commit()
+    return {"deleted_count": deleted_count}
+
+
+@router.get("/{session_id}/media/diagrams", response_model=PaginatedSessionDiagramsResponse, status_code=status.HTTP_200_OK)
+@limiter.limit("25/minute")
+async def get_session_media_diagrams(
+    request: Request,
+    session_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    content_type: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_id, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    diagram_types = [ct.value for ct in DiagramContentType]
+
+    filters = [SessionBoardHistory.session_id == db_session.id]
+    if content_type and content_type != 'all':
+        if content_type == 'drawing_graph':
+            filters.append(SessionBoardHistory.content_type.in_(['graph', 'diagram', 'drawing']))
+        else:
+            filters.append(SessionBoardHistory.content_type == content_type)
+    else:
+        filters.append(SessionBoardHistory.content_type.in_(diagram_types))
+
+    count_query = select(func.count()).select_from(SessionBoardHistory).filter(*filters)
+    total_result = await db.execute(count_query)
+    total = total_result.scalar() or 0
+
+    offset = (page - 1) * page_size
+    result_diagrams = await db.execute(
+        select(SessionBoardHistory)
+        .filter(*filters)
+        .order_by(SessionBoardHistory.created_at.asc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    items = list(result_diagrams.scalars().all())
+
+    has_more = (page * page_size) < total
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more
+    }
+
+

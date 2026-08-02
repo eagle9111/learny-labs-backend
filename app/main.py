@@ -84,20 +84,18 @@ def rate_limit_handler(request: Request, exc: RateLimitExceeded):
         content={"detail": f"Rate limit exceeded: {exc.detail}"}
     )
 
-# 1. Global CORS Middleware (Essential for connecting to the React Frontend)
+# 1. Distributed Tracing (Correlation ID) Middleware
+app.add_middleware(CorrelationIdMiddleware)
+
+# 2. Global CORS Middleware (Outer wrapper for React Frontend connection)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
-    allow_credentials=True,  # Critical for HttpOnly cookies to be sent back and forth
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# 1.5 Global Idempotency Middleware (Removed for small scale)
-
-
-# 1.6 Distributed Tracing (Correlation ID) Middleware
-app.add_middleware(CorrelationIdMiddleware)
 
 # 2. Global Exception Handlers
 setup_exception_handlers(app)

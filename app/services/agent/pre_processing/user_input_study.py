@@ -18,7 +18,12 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         
     try:
         s_uuid = uuid.UUID(session_id)
-        result = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+        from sqlalchemy.orm import selectinload
+        result = await db.execute(
+            select(SessionModel)
+            .options(selectinload(SessionModel.project))
+            .filter(SessionModel.id == s_uuid)
+        )
         session_obj = result.scalars().first()
         
         if not session_obj:
@@ -27,12 +32,8 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         instructions = []
         
         # 1. Project Metadata
-        project = None
+        project = session_obj.project
         lang_str = "English"
-        if session_obj.project_id:
-            from app.models.project import Project
-            result_proj = await db.execute(select(Project).filter(Project.id == session_obj.project_id))
-            project = result_proj.scalars().first()
             
         if project:
             # Enforce strict language adherence
@@ -66,11 +67,12 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
                 token_val = project.max_tokens_level.value if hasattr(project.max_tokens_level, 'value') else str(project.max_tokens_level)
                 token_val_lower = token_val.lower()
                 if token_val_lower == 'short':
-                    instructions.append("RESPONSE LENGTH PREFERENCE: SHORT/SIMPLE (~150-250 tokens). Keep your explanations concise, simple, and direct. Avoid lengthy lectures.")
+                    instructions.append("RESPONSE LENGTH LIMIT: SHORT (Up to 100 tokens max). Keep your explanation very brief and direct. If a one-line answer suffices, keep it to one line. DO NOT force unnecessary text.")
                 elif token_val_lower == 'long':
-                    instructions.append("RESPONSE LENGTH PREFERENCE: LONG/DETAILED (~800-1000 tokens). Provide comprehensive, deep, and detailed explanations covering concepts thoroughly.")
+                    instructions.append("RESPONSE LENGTH LIMIT: LONG (Up to 600 tokens max). You are allowed to provide detailed explanations up to 600 tokens max, BUT if a concise or one-line response is sufficient for the student's prompt, provide only what is needed without filler.")
                 else:
-                    instructions.append("RESPONSE LENGTH PREFERENCE: MEDIUM/BALANCED (~400-500 tokens). Provide balanced explanations with moderate detail.")
+                    instructions.append("RESPONSE LENGTH LIMIT: MEDIUM (Up to 300 tokens max). Provide balanced explanations up to 300 tokens max, answering concisely without unnecessary padding.")
+
             
             if getattr(project, 'learning_goal', None):
                 instructions.append(f"Project Learning Goal: {project.learning_goal}")

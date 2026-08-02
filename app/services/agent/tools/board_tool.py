@@ -3,7 +3,6 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.agent.streaming.sse_formatter import format_sse
 from app.services.agent.session_archive_service import session_archive_service
-
 from app.services.agent.board_manager_service import board_manager_service
 
 logger = logging.getLogger(__name__)
@@ -14,18 +13,80 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
 
     if action == "clear":
         if db and session_id:
-            await board_manager_service.clear_board(db, session_id)
+            cleared_items = await board_manager_service.clear_board(db, session_id)
+            for item in cleared_items:
+                sse_chunks.append(format_sse('board_grid_update', action='remove', id=item["id"]))
         sse_chunks.append(format_sse('board_grid_update', action='clear'))
-        return {"status": "success", "result": "Board cleared"}, sse_chunks
+        return {"status": "success", "result": "Board cleared (items hidden)"}, sse_chunks
 
-    elif action == "remove":
+    elif action in ["remove", "hide"]:
         item_id = fn_args.get("item_id")
         if not item_id:
-            return {"status": "error", "message": "item_id required for remove action"}, sse_chunks
+            return {"status": "error", "message": "item_id required for remove/hide action"}, sse_chunks
         if db and session_id:
-            await board_manager_service.remove_item(db, session_id, item_id)
+            hidden_item = await board_manager_service.remove_item(db, session_id, item_id)
+            if hidden_item:
+                sse_chunks.append(format_sse('board_grid_update', action='remove', id=item_id))
+                return {"status": "success", "result": f"Removed item {item_id}"}, sse_chunks
+            return {"status": "error", "message": f"Item {item_id} not found"}, sse_chunks
         sse_chunks.append(format_sse('board_grid_update', action='remove', id=item_id))
-        return {"status": "success", "result": f"Removed item {item_id}"}, sse_chunks
+        return {"status": "success", "result": f"Removed item {item_id} (no DB)"}, sse_chunks
+
+    elif action == "restore":
+        item_id = fn_args.get("item_id")
+        if db and session_id:
+            restored_item = await board_manager_service.restore_item(db, session_id, item_id)
+            if restored_item:
+                sse_chunks.append(format_sse(
+                    'board_grid_update',
+                    action='add',
+                    id=restored_item["id"],
+                    content=restored_item["content"],
+                    content_type=restored_item["content_type"],
+                    priority=restored_item.get("priority", "medium")
+                ))
+                sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD RESTORE] Restored: {restored_item["content"]} [/BOARD RESTORE]'))
+                return {"status": "success", "result": f"Restored item {restored_item['id']}", "item": restored_item}, sse_chunks
+            return {"status": "error", "message": "No hidden item found to restore"}, sse_chunks
+        return {"status": "error", "message": "DB session required for restore"}, sse_chunks
+
+    elif action == "undo":
+        if db and session_id:
+            result = await board_manager_service.undo_action(db, session_id)
+            if result:
+                if result["status"] == "hidden":
+                    sse_chunks.append(format_sse('board_grid_update', action='remove', id=result["id"]))
+                else:
+                    sse_chunks.append(format_sse(
+                        'board_grid_update',
+                        action='add',
+                        id=result["id"],
+                        content=result["content"],
+                        content_type=result["content_type"],
+                        priority=result.get("priority", "medium")
+                    ))
+                return {"status": "success", "result": f"Undid action for item {result['id']}", "item": result}, sse_chunks
+            return {"status": "error", "message": "No action available to undo"}, sse_chunks
+        return {"status": "error", "message": "DB session required for undo"}, sse_chunks
+
+    elif action == "redo":
+        if db and session_id:
+            result = await board_manager_service.redo_action(db, session_id)
+            if result:
+                if result["status"] == "hidden":
+                    sse_chunks.append(format_sse('board_grid_update', action='remove', id=result["id"]))
+                else:
+                    sse_chunks.append(format_sse(
+                        'board_grid_update',
+                        action='add',
+                        id=result["id"],
+                        content=result["content"],
+                        content_type=result["content_type"],
+                        priority=result.get("priority", "medium")
+                    ))
+                return {"status": "success", "result": f"Redid action for item {result['id']}", "item": result}, sse_chunks
+            return {"status": "error", "message": "No action available to redo"}, sse_chunks
+        return {"status": "error", "message": "DB session required for redo"}, sse_chunks
 
     elif action == "add":
         content = fn_args.get("content", "")

@@ -20,7 +20,7 @@ sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 
 from app.db.connection import Base
 from app.core.config import get_settings
-from app.models import user, user_connector, token_blocklist, project, project_document, session, session_memory, session_transcript, session_board_note  # Ensure all models are loaded
+from app.models import user, user_connector, token_blocklist, project, project_document, session, session_memory, session_transcript, session_board_note, active_board_item, session_board_history  # Ensure all models are loaded
 
 # add your model's MetaData object here
 # for 'autogenerate' support

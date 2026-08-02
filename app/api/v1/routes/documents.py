@@ -9,7 +9,7 @@ from app.models.user import User
 from app.models.project_document import ProjectDocument
 from app.schemas.session import ProjectDocumentResponse
 from app.services.core.cloudflare_service import upload_file_to_r2, delete_file_from_r2
-from app.core.file_validation import validate_upload_file, MAX_TOTAL_SIZE_BYTES
+from app.core.file_validation import validate_upload_file, validate_pdf_page_count, MAX_TOTAL_SIZE_BYTES
 from app.core.rate_limiter import limiter
 from app.models.project import Project
 
@@ -41,6 +41,12 @@ async def upload_document(
     
     if file_size > MAX_TOTAL_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="File too large.")
+
+    file_bytes = await file.read()
+    await file.seek(0)
+
+    if file.content_type == "application/pdf" or (file.filename and file.filename.lower().endswith(".pdf")):
+        validate_pdf_page_count(file_bytes, file.filename)
 
     try:
         folder_name = str(project_id) if project_id else f"standalone/{current_user.id}"

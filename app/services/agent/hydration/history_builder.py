@@ -25,25 +25,51 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
                     )
                 )
 
-            # Inject Current Board State
+            # Inject Current Board State & Hidden Undo/Redo Memory
             from app.models.active_board_item import ActiveBoardItem
+            from app.models.session_board_history import SessionBoardHistory
+
+            # 1 & 2. Fetch Board Items (Visible & Hidden in a single query)
             result_board = await db.execute(select(ActiveBoardItem).filter(
                 ActiveBoardItem.session_id == s_uuid
             ).order_by(ActiveBoardItem.created_at.asc()))
-            active_board_items = result_board.scalars().all()
+            all_board_items = result_board.scalars().all()
             
-            if active_board_items:
-                board_state = "\n".join([f"- Note #{i+1} ({item.content_type}): {item.content}" for i, item in enumerate(active_board_items)])
-                board_context = f"CURRENT BOARD STATE (Visible to student):\n{board_state}\n\nIMPORTANT: Do NOT reference any board notes that are not in this list, as they have been cleared or removed."
+            visible_items = [item for item in all_board_items if item.status == "visible"]
+            hidden_items = [item for item in all_board_items if item.status == "hidden"][-5:]
+
+            if visible_items:
+                visible_str = "\n".join([
+                    f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
+                    for item in visible_items
+                ])
+                visible_context = f"CURRENT VISIBLE BOARD (Visible to student screen):\n{visible_str}"
             else:
-                board_context = "CURRENT BOARD STATE: The board is currently EMPTY."
+                visible_context = "CURRENT VISIBLE BOARD: The board is currently EMPTY."
+
+            if hidden_items:
+                hidden_str = "\n".join([
+                    f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
+                    for item in hidden_items
+                ])
+                hidden_context = (
+                    f"\n\nHIDDEN/CLEARED BOARD ITEMS (In Undo Memory - Currently hidden from student):\n{hidden_str}\n"
+                    f"\nIMPORTANT BOARD RESTORATION INSTRUCTIONS:\n"
+                    f"If the student asks to bring back, undo, or re-see a previously drawn or cleared item (e.g. 'yo give that back', 'undo', 'bring back that diagram'), "
+                    f"you MUST invoke `manage_board_grid` with action='restore' and the corresponding item_id. This will unhide and restore it to the student's screen instantly!"
+                )
+            else:
+                hidden_context = ""
+
+            board_context = f"{visible_context}{hidden_context}"
 
             contents.append(
                 types.Content(
                     role="user",
-                    parts=[types.Part.from_text(text=f"<system_context>\n{board_context}\n</system_context>")]
+                    parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
                 )
             )
+
 
             # Fetch transcripts and only keep the last 10 to save tokens
             result_transcripts = await db.execute(select(SessionTranscript).filter(

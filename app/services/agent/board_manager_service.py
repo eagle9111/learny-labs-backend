@@ -1,22 +1,74 @@
 import logging
 import uuid
+from typing import Optional, Tuple, Dict, Any, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from app.models.active_board_item import ActiveBoardItem
+from app.models.session_board_history import SessionBoardHistory
 
 logger = logging.getLogger(__name__)
 
 class BoardManagerService:
-    async def add_item(self, db: AsyncSession, session_id: str, content: str, content_type: str, priority: str, width: str | None = None, height: str | None = None, max_limit: int = 5) -> tuple[dict, list[str]]:
+    async def log_history_event(
+        self,
+        db: AsyncSession,
+        session_id: uuid.UUID,
+        action: str,
+        content_type: str,
+        content: str,
+        item_id: Optional[str] = None,
+        previous_content: Optional[str] = None,
+        status_before: Optional[str] = None,
+        status_after: Optional[str] = None
+    ) -> SessionBoardHistory:
         """
-        Adds an item to the board. Handles deduplication and enforces max limits.
-        Returns the created item dict or None if duplicated.
-        Also returns a list of items that were evicted (if any) so the frontend can remove them.
+        Logs a board state transition into SessionBoardHistory.
+        """
+        history_entry = SessionBoardHistory(
+            session_id=session_id,
+            item_id=item_id,
+            action=action,
+            content_type=content_type,
+            content=content,
+            previous_content=previous_content,
+            status_before=status_before,
+            status_after=status_after
+        )
+        db.add(history_entry)
+        return history_entry
+    def calculate_item_grid_weight(self, content_type: str, content: str) -> int:
+        """
+        Calculates Lego Grid unit weight (1 to 3 units) for a board item based on content type and size.
+        """
+        c_type = str(content_type).lower()
+        c_str = str(content)
+        if c_type in ['json_table', 'mermaid_diagram', 'json_chart', 'drawing', 'image', 'graph']:
+            return 3 if len(c_str) > 300 else 2
+        elif c_type in ['text', 'formula']:
+            return 2 if len(c_str) > 120 else 1
+        return 1
+
+    async def add_item(
+        self,
+        db: AsyncSession,
+        session_id: str,
+        content: str,
+        content_type: str,
+        priority: str,
+        width: Optional[str] = None,
+        height: Optional[str] = None,
+        max_limit: int = 5,
+        max_lego_units: int = 6
+    ) -> Tuple[Dict[str, Any], List[str]]:
+        """
+        Adds an item to the board (or unhides if previously hidden).
+        Enforces Lego Grid capacity by soft-hiding evicted items when total Lego units exceed limit.
+        Returns created/restored item dict and list of evicted item IDs.
         """
         s_uuid = uuid.UUID(session_id)
         
-        # 1. Deduplication
+        # 1. Deduplication & Unhide check
         result = await db.execute(select(ActiveBoardItem).filter(
             ActiveBoardItem.session_id == s_uuid,
             ActiveBoardItem.content == content
@@ -24,56 +76,101 @@ class BoardManagerService:
         existing = result.scalars().first()
         
         if existing:
-            logger.info(f"[BoardManager] Ignoring duplicate item addition")
-            return {"status": "duplicate"}, []
+            if existing.status == "visible":
+                logger.info("[BoardManager] Ignoring duplicate visible item addition")
+                return {"status": "duplicate"}, []
+            else:
+                # Item exists but was hidden -> restore to visible
+                existing.status = "visible"
+                item_data = {
+                    "id": str(existing.id),
+                    "content": str(existing.content),
+                    "content_type": str(existing.content_type),
+                    "priority": str(existing.priority),
+                    "width": str(existing.width) if existing.width else None,
+                    "height": str(existing.height) if existing.height else None,
+                    "status": "visible"
+                }
+                await self.log_history_event(
+                    db, s_uuid, action="restore", content_type=str(existing.content_type),
+                    content=str(existing.content), item_id=str(existing.id),
+                    status_before="hidden", status_after="visible"
+                )
+                await db.commit()
+                return {"status": "added", "item": item_data}, []
 
-        # 2. Add new item
+        # 2. Create new visible item
         new_item = ActiveBoardItem(
             session_id=s_uuid,
             content_type=content_type,
             content=content,
             priority=priority,
             width=width,
-            height=height
+            height=height,
+            status="visible"
         )
         db.add(new_item)
-        await db.flush() # flush to get the id
+        await db.flush() # Flush to populate ID
         
+        item_id_str = str(new_item.id)
         added_data = {
-            "id": str(new_item.id),
+            "id": item_id_str,
             "content": str(new_item.content),
             "content_type": str(new_item.content_type),
             "priority": str(new_item.priority),
-            "width": str(new_item.width) if getattr(new_item, 'width') else None,
-            "height": str(new_item.height) if getattr(new_item, 'height') else None
+            "width": str(new_item.width) if new_item.width else None,
+            "height": str(new_item.height) if new_item.height else None,
+            "status": "visible"
         }
 
-        # 3. Enforce Limits
-        result_active = await db.execute(select(ActiveBoardItem).filter(ActiveBoardItem.session_id == s_uuid))
-        active_items = list(result_active.scalars().all())
+        await self.log_history_event(
+            db, s_uuid, action="add", content_type=content_type,
+            content=content, item_id=item_id_str,
+            status_before="none", status_after="visible"
+        )
+
+        # 3. Enforce Limits by soft-hiding oldest low-priority items based on Lego Grid weight & item count
+        result_visible = await db.execute(select(ActiveBoardItem).filter(
+            ActiveBoardItem.session_id == s_uuid,
+            ActiveBoardItem.status == "visible"
+        ))
+        visible_items = list(result_visible.scalars().all())
         
+        total_weight = sum(self.calculate_item_grid_weight(str(item.content_type), str(item.content)) for item in visible_items)
         evicted_ids = []
-        if len(active_items) > max_limit:
-            # Sort items: low priority first, then oldest first
+
+        if total_weight > max_lego_units or len(visible_items) > max_limit:
             priority_map = {"low": 0, "medium": 1, "high": 2}
-            sorted_items = sorted(active_items, key=lambda x: (priority_map.get(str(getattr(x, 'priority', 'medium')), 1), getattr(x, 'created_at')))
+            sorted_items = sorted(visible_items, key=lambda x: (
+                priority_map.get(str(getattr(x, 'priority', 'medium')), 1),
+                getattr(x, 'created_at')
+            ))
             
-            # Remove items until we are at the limit
-            num_to_remove = len(active_items) - max_limit
-            for i in range(num_to_remove):
-                item_to_remove = sorted_items[i]
-                if str(item_to_remove.id) == added_data["id"]:
-                    # don't remove the one we just added, skip to next
+            for item_to_hide in sorted_items:
+                if total_weight <= max_lego_units and len(visible_items) - len(evicted_ids) <= max_limit:
+                    break
+                if str(item_to_hide.id) == added_data["id"]:
                     continue
-                evicted_ids.append(str(item_to_remove.id))
-                await db.delete(item_to_remove)
+                
+                item_to_hide.status = "hidden"
+                e_id = str(item_to_hide.id)
+                evicted_ids.append(e_id)
+                item_weight = self.calculate_item_grid_weight(str(item_to_hide.content_type), str(item_to_hide.content))
+                total_weight -= item_weight
+                
+                await self.log_history_event(
+                    db, s_uuid, action="hide", content_type=str(item_to_hide.content_type),
+                    content=str(item_to_hide.content), item_id=e_id,
+                    status_before="visible", status_after="hidden"
+                )
                 
         await db.commit()
         return {"status": "added", "item": added_data}, evicted_ids
 
-    async def remove_item(self, db: AsyncSession, session_id: str, item_id: str) -> bool:
+    async def remove_item(self, db: AsyncSession, session_id: str, item_id: str) -> Optional[Dict[str, Any]]:
         """
-        Removes a specific item by ID.
+        Soft-hides a specific board item by setting status='hidden'.
+        Returns the hidden item dict if successful, None otherwise.
         """
         s_uuid = uuid.UUID(session_id)
         try:
@@ -84,19 +181,204 @@ class BoardManagerService:
             ))
             item = result.scalars().first()
             if item:
-                await db.delete(item)
+                prev_status = item.status
+                item.status = "hidden"
+                hidden_data = {
+                    "id": str(item.id),
+                    "content": str(item.content),
+                    "content_type": str(item.content_type)
+                }
+                await self.log_history_event(
+                    db, s_uuid, action="remove", content_type=str(item.content_type),
+                    content=str(item.content), item_id=str(item.id),
+                    status_before=str(prev_status) if prev_status else None, status_after="hidden"
+                )
                 await db.commit()
-                return True
+                return hidden_data
         except Exception as e:
-            logger.warning(f"[BoardManager] Failed to remove item {item_id}: {e}")
-        return False
+            logger.warning(f"[BoardManager] Failed to soft-remove item {item_id}: {e}")
+        return None
 
-    async def clear_board(self, db: AsyncSession, session_id: str) -> None:
+    async def clear_board(self, db: AsyncSession, session_id: str) -> List[Dict[str, Any]]:
         """
-        Clears all active items for a session.
+        Soft-hides all visible board items for a session.
+        Returns list of cleared item dicts.
         """
         s_uuid = uuid.UUID(session_id)
-        await db.execute(delete(ActiveBoardItem).filter(ActiveBoardItem.session_id == s_uuid))
+        result = await db.execute(select(ActiveBoardItem).filter(
+            ActiveBoardItem.session_id == s_uuid,
+            ActiveBoardItem.status == "visible"
+        ))
+        visible_items = result.scalars().all()
+        cleared_items = []
+        
+        for item in visible_items:
+            item.status = "hidden"
+            cleared_items.append({
+                "id": str(item.id),
+                "content": str(item.content),
+                "content_type": str(item.content_type)
+            })
+            await self.log_history_event(
+                db, s_uuid, action="clear", content_type=str(item.content_type),
+                content=str(item.content), item_id=str(item.id),
+                status_before="visible", status_after="hidden"
+            )
+            
+        await db.commit()
+        return cleared_items
+
+    async def restore_item(self, db: AsyncSession, session_id: str, item_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """
+        Restores a hidden board item by ID, or restores the most recently hidden item if item_id is None.
+        Returns restored item dict or None.
+        """
+        s_uuid = uuid.UUID(session_id)
+        try:
+            if item_id:
+                i_uuid = uuid.UUID(item_id)
+                result = await db.execute(select(ActiveBoardItem).filter(
+                    ActiveBoardItem.session_id == s_uuid,
+                    ActiveBoardItem.id == i_uuid
+                ))
+                item = result.scalars().first()
+            else:
+                # Pick latest hidden item
+                result = await db.execute(select(ActiveBoardItem).filter(
+                    ActiveBoardItem.session_id == s_uuid,
+                    ActiveBoardItem.status == "hidden"
+                ).order_by(ActiveBoardItem.created_at.desc()))
+                item = result.scalars().first()
+
+            if item:
+                prev_status = item.status
+                item.status = "visible"
+                restored_data = {
+                    "id": str(item.id),
+                    "content": str(item.content),
+                    "content_type": str(item.content_type),
+                    "priority": str(item.priority),
+                    "width": str(item.width) if item.width else None,
+                    "height": str(item.height) if item.height else None
+                }
+                await self.log_history_event(
+                    db, s_uuid, action="restore", content_type=str(item.content_type),
+                    content=str(item.content), item_id=str(item.id),
+                    status_before=str(prev_status) if prev_status else None, status_after="visible"
+                )
+                await db.commit()
+                return restored_data
+        except Exception as e:
+            logger.warning(f"[BoardManager] Failed to restore item {item_id}: {e}")
+        return None
+
+    async def undo_action(self, db: AsyncSession, session_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Undoes the most recent board action by inspecting SessionBoardHistory.
+        """
+        s_uuid = uuid.UUID(session_id)
+        try:
+            result = await db.execute(select(SessionBoardHistory).filter(
+                SessionBoardHistory.session_id == s_uuid,
+                SessionBoardHistory.action.in_(["add", "remove", "hide", "restore", "clear"])
+            ).order_by(SessionBoardHistory.created_at.desc()))
+            last_event = result.scalars().first()
+
+            if not last_event or not last_event.item_id:
+                return None
+
+            i_uuid = uuid.UUID(str(last_event.item_id))
+            result_item = await db.execute(select(ActiveBoardItem).filter(
+                ActiveBoardItem.session_id == s_uuid,
+                ActiveBoardItem.id == i_uuid
+            ))
+            item = result_item.scalars().first()
+
+            if not item:
+                return None
+
+            # Reverse status based on last_event
+            target_status = "hidden" if last_event.status_after == "visible" else "visible"
+            prev_status = item.status
+            item.status = target_status
+
+            event_type = "undo_hide" if target_status == "hidden" else "undo_show"
+            await self.log_history_event(
+                db, s_uuid, action="undo", content_type=str(item.content_type),
+                content=str(item.content), item_id=str(item.id),
+                status_before=str(prev_status) if prev_status else None, status_after=target_status
+            )
+            await db.commit()
+
+            return {
+                "id": str(item.id),
+                "content": str(item.content),
+                "content_type": str(item.content_type),
+                "priority": str(item.priority),
+                "status": target_status,
+                "event_type": event_type
+            }
+        except Exception as e:
+            logger.warning(f"[BoardManager] Failed to execute undo: {e}")
+        return None
+
+    async def redo_action(self, db: AsyncSession, session_id: str) -> Optional[Dict[str, Any]]:
+        """
+        Redoes the last undone board action.
+        """
+        s_uuid = uuid.UUID(session_id)
+        try:
+            result = await db.execute(select(SessionBoardHistory).filter(
+                SessionBoardHistory.session_id == s_uuid,
+                SessionBoardHistory.action == "undo"
+            ).order_by(SessionBoardHistory.created_at.desc()))
+            last_undo = result.scalars().first()
+
+            if not last_undo or not last_undo.item_id:
+                return None
+
+            i_uuid = uuid.UUID(str(last_undo.item_id))
+            result_item = await db.execute(select(ActiveBoardItem).filter(
+                ActiveBoardItem.session_id == s_uuid,
+                ActiveBoardItem.id == i_uuid
+            ))
+            item = result_item.scalars().first()
+
+            if not item:
+                return None
+
+            # Toggle status back
+            target_status = "visible" if last_undo.status_after == "hidden" else "hidden"
+            prev_status = item.status
+            item.status = target_status
+
+            await self.log_history_event(
+                db, s_uuid, action="redo", content_type=str(item.content_type),
+                content=str(item.content), item_id=str(item.id),
+                status_before=str(prev_status) if prev_status else None, status_after=target_status
+            )
+            await db.commit()
+
+            return {
+                "id": str(item.id),
+                "content": str(item.content),
+                "content_type": str(item.content_type),
+                "priority": str(item.priority),
+                "status": target_status
+            }
+        except Exception as e:
+            logger.warning(f"[BoardManager] Failed to execute redo: {e}")
+        return None
+
+    async def cleanup_hidden_items(self, db: AsyncSession, session_id: str) -> None:
+        """
+        Permanently deletes hidden items for a session upon session archive/close.
+        """
+        s_uuid = uuid.UUID(session_id)
+        await db.execute(delete(ActiveBoardItem).filter(
+            ActiveBoardItem.session_id == s_uuid,
+            ActiveBoardItem.status == "hidden"
+        ))
         await db.commit()
 
 board_manager_service = BoardManagerService()

@@ -251,7 +251,10 @@ async def get_active_board_items(
 
     from app.models.active_board_item import ActiveBoardItem
     result_items = await db.execute(
-        select(ActiveBoardItem).filter(ActiveBoardItem.session_id == session_uuid).order_by(ActiveBoardItem.created_at.asc())
+        select(ActiveBoardItem).filter(
+            ActiveBoardItem.session_id == session_uuid,
+            ActiveBoardItem.status == "visible"
+        ).order_by(ActiveBoardItem.created_at.asc())
     )
     items = result_items.scalars().all()
     

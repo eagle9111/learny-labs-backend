@@ -91,4 +91,15 @@ class SessionArchiveService:
                 logger.error(f"[SessionArchiveService] Failed to save BoardNote: {err}")
                 await db.rollback()
 
+    async def cleanup_hidden_board_items(self, db: AsyncSession, session_id: str) -> None:
+        """
+        Cleans up hidden board items when session is ended or archived.
+        """
+        try:
+            from app.services.agent.board_manager_service import board_manager_service
+            await board_manager_service.cleanup_hidden_items(db, session_id)
+        except Exception as err:
+            logger.error(f"[SessionArchiveService] Failed to cleanup hidden items: {err}")
+
 session_archive_service = SessionArchiveService()
+

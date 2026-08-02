@@ -26,6 +26,14 @@ def clean_markdown_for_tts(text: str) -> str:
     return text.strip()
 
 class TTSService:
+    def __init__(self):
+        self._client: httpx.AsyncClient | None = None
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=10.0)
+        return self._client
+
     async def synthesize(self, text: str, language_code: str = "en-US", gender: str = "MALE") -> str | None:
         text = clean_markdown_for_tts(text)
         if not text:
@@ -47,9 +55,6 @@ class TTSService:
             parts = voice_name.split("-")
             if len(parts) >= 2:
                 language_code = f"{parts[0]}-{parts[1]}"
-            # For exact voice names, ssmlGender is not strictly required if name is right, but we can pass NEUTRAL or use a heuristic. 
-            # We'll pass the original gender string since Google TTS ignores it if name matches precisely, or we can just pass 'MALE'/'FEMALE' if we can guess.
-            # It's safer to just let gender be something valid.
             gender = "NEUTRAL"
         else:
             gender = gender.upper()
@@ -85,14 +90,18 @@ class TTSService:
             }
         }
 
-        async with httpx.AsyncClient() as client:
-            try:
-                response = await client.post(url, json=payload, timeout=10.0)
-                if response.status_code == 200:
-                    data = response.json()
-                    return data.get("audioContent")
-                return None
-            except Exception:
-                return None
+        try:
+            client = await self._get_client()
+            response = await client.post(url, json=payload)
+            if response.status_code == 200:
+                data = response.json()
+                return data.get("audioContent")
+            return None
+        except Exception:
+            return None
+
+    async def close(self):
+        if self._client and not self._client.is_closed:
+            await self._client.aclose()
 
 tts_service = TTSService()
