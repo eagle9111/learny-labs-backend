@@ -31,7 +31,9 @@ class TTSService:
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=10.0)
+            limits = httpx.Limits(max_keepalive_connections=20, max_connections=50)
+            timeout = httpx.Timeout(10.0, connect=5.0)
+            self._client = httpx.AsyncClient(limits=limits, timeout=timeout)
         return self._client
 
     async def synthesize(self, text: str, language_code: str = "en-US", gender: str = "MALE") -> str | None:

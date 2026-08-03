@@ -1,11 +1,17 @@
 import logging
 import uuid
+import hashlib
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session_transcript import SessionTranscript
 
 logger = logging.getLogger(__name__)
+
+# Per-session board state hash cache (in-process, per-worker).
+# Avoids re-injecting the full board context on every turn when nothing changed.
+# Format: { session_id_str: "sha256_first16chars" }
+_board_hash_cache: dict[str, str] = {}
 
 async def build_history_contents(db: AsyncSession | None, session_id: str, prompt: str) -> list[types.Content]:
     contents = []
@@ -63,12 +69,19 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
 
             board_context = f"{visible_context}{hidden_context}"
 
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
+            # Hash-guard: only inject board context into history if it changed since last turn.
+            # Saves 300-1500 tokens per turn during normal lesson flow where board is unchanged.
+            board_hash = hashlib.sha256(board_context.encode()).hexdigest()[:16]
+            if _board_hash_cache.get(session_id) != board_hash:
+                _board_hash_cache[session_id] = board_hash
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
+                    )
                 )
-            )
+            else:
+                logger.debug(f"[HistoryBuilder] Board state unchanged for session {session_id} — skipping board context injection.")
 
 
             # Fetch transcripts and only keep the last 10 to save tokens

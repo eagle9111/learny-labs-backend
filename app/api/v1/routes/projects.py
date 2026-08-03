@@ -9,7 +9,7 @@ from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.project import Project
-from app.models.session import Session as SessionModel
+from app.models.session import Session as SessionModel, TokenManagementLevel
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
 from app.schemas.session import SessionResponse, SessionCreate, ProjectDocumentResponse
@@ -125,10 +125,10 @@ async def update_project(
     
     target_ping = payload.ping_timeout_seconds if payload.ping_timeout_seconds is not None else project.ping_timeout_seconds
     target_session = payload.session_timeout_seconds if payload.session_timeout_seconds is not None else project.session_timeout_seconds
-    if target_session < target_ping * 3:
+    if target_session <= target_ping:
         raise HTTPException(
             status_code=400,
-            detail=f"Session timeout ({target_session}s) must be at least 3 times the ping timeout ({target_ping}s)"
+            detail=f"Session timeout ({target_session}s) must be greater than ping timeout ({target_ping}s)"
         )
 
     if payload.ping_timeout_seconds is not None:

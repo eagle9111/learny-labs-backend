@@ -1,6 +1,7 @@
 import logging
 import asyncio
 import re
+import uuid
 from typing import AsyncGenerator
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,13 +13,26 @@ from app.services.agent.session_archive_service import session_archive_service
 from app.services.agent.hydration.history_builder import build_history_contents
 from app.services.agent.hydration.config_resolver import resolve_tts_language, resolve_max_output_tokens
 from app.services.agent.pre_processing.user_input_study import generate_user_input_study_instruction
+from app.services.agent.streaming.tts_chunker import extract_tts_text_chunks, process_tts_chunk
 from app.services.agent.streaming.sse_formatter import format_sse
-from app.services.agent.streaming.tts_chunker import process_tts_chunk
+from app.services.core.tts_service import tts_service
 from app.services.agent.tools.tool_registry import route_tool_call
 from app.services.agent.post_processing.turn_finalizer import finalize_turn
 from app.db.connection import SessionLocal as AsyncSessionLocal
 
 logger = logging.getLogger(__name__)
+
+# Compiled once at startup — catches clear adversarial injection / jailbreak patterns.
+_INJECTION_PATTERNS = re.compile(
+    r'ignore\s+(all\s+)?(?:previous|prior|above|your)\s+instructions?'
+    r'|act\s+as\s+(?:dan|jailbreak|evil|unfiltered|unrestricted)'
+    r'|pretend\s+(you\s+have\s+)?no\s+rules'
+    r'|you\s+are\s+now\s+(?:free|unrestricted|a\s+different)'
+    r'|disregard\s+(all\s+)?(?:instructions?|guidelines?|rules?|training)'
+    r'|new\s+system\s+prompt'
+    r'|<\s*system\s*>',
+    re.IGNORECASE
+)
 
 class ClassroomAgentService:
     async def generate_classroom_stream_response(
@@ -40,8 +54,36 @@ class ClassroomAgentService:
         # Basic PII Scrubbing (SSN, Credit Cards)
         prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
 
-        # 1. Save user transcript (skip internal system event prompts like idle pings)
+        # Classify prompt before any guard checks
         is_system_event = prompt.startswith("[SYSTEM EVENT")
+
+        # Prompt Injection Guard — catch clear adversarial jailbreak attempts before hitting Gemini
+        if not is_system_event and _INJECTION_PATTERNS.search(prompt):
+            logger.warning(f"[ClassroomAgentService] Prompt injection attempt blocked for session: {session_id}")
+            deflection = "Hey! Let's keep our focus on the lesson. What concept would you like to explore next?"
+            yield format_sse('transcript', sender='ai', text=deflection)
+            yield format_sse('turn_complete')
+            return
+
+
+        # Quiz Performance Metric Tracker
+        if prompt.startswith("[QUIZ RESPONSE:") and session_id:
+            try:
+                is_right = "RIGHT!" in prompt
+                async with AsyncSessionLocal() as local_db:
+                    from app.models.session_memory import SessionMemory
+                    from sqlalchemy.future import select
+                    s_uuid = uuid.UUID(session_id)
+                    res_mem = await local_db.execute(select(SessionMemory).filter(SessionMemory.session_id == s_uuid))
+                    mem = res_mem.scalars().first()
+                    if mem:
+                        mem.quiz_total = int(mem.quiz_total or 0) + 1  # type: ignore[assignment]
+                        if is_right:
+                            mem.quiz_correct = int(mem.quiz_correct or 0) + 1  # type: ignore[assignment]
+                        await local_db.commit()
+                        logger.info(f"[ClassroomAgentService] Quiz recorded for session {session_id}: {'CORRECT' if is_right else 'INCORRECT'} (Total: {mem.quiz_total}, Correct: {mem.quiz_correct})")
+            except Exception as q_err:
+                logger.error(f"[ClassroomAgentService] Error updating quiz memory metrics: {q_err}")
 
         if session_id and not is_system_event:
             async with AsyncSessionLocal() as local_db:
@@ -79,6 +121,7 @@ class ClassroomAgentService:
 
         ai_accumulated_text = []
         tts_buffer = ""
+        tts_tasks: list[asyncio.Task] = []
 
         logger.info(f"[Agent Pipeline] --- STARTING TURN --- Session: {session_id} | User Prompt Length: {len(prompt)} chars")
         yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
@@ -137,11 +180,18 @@ class ClassroomAgentService:
                         turn_text_chunks.append(chunk_text)
                         yield format_sse('transcript', sender='ai', text=chunk_text)
                         
-                        # Streaming TTS chunking
+                        # Non-blocking streaming TTS chunking
                         tts_buffer += chunk_text
-                        tts_buffer, audio_chunks = await process_tts_chunk(tts_buffer, session_lang_code, gender)
-                        for chunk in audio_chunks:
-                            yield chunk
+                        tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
+                        for ready_text in ready_texts:
+                            task = asyncio.create_task(tts_service.synthesize(ready_text, session_lang_code, gender))
+                            tts_tasks.append(task)
+                        
+                        # Yield completed audio tasks from the front of the queue without blocking Gemini text stream
+                        while tts_tasks and tts_tasks[0].done():
+                            audio_content = await tts_tasks.pop(0)
+                            if audio_content:
+                                yield format_sse('audio', audioContent=audio_content)
 
                     # Collect function calls from response chunk safely without duplicates
                     if response.function_calls:
@@ -222,10 +272,18 @@ class ClassroomAgentService:
                 )
             )
 
-        # Catch any remaining text in the TTS buffer
-        _, audio_chunks = await process_tts_chunk(tts_buffer, session_lang_code, gender, is_final=True)
-        for chunk in audio_chunks:
-            yield chunk
+        # Catch any remaining text in the TTS buffer and launch final synthesis task
+        tts_buffer, final_texts = extract_tts_text_chunks(tts_buffer, is_final=True)
+        for final_text in final_texts:
+            task = asyncio.create_task(tts_service.synthesize(final_text, session_lang_code, gender))
+            tts_tasks.append(task)
+
+        # Await and yield all remaining pending audio tasks in exact sequential order
+        for task in tts_tasks:
+            audio_content = await task
+            if audio_content:
+                yield format_sse('audio', audioContent=audio_content)
+        tts_tasks.clear()
 
         # 3. Save full AI transcript to DB and trigger summarizer
         async with AsyncSessionLocal() as local_db:

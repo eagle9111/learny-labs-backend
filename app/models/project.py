@@ -35,8 +35,8 @@ class Project(Base):
     curriculum: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
 
     # Timeout Configuration
-    ping_timeout_seconds: Mapped[int] = Column(Integer, default=8, nullable=False)  # type: ignore
-    session_timeout_seconds: Mapped[int] = Column(Integer, default=25, nullable=False)  # type: ignore
+    ping_timeout_seconds: Mapped[int] = Column(Integer, default=20, nullable=False)  # type: ignore
+    session_timeout_seconds: Mapped[int] = Column(Integer, default=100, nullable=False)  # type: ignore
 
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

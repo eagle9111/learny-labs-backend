@@ -3,7 +3,7 @@ import hashlib
 import json
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.services.agent.tools import board_tool, intent_tool, image_tool, render_diagram_tool, document_tool
+from app.services.agent.tools import board_tool, intent_tool, image_tool, web_tool, render_diagram_tool, document_tool
 logger = logging.getLogger(__name__)
 
 import re
@@ -20,6 +20,8 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
         return await intent_tool.execute(fn_args, db, session_id)
     elif fn_name == "search_image":
         return await image_tool.execute(fn_args, db, session_id)
+    elif fn_name == "search_web":
+        return await web_tool.execute(fn_args, db, session_id)
     elif fn_name == "render_diagram_data":
         return await render_diagram_tool.execute(fn_args, db, session_id)
     elif fn_name == "read_project_document":

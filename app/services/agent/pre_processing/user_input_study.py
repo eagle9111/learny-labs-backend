@@ -87,6 +87,42 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         main_goal = session_obj.learning_goal or (getattr(project, 'learning_goal', None) if project else "General Tutoring")
         instructions.append(f"Main Session Goal: {main_goal}")
         
+        # Query SessionMemory for Adaptive Difficulty & Persistent Misconception Remediation
+        from app.models.session_memory import SessionMemory
+        res_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == s_uuid))
+        session_mem = res_mem.scalars().first()
+
+        if session_mem:
+            # Persistent Misconception Remediation
+            misc_log = getattr(session_mem, 'detected_misconceptions', '') or ""
+            if misc_log.strip():
+                instructions.append(
+                    f"PERSISTENT MISCONCEPTIONS REMEDIATION LOG: '{misc_log}'. "
+                    "CRITICAL: Check if the student still holds any of these previous misconceptions before advancing to new material. "
+                    "Do NOT repeat an explanation that previously failed; re-explain using a fresh, simpler analogy or visual step."
+                )
+
+            # Adaptive Difficulty Level Auto-Adjustment based on Quiz Accuracy
+            q_total = getattr(session_mem, 'quiz_total', 0) or 0
+            q_correct = getattr(session_mem, 'quiz_correct', 0) or 0
+            if q_total > 0:
+                accuracy = (q_correct / q_total) * 100.0
+                if accuracy < 60.0:
+                    instructions.append(
+                        f"ADAPTIVE DIFFICULTY LEVEL: FOUNDATIONAL (Quiz Accuracy: {round(accuracy)}% across {q_total} quizzes). "
+                        "The student is struggling with practice quizzes. Simplify your explanations into 1-step foundational ideas, use visual real-world analogies, and make follow-up practice quizzes simple and accessible."
+                    )
+                elif accuracy > 85.0 and q_total >= 2:
+                    instructions.append(
+                        f"ADAPTIVE DIFFICULTY LEVEL: ADVANCED (Quiz Accuracy: {round(accuracy)}% across {q_total} quizzes). "
+                        "The student is excelling at quizzes! Increase technical depth, introduce higher-order Socratic questions, multi-step problem solving, and offer more challenging practice quizzes."
+                    )
+                else:
+                    instructions.append(
+                        f"ADAPTIVE DIFFICULTY LEVEL: BALANCED (Quiz Accuracy: {round(accuracy)}% across {q_total} quizzes). "
+                        "Maintain standard explanation pacing and progressive difficulty."
+                    )
+
         # Subject Strictness
         instructions.append(
             f"SUBJECT STRICTNESS: Do not answer anything outside the subject of '{main_goal}' "

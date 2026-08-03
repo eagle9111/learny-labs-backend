@@ -15,7 +15,10 @@ from app.core.rate_limiter import limiter
 from asgi_correlation_id import CorrelationIdMiddleware
 import logging.config
 
-os.environ["ANYIO_MAX_THREADS"] = "200"
+
+# Scale thread pool proportionally to available CPUs.
+# On 6-CPU VPS with 4 workers: 6*8 = 48 threads per worker (safe, avoids 800-thread RAM spike).
+os.environ["ANYIO_MAX_THREADS"] = str(max(40, (os.cpu_count() or 4) * 8))
 
 LOGGING_CONFIG = {
     'version': 1,
@@ -65,6 +68,10 @@ async def lifespan(app: FastAPI):
     # Create tables if they don't exist
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        from sqlalchemy import text
+        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS detected_misconceptions TEXT DEFAULT '';"))
+        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS quiz_total INTEGER DEFAULT 0;"))
+        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS quiz_correct INTEGER DEFAULT 0;"))
 
     # Seed curriculum options if table is empty on startup
     async with SessionLocal() as db:

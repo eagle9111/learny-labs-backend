@@ -18,14 +18,14 @@ class ProjectCreate(ProjectBase):
     curriculum: str
     tutor_voice: Optional[str] = "MALE"
     max_tokens_level: Optional[TokenManagementLevel] = TokenManagementLevel.MEDIUM
-    ping_timeout_seconds: Optional[int] = Field(default=8, ge=8, le=30)
-    session_timeout_seconds: Optional[int] = Field(default=25, ge=24, le=100)
+    ping_timeout_seconds: Optional[int] = Field(default=30, ge=30, le=300)
+    session_timeout_seconds: Optional[int] = Field(default=100, ge=100, le=900)
 
     @model_validator(mode='after')
     def validate_timeouts(self):
         if self.ping_timeout_seconds is not None and self.session_timeout_seconds is not None:
-            if self.session_timeout_seconds < self.ping_timeout_seconds * 3:
-                raise ValueError("Session timeout must be at least 3 times the ping timeout")
+            if self.session_timeout_seconds <= self.ping_timeout_seconds:
+                raise ValueError("Session timeout must be greater than ping timeout")
         return self
 
 class ProjectUpdate(BaseModel):
@@ -38,8 +38,8 @@ class ProjectUpdate(BaseModel):
     curriculum: Optional[str] = None
     tutor_voice: Optional[str] = None
     max_tokens_level: Optional[TokenManagementLevel] = None
-    ping_timeout_seconds: Optional[int] = Field(default=None, ge=8, le=30)
-    session_timeout_seconds: Optional[int] = Field(default=None, ge=24, le=100)
+    ping_timeout_seconds: Optional[int] = Field(default=None, ge=30, le=300)
+    session_timeout_seconds: Optional[int] = Field(default=None, ge=100, le=900)
     document_ids: Optional[List[UUID]] = None
 
 class ProjectResponse(ProjectBase):

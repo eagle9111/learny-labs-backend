@@ -3,7 +3,7 @@ from google.genai import types
 def get_student_intent_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="analyze_student_intent",
-        description="Analyzes the student's spoken prompt to evaluate their true level of comprehension, emotional state, and core thought process.",
+        description="Analyzes the student's spoken prompt to evaluate their true level of comprehension, emotional state, detected misconceptions, and recommended teaching strategy.",
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -17,7 +17,15 @@ def get_student_intent_tool() -> types.FunctionDeclaration:
                 ),
                 "insight": types.Schema(
                     type=types.Type.STRING,
-                    description="Summary of the student's core idea, misconception, or specific point of difficulty."
+                    description="Summary of the student's core idea or specific point of difficulty."
+                ),
+                "detected_misconception": types.Schema(
+                    type=types.Type.STRING,
+                    description="Identified mistake, flawed assumption, or incorrect premise in student's statement (or empty string if none)."
+                ),
+                "recommended_pedagogy": types.Schema(
+                    type=types.Type.STRING,
+                    description="Optimal teaching strategy: 'clarify_missing_info', 'correct_misconception', 'analogy', 'visual_diagram', 'step_by_step', or 'interactive_quiz'."
                 ),
             },
             required=["student_understanding", "perceived_state", "insight"]

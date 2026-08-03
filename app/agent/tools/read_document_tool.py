@@ -21,7 +21,7 @@ def get_read_document_tool() -> types.FunctionDeclaration:
                 ),
                 "query": types.Schema(
                     type=types.Type.STRING,
-                    description="Optional. Keyword search query across all pages of the document (e.g. 'Quadratic Formula' or 'Question 3'). If set, returns matching pages containing the keyword."
+                    description="Optional. Keyword search query across all pages of the document (e.g. 'Key Term' or 'Section 1'). If set, returns matching pages containing the keyword."
                 ),
             },
             required=["filename"]

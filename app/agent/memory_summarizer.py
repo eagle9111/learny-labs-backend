@@ -40,6 +40,7 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
         dialogue.append(f"{role}: {t.get('text', '')}")
 
       conversation_str = "\n".join(dialogue)
+      prev_misconceptions = str(mem.detected_misconceptions) if mem and getattr(mem, 'detected_misconceptions', '') else "None."
 
       prompt = f"""
       Analyze the following live tutoring session.
@@ -47,13 +48,17 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
       Previous Session Summary:
       {prev_summary}
       
+      Previously Logged Misconceptions:
+      {prev_misconceptions}
+
       Recent Conversation (Last 10 messages):
       {conversation_str}
 
       Merge the Previous Session Summary with the Recent Conversation and return a valid JSON object with the following fields:
       1. "topics_mastered": A concise summary of topics/concepts the student has understood or mastered overall.
       2. "topics_pending": A concise summary of topics the student is struggling with, confused about, or explicitly asked to repeat/go back to.
-      3. "summary": A 1-2 sentence overall summary of the lesson progress combining the previous summary and recent conversation.
+      3. "unresolved_misconceptions": A concise summary of lingering misconceptions the student STILL displays or has not yet fully mastered.
+      4. "summary": A 1-2 sentence overall summary of the lesson progress combining the previous summary and recent conversation.
 
       Output format MUST be strictly raw valid JSON. Do not include markdown code blocks.
       """
@@ -78,6 +83,7 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
         data = json.loads(response.text)
         topics_mastered = data.get("topics_mastered", "")
         topics_pending = data.get("topics_pending", "")
+        unresolved_misc = data.get("unresolved_misconceptions", "")
         summary_text = data.get("summary", "")
 
         # Save to database
@@ -86,12 +92,15 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
             session_id=session_id,
             topics_mastered=topics_mastered,
             topics_pending=topics_pending,
+            detected_misconceptions=unresolved_misc,
             summary=summary_text
           )
           db.add(mem)
         else:
           mem.topics_mastered = topics_mastered
           mem.topics_pending = topics_pending
+          if unresolved_misc and unresolved_misc.lower() != "none":
+            mem.detected_misconceptions = unresolved_misc
           mem.summary = summary_text
 
         await db.commit()

@@ -25,9 +25,9 @@ class ContextPipelineService:
             docs_section = (
                 f"\nATTACHED LESSON DOCUMENTS:\n{docs_list_str}\n"
                 f"CRITICAL DOCUMENT INSTRUCTIONS:\n"
-                f"Whenever teaching or solving problems from a worksheet or lesson document, "
-                f"YOU MUST IMMEDIATELY CALL `read_project_document` with the target filename to read the actual math problems, "
-                f"text, and questions inside the document! NEVER guess or hallucinate math problems that are not inside the document."
+                f"Whenever teaching or answering questions about an attached document or file, "
+                f"YOU MUST IMMEDIATELY CALL `read_project_document` with the target filename to read the actual text, "
+                f"questions, and content inside the document! NEVER guess or hallucinate details that are not inside the document."
             )
 
         return board_history, docs_section

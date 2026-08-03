@@ -17,7 +17,7 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,
-                  description="Type of content: 'text', 'image', 'drawing', 'graph', 'formula', 'json_table', 'json_chart', or 'mermaid_diagram'."
+                  description="Type of content: 'text', 'image', 'drawing', 'graph', 'formula', 'json_table', 'json_chart', 'json_quiz', or 'mermaid_diagram'."
                 ),
                 "priority": {
                   "type": "string",

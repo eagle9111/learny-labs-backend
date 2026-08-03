@@ -1,6 +1,6 @@
 import json
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -14,6 +14,7 @@ from app.agent import tutor_prompt_builder
 from app.services.agent.classroom_agent_service import classroom_agent_service
 from app.agent.tools import get_tutor_agent_tools
 from app.core.config import get_settings
+from app.core.rate_limiter import limiter
 
 router = APIRouter()
 
@@ -23,9 +24,11 @@ class ChatRequest(BaseModel):
     gender: Optional[str] = "MALE"
 
 @router.post("/{session_id}/chat")
+@limiter.limit("30/minute")
 async def stream_classroom_chat_interaction(
     session_id: str,
-    request: ChatRequest,
+    chat_data: ChatRequest,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
@@ -118,13 +121,13 @@ async def stream_classroom_chat_interaction(
     tutor_gender = "MALE"
     if db_session.project and db_session.project.tutor_voice:
         tutor_gender = db_session.project.tutor_voice
-    elif request.gender:
-        tutor_gender = request.gender
+    elif chat_data.gender:
+        tutor_gender = chat_data.gender
 
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(
             session_id=str(db_session.id),
-            prompt=request.message,
+            prompt=chat_data.message,
             system_instruction=system_instruction,
             tools=tools,
             db=db,
@@ -134,8 +137,10 @@ async def stream_classroom_chat_interaction(
     )
 
 @router.post("/{session_id}/idle_ping")
+@limiter.limit("10/minute")
 async def trigger_proactive_idle_ping(
     session_id: str,
+    request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
