@@ -2,7 +2,7 @@ import uuid
 import enum
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Column, String, Integer, Enum, ForeignKey, DateTime, Index
+from sqlalchemy import Column, String, Integer, Float, Enum, ForeignKey, DateTime, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, relationship
 from app.db.connection import Base
@@ -25,6 +25,10 @@ class TutorPersona(enum.Enum):
     STRICT = "strict"
     SOCRATIC = "socratic"
 
+class AgentMode(enum.Enum):
+    NORMAL = "normal"
+    AUTO = "auto"
+
 class TokenManagementLevel(enum.Enum):
     SHORT = "short"
     MEDIUM = "medium"
@@ -45,17 +49,24 @@ class Session(Base):
     name: Mapped[str] = Column(String, nullable=False)  # type: ignore
     
     max_time_minutes: Mapped[int] = Column(Integer, default=15, nullable=False)  # type: ignore
-    time_consumed_minutes: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
+    time_consumed_minutes: Mapped[float] = Column(Float, default=0.0, nullable=False)  # type: ignore
     learning_goal: Mapped[str] = Column(String, nullable=False)  # type: ignore
     
+    input_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
+    output_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
+    
+    last_resumed_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
 
     user = relationship("User", back_populates="sessions")
     project = relationship("Project", back_populates="sessions")
     memory = relationship("SessionMemory", back_populates="session", uselist=False, cascade="all, delete-orphan")
+    lesson_plan = relationship("SessionLessonPlan", back_populates="session", uselist=False, cascade="all, delete-orphan")
+    report = relationship("SessionReport", back_populates="session", uselist=False, cascade="all, delete-orphan")
     transcripts = relationship("SessionTranscript", back_populates="session", cascade="all, delete-orphan", order_by="SessionTranscript.created_at")
     board_notes = relationship("SessionBoardNote", back_populates="session", cascade="all, delete-orphan", order_by="SessionBoardNote.note_index")
 
     __table_args__ = (
+
         Index("idx_sessions_user_created", "user_id", "created_at"),
     )

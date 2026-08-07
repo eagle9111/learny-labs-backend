@@ -1,6 +1,28 @@
 from typing import Optional, Any
+import uuid
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import joinedload
+from app.models.session import Session as SessionModel
 
 class ScopePipelineService:
+    async def get_scope_context(self, db: AsyncSession | None, session_id: str) -> str:
+        if not db or not session_id:
+            return ""
+        try:
+            s_uuid = uuid.UUID(session_id)
+            res = await db.execute(
+                select(SessionModel)
+                .options(joinedload(SessionModel.project))
+                .filter(SessionModel.id == s_uuid)
+            )
+            session = res.scalars().first()
+            if session and session.project:
+                return self.build_scope_prompt(session.project)
+            return self.build_scope_prompt(None)
+        except Exception:
+            return ""
+
     @staticmethod
     def build_scope_prompt(project: Any) -> str:
         """
@@ -14,10 +36,7 @@ class ScopePipelineService:
         curriculum = getattr(project, 'curriculum', None) if project else None
         curriculum_val = curriculum.value if hasattr(curriculum, 'value') else curriculum
         
-        scope_text = f"""SESSION METADATA (FULLY DETERMINED IN DB):
-- Subject: {subject_val or 'general'}
-- Grade Level: {grade_val or 'general'}
-- Curriculum: {curriculum_val or 'general'}"""
+        scope_text = f"""Subject: {subject_val or 'general'} | Grade Level: {grade_val or 'general'} | Curriculum: {curriculum_val or 'general'}"""
         return scope_text
 
 scope_pipeline_service = ScopePipelineService()

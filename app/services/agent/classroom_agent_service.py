@@ -13,7 +13,7 @@ from app.services.agent.session_archive_service import session_archive_service
 from app.services.agent.hydration.history_builder import build_history_contents
 from app.services.agent.hydration.config_resolver import resolve_tts_language, resolve_max_output_tokens
 from app.services.agent.pre_processing.user_input_study import generate_user_input_study_instruction
-from app.services.agent.streaming.tts_chunker import extract_tts_text_chunks, process_tts_chunk
+from app.services.agent.streaming.tts_chunker import extract_tts_text_chunks, process_tts_chunk, clean_text_for_tts
 from app.services.agent.streaming.sse_formatter import format_sse
 from app.services.core.tts_service import tts_service
 from app.services.agent.tools.tool_registry import route_tool_call
@@ -54,8 +54,51 @@ class ClassroomAgentService:
         # Basic PII Scrubbing (SSN, Credit Cards)
         prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
 
+        is_session_resume = prompt.startswith("[SESSION_RESUME")
+        
         # Classify prompt before any guard checks
-        is_system_event = prompt.startswith("[SYSTEM EVENT")
+        is_system_event = prompt.startswith("[SYSTEM EVENT") or is_session_resume
+
+        if is_session_resume:
+            logger.info(f"[ClassroomAgentService] Intercepting session resume for {session_id}.")
+            
+            try:
+                async with AsyncSessionLocal() as local_db:
+                    from app.models.session import Session
+                    from sqlalchemy.future import select
+                    from datetime import datetime, timezone, timedelta
+                    s_uuid = uuid.UUID(session_id)
+                    res_sess = await local_db.execute(select(Session).filter(Session.id == s_uuid))
+                    db_session = res_sess.scalars().first()
+                    if db_session:
+                        now = datetime.now(timezone.utc).replace(tzinfo=None)
+                        if not db_session.last_resumed_at or (now - db_session.last_resumed_at) > timedelta(minutes=5):
+                            logger.info(f"[ClassroomAgentService] Tracking resume time for {session_id}. No penalty applied.")
+                            db_session.last_resumed_at = now  # type: ignore
+                        else:
+                            logger.info(f"[ClassroomAgentService] Rapid reconnection detected for {session_id}. Penalizing 15 seconds.")
+                            db_session.time_consumed_minutes = float(db_session.time_consumed_minutes or 0.0) + 0.25  # type: ignore
+                        await local_db.commit()
+            except Exception as e:
+                logger.error(f"[ClassroomAgentService] Failed to process session resume: {e}")
+
+            text = "Welcome back! Let's pick up exactly where we left off."
+            yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
+            yield format_sse('transcript', sender='ai', text=text)
+            
+            try:
+                async with AsyncSessionLocal() as local_db:
+                    session_lang_code = await resolve_tts_language(local_db, session_id)
+                cleaned_t = clean_text_for_tts(text)
+                audio_content = await tts_service.synthesize(cleaned_t, session_lang_code, gender)
+                if audio_content:
+                    yield format_sse('audio', audioContent=audio_content)
+            except Exception as e:
+                logger.error(f"[ClassroomAgentService] Failed to synthesize intercept audio: {e}")
+                
+            yield format_sse('agent_pipeline_log', step='pipeline_end')
+            yield format_sse('turn_complete')
+            return
 
         # Prompt Injection Guard — catch clear adversarial jailbreak attempts before hitting Gemini
         if not is_system_event and _INJECTION_PATTERNS.search(prompt):
@@ -124,10 +167,47 @@ class ClassroomAgentService:
         tts_tasks: list[asyncio.Task] = []
 
         logger.info(f"[Agent Pipeline] --- STARTING TURN --- Session: {session_id} | User Prompt Length: {len(prompt)} chars")
+
+        # ---------------------------------------------------------
+        # DIAGNOSTIC: Advanced Token Breakdown Logger
+        # ---------------------------------------------------------
+        try:
+            tools_str = str([t.model_dump() for t in tools]) if tools else ""
+            sys_ins_str = system_instruction if system_instruction else ""
+            
+            c_sys_task = client.aio.models.count_tokens(model=settings.GEMINI_MODEL, contents=sys_ins_str)
+            c_hist_task = client.aio.models.count_tokens(model=settings.GEMINI_MODEL, contents=contents)  # type: ignore[arg-type]
+            c_tools_task = client.aio.models.count_tokens(model=settings.GEMINI_MODEL, contents=tools_str) if tools_str else None
+            
+            tasks = [c_sys_task, c_hist_task]
+            if c_tools_task:
+                tasks.append(c_tools_task)
+                
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            
+            def _get_toks(res, default):
+                if isinstance(res, BaseException):
+                    return default
+                val = getattr(res, "total_tokens", None)
+                return int(val) if val is not None else default
+
+            sys_toks = _get_toks(results[0], -1)
+            hist_toks = _get_toks(results[1], -1)
+            tool_toks = _get_toks(results[2], 0) if len(results) > 2 else 0
+            
+            logger.info(f"[Agent Pipeline] [TOKEN BREAKDOWN] System Prompt: {sys_toks} | History/Context: {hist_toks} | Tools: {tool_toks} | Estimated Total: {sys_toks + hist_toks + tool_toks}")
+        except Exception as e:
+            logger.warning(f"[Agent Pipeline] [TOKEN BREAKDOWN] Failed to count tokens: {e}")
+        # ---------------------------------------------------------
+
         yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
 
         MAX_TOOL_CALLS_PER_TURN = 5
         tool_iterations = 0
+
+        total_input_tokens = 0
+        total_output_tokens = 0
+        tools_called_this_turn = []
 
         # Tool loop: continuous execution until model decides to stop calling tools
         while True:
@@ -155,7 +235,31 @@ class ClassroomAgentService:
                     config=config
                 )
 
-                async for response in stream:
+                STREAM_CHUNK_TIMEOUT_SECONDS = 45
+                stream_iter = stream.__aiter__()
+                stream_input_tokens = 0
+                stream_output_tokens = 0
+                while True:
+                    try:
+                        response = await asyncio.wait_for(
+                            stream_iter.__anext__(),
+                            timeout=STREAM_CHUNK_TIMEOUT_SECONDS
+                        )
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError:
+                        logger.error(f"[ClassroomAgentService] Gemini stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
+                        yield format_sse('error', message="The AI took too long to respond. Please try again.")
+                        has_tool_calls = False
+                        break
+
+                    if getattr(response, "usage_metadata", None):
+                        md = response.usage_metadata
+                        if getattr(md, "prompt_token_count", None):
+                            stream_input_tokens = max(stream_input_tokens, md.prompt_token_count)
+                        if getattr(md, "candidates_token_count", None):
+                            stream_output_tokens = max(stream_output_tokens, md.candidates_token_count)
+
                     # Preserve original candidate parts to retain thought_signature and metadata required for tool calls
                     if response.candidates and len(response.candidates) > 0:
                         cand = response.candidates[0]
@@ -180,17 +284,30 @@ class ClassroomAgentService:
                         turn_text_chunks.append(chunk_text)
                         yield format_sse('transcript', sender='ai', text=chunk_text)
                         
-                        # Non-blocking streaming TTS chunking
+                        # Non-blocking streaming TTS chunking (sequential per user to avoid spamming the global queue)
                         tts_buffer += chunk_text
                         tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
                         for ready_text in ready_texts:
-                            task = asyncio.create_task(tts_service.synthesize(ready_text, session_lang_code, gender))
+                            prev_task = tts_tasks[-1] if tts_tasks else None
+                            
+                            async def wrap_tts(t=ready_text, p_task=prev_task):
+                                if p_task:
+                                    try:
+                                        await p_task
+                                    except Exception:
+                                        pass
+                                cleaned_t = clean_text_for_tts(t)
+                                return t, await tts_service.synthesize(cleaned_t, session_lang_code, gender)
+                                
+                            task = asyncio.create_task(wrap_tts())
                             tts_tasks.append(task)
                         
                         # Yield completed audio tasks from the front of the queue without blocking Gemini text stream
                         while tts_tasks and tts_tasks[0].done():
-                            audio_content = await tts_tasks.pop(0)
-                            if audio_content:
+                            original_text, audio_content = await tts_tasks.pop(0)
+                            if audio_content == "FALLBACK_TO_WEB_TTS":
+                                yield format_sse('audio_fallback', text=original_text)
+                            elif audio_content:
                                 yield format_sse('audio', audioContent=audio_content)
 
                     # Collect function calls from response chunk safely without duplicates
@@ -201,6 +318,9 @@ class ClassroomAgentService:
                             if call_key not in seen_call_ids:
                                 seen_call_ids.add(call_key)
                                 function_calls_to_run.append(call)
+                
+                total_input_tokens += stream_input_tokens
+                total_output_tokens += stream_output_tokens
             except Exception as stream_err:
                 logger.error(f"[ClassroomAgentService] Error streaming from Gemini: {stream_err}", exc_info=True)
                 yield format_sse('error', message="The AI service encountered a temporary error.")
@@ -243,6 +363,7 @@ class ClassroomAgentService:
                 fn_name = call.name
                 fn_args = call.args or {}
                 fn_id = call.id
+                tools_called_this_turn.append(fn_name)
 
                 logger.info(f"[Agent Pipeline] [TOOL EXECUTION] Tool: '{fn_name}' | Args: {fn_args}")
                 yield format_sse('agent_pipeline_log', step='tool_exec', tool_name=fn_name, args=fn_args)
@@ -275,19 +396,42 @@ class ClassroomAgentService:
         # Catch any remaining text in the TTS buffer and launch final synthesis task
         tts_buffer, final_texts = extract_tts_text_chunks(tts_buffer, is_final=True)
         for final_text in final_texts:
-            task = asyncio.create_task(tts_service.synthesize(final_text, session_lang_code, gender))
+            async def wrap_tts_final(t=final_text):
+                return t, await tts_service.synthesize(t, session_lang_code, gender)
+            task = asyncio.create_task(wrap_tts_final())
             tts_tasks.append(task)
 
         # Await and yield all remaining pending audio tasks in exact sequential order
         for task in tts_tasks:
-            audio_content = await task
-            if audio_content:
+            original_text, audio_content = await task
+            if audio_content == "FALLBACK_TO_WEB_TTS":
+                yield format_sse('audio_fallback', text=original_text)
+            elif audio_content:
                 yield format_sse('audio', audioContent=audio_content)
         tts_tasks.clear()
 
         # 3. Save full AI transcript to DB and trigger summarizer
         async with AsyncSessionLocal() as local_db:
-            await finalize_turn(local_db, session_id, ai_accumulated_text)
+            await finalize_turn(
+                local_db, 
+                session_id, 
+                ai_accumulated_text, 
+                input_tokens=total_input_tokens, 
+                output_tokens=total_output_tokens
+            )
+
+        try:
+            from app.services.agent.agent_observability import trace_turn
+            trace_turn(
+                session_id=session_id,
+                prompt=prompt,
+                ai_response="".join(ai_accumulated_text).strip(),
+                input_tokens=total_input_tokens,
+                output_tokens=total_output_tokens,
+                tools_called=tools_called_this_turn
+            )
+        except Exception as e:
+            logger.error(f"[Agent Pipeline] Observability error: {e}")
 
         # Signal turn complete
         yield format_sse('turn_complete')

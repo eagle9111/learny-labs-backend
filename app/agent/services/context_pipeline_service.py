@@ -1,7 +1,39 @@
 from typing import Optional, Sequence, Tuple
+import uuid
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import joinedload
 from app.models.session import Session as SessionModel
 
 class ContextPipelineService:
+    async def get_document_context(self, db: AsyncSession | None, session_id: str) -> str:
+        if not db or not session_id:
+            return ""
+        try:
+            s_uuid = uuid.UUID(session_id)
+            res = await db.execute(
+                select(SessionModel)
+                .options(joinedload(SessionModel.board_notes))
+                .filter(SessionModel.id == s_uuid)
+            )
+            session = res.scalars().first()
+            if session:
+                # We could fetch documents if we had them mapped, but for now we pass None
+                # or fetch them if they are stored in the DB.
+                # The original signature takes `documents: Optional[Sequence] = None`.
+                board_history, docs_section = self.build_context_prompt(session, documents=None)
+                
+                parts = []
+                if board_history.strip():
+                    parts.append(board_history.strip())
+                if docs_section.strip():
+                    parts.append(docs_section.strip())
+                    
+                return "\n\n".join(parts)
+            return ""
+        except Exception:
+            return ""
+
     @staticmethod
     def build_context_prompt(session: SessionModel, documents: Optional[Sequence] = None) -> Tuple[str, str]:
         """
@@ -24,10 +56,9 @@ class ContextPipelineService:
             docs_list_str = "\n".join(doc_info)
             docs_section = (
                 f"\nATTACHED LESSON DOCUMENTS:\n{docs_list_str}\n"
-                f"CRITICAL DOCUMENT INSTRUCTIONS:\n"
-                f"Whenever teaching or answering questions about an attached document or file, "
-                f"YOU MUST IMMEDIATELY CALL `read_project_document` with the target filename to read the actual text, "
-                f"questions, and content inside the document! NEVER guess or hallucinate details that are not inside the document."
+                f"When teaching from or answering questions about any attached document, "
+                f"always invoke `read_project_document` with the target filename to access the actual content. "
+                f"Base all document-related responses on retrieved text, not assumptions."
             )
 
         return board_history, docs_section

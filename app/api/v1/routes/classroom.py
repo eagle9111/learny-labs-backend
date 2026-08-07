@@ -15,16 +15,17 @@ from app.services.agent.classroom_agent_service import classroom_agent_service
 from app.agent.tools import get_tutor_agent_tools
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
+from app.services.core.token_budget_service import token_budget_service
 
 router = APIRouter()
 
 from typing import Optional
 class ChatRequest(BaseModel):
-    message: str = Field(..., max_length=500, description="The user prompt with length limit for cost control")
+    message: str = Field(..., max_length=2000, description="The user prompt with length limit for cost control")
     gender: Optional[str] = "MALE"
 
 @router.post("/{session_id}/chat")
-@limiter.limit("30/minute")
+@limiter.limit("300/minute")
 async def stream_classroom_chat_interaction(
     session_id: str,
     chat_data: ChatRequest,
@@ -72,6 +73,17 @@ async def stream_classroom_chat_interaction(
             detail="Session completed"
         )
 
+    # Per-user daily token budget enforcement
+    is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
+    if not is_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
+        )
+
+    # Reset auto ping counter since user actively spoke
+    token_budget_service.reset_auto_ping(session_id)
+
     from app.models.session_memory import SessionMemory
 
     result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
@@ -109,11 +121,11 @@ async def stream_classroom_chat_interaction(
     if refreshed_session:
         db_session = refreshed_session
 
-    system_instruction = tutor_prompt_builder.build_classroom_prompt(
-        session=db_session,
-        memory=session_memory,
-        documents=documents
-    )
+    # Generate lesson plan if it doesn't exist
+    from app.services.agent.lesson_plan_service import lesson_plan_service
+    await lesson_plan_service.generate_lesson_plan(db, session_id)
+
+    system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
 
     tools = get_tutor_agent_tools()
 
@@ -137,7 +149,7 @@ async def stream_classroom_chat_interaction(
     )
 
 @router.post("/{session_id}/idle_ping")
-@limiter.limit("10/minute")
+@limiter.limit("100/minute")
 async def trigger_proactive_idle_ping(
     session_id: str,
     request: Request,
@@ -175,6 +187,22 @@ async def trigger_proactive_idle_ping(
     if db_session.time_consumed_minutes >= db_session.max_time_minutes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session completed")
 
+    # Per-user daily token budget enforcement
+    is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
+    if not is_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
+        )
+
+    # Per-session auto ping cap (prevents Auto mode from infinite looping)
+    ping_allowed, ping_count = token_budget_service.increment_auto_ping(session_id)
+    if not ping_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Auto mode ping limit reached for this session ({ping_count} pings). The student can still ask questions via chat."
+        )
+
     from app.models.session_memory import SessionMemory
     result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
     session_memory = result_mem.scalars().first()
@@ -198,18 +226,14 @@ async def trigger_proactive_idle_ping(
     if refreshed_session:
         db_session = refreshed_session
 
-    system_instruction = tutor_prompt_builder.build_classroom_prompt(
-        session=db_session,
-        memory=session_memory,
-        documents=documents
-    )
+    system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
     import random
     prompts = [
-        "[SYSTEM EVENT: User idle. Say: 'Still there?']",
-        "[SYSTEM EVENT: User idle. Say: 'You there?']",
-        "[SYSTEM EVENT: User idle. Say: 'Everything okay?']",
-        "[SYSTEM EVENT: User idle. Say: 'Need a moment?']",
-        "[SYSTEM EVENT: User idle. Say: 'Still with me?']",
+        "[SYSTEM EVENT: User idle. Prompt the user to see if they are still there in the language specified in your context.]",
+        "[SYSTEM EVENT: User idle. Check in with the user in the language specified in your context.]",
+        "[SYSTEM EVENT: User idle. Ask the user if everything is okay in the language specified in your context.]",
+        "[SYSTEM EVENT: User idle. Ask the user if they need a moment in the language specified in your context.]",
+        "[SYSTEM EVENT: User idle. Ask if the user is still with you in the language specified in your context.]",
     ]
     prompt = random.choice(prompts)
 
@@ -268,9 +292,7 @@ async def get_active_board_items(
             "id": str(item.id),
             "content": item.content,
             "content_type": item.content_type,
-            "priority": item.priority,
-            "width": item.width,
-            "height": item.height
+            "priority": item.priority
         }
         for item in items
     ]

@@ -58,36 +58,21 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             title = title_val if isinstance(title_val, str) else str(query)
             board_content = f"{desc}\n![{title}]({img_url})" if desc else f"![{title}]({img_url})"
 
-            # Fetch image dimensions
-            width, height = None, None
-            if img_url:
-                try:
-                    import httpx
-                    from PIL import Image
-                    import io
-                    async with httpx.AsyncClient(timeout=5.0) as http_client:
-                        resp = await http_client.get(img_url)
-                        resp.raise_for_status()
-                        img = Image.open(io.BytesIO(resp.content))
-                        width, height = str(img.width), str(img.height)
-                except Exception as e:
-                    logger.warning(f"[Agent Pipeline] Failed to fetch image dimensions for {img_url}: {e}")
-
             if db and session_id:
                 from app.services.agent.board_manager_service import board_manager_service
-                result, evicted_ids = await board_manager_service.add_item(db, session_id, board_content, "image", priority, width, height)
+                result, evicted_ids = await board_manager_service.add_item(db, session_id, board_content, "image", priority)
                 
                 if result.get("status") != "duplicate":
                     for e_id in evicted_ids:
                         sse_chunks.append(format_sse('board_grid_update', action='remove', id=e_id))
                     
                     added_item = result["item"]
-                    sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"], width=width, height=height, title=title, description=desc))
+                    sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"], title=title, description=desc))
                     sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD ADD] {board_content} [/BOARD ADD]'))
                     await session_archive_service.save_classroom_board_note(db, session_id, board_content)
                     await session_archive_service.save_image_as_document(db, session_id, title, img_url)
             else:
-                sse_chunks.append(format_sse('board_grid_update', action='add', content=img_url, content_type='image', priority=priority, title=title, description=desc, width=width, height=height))
+                sse_chunks.append(format_sse('board_grid_update', action='add', content=img_url, content_type='image', priority=priority, title=title, description=desc))
                 sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD ADD] {board_content} [/BOARD ADD]'))
                     
             return {"status": "success", "image_url": img_url, "title": title}, sse_chunks

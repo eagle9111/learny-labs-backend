@@ -24,30 +24,57 @@ resilient_retry = retry(
 )
 
 class LLMResilienceService:
-    @staticmethod
+    _consecutive_failures = 0
+    _circuit_open_until = 0.0
+
+    @classmethod
+    def _check_circuit(cls):
+        if time.time() < cls._circuit_open_until:
+            raise CircuitBreakerOpenException("Circuit is open due to repeated LLM API failures. Please try again later.")
+
+    @classmethod
+    def _record_success(cls):
+        cls._consecutive_failures = 0
+        cls._circuit_open_until = 0.0
+
+    @classmethod
+    def _record_failure(cls):
+        cls._consecutive_failures += 1
+        if cls._consecutive_failures >= 5:
+            logger.error("[LLMResilienceService] 5 consecutive failures reached. Opening circuit for 5 minutes.")
+            cls._circuit_open_until = time.time() + 300  # 5 minutes
+
+    @classmethod
     @resilient_retry
-    async def generate_content_stream_safe(client: Any, model: str, contents: Any, config: Any) -> Any:
+    async def generate_content_stream_safe(cls, client: Any, model: str, contents: Any, config: Any) -> Any:
+        cls._check_circuit()
         try:
             stream = await client.aio.models.generate_content_stream(
                 model=model,
                 contents=contents,
                 config=config
             )
+            cls._record_success()
             return stream
         except Exception as e:
+            cls._record_failure()
             raise e
 
-    @staticmethod
+    @classmethod
     @resilient_retry
-    async def generate_content_safe(client: Any, model: str, contents: Any, config: Any) -> Any:
+    async def generate_content_safe(cls, client: Any, model: str, contents: Any, config: Any) -> Any:
+        cls._check_circuit()
         try:
             response = await client.aio.models.generate_content(
                 model=model,
                 contents=contents,
                 config=config
             )
+            cls._record_success()
             return response
         except Exception as e:
+            cls._record_failure()
             raise e
 
 llm_resilience_service = LLMResilienceService()
+

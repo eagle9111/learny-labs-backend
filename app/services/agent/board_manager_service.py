@@ -56,8 +56,6 @@ class BoardManagerService:
         content: str,
         content_type: str,
         priority: str,
-        width: Optional[str] = None,
-        height: Optional[str] = None,
         max_limit: int = 5,
         max_lego_units: int = 6
     ) -> Tuple[Dict[str, Any], List[str]]:
@@ -87,8 +85,6 @@ class BoardManagerService:
                     "content": str(existing.content),
                     "content_type": str(existing.content_type),
                     "priority": str(existing.priority),
-                    "width": str(existing.width) if existing.width else None,
-                    "height": str(existing.height) if existing.height else None,
                     "status": "visible"
                 }
                 await self.log_history_event(
@@ -105,8 +101,6 @@ class BoardManagerService:
             content_type=content_type,
             content=content,
             priority=priority,
-            width=width,
-            height=height,
             status="visible"
         )
         db.add(new_item)
@@ -118,8 +112,6 @@ class BoardManagerService:
             "content": str(new_item.content),
             "content_type": str(new_item.content_type),
             "priority": str(new_item.priority),
-            "width": str(new_item.width) if new_item.width else None,
-            "height": str(new_item.height) if new_item.height else None,
             "status": "visible"
         }
 
@@ -257,9 +249,7 @@ class BoardManagerService:
                     "id": str(item.id),
                     "content": str(item.content),
                     "content_type": str(item.content_type),
-                    "priority": str(item.priority),
-                    "width": str(item.width) if item.width else None,
-                    "height": str(item.height) if item.height else None
+                    "priority": str(item.priority)
                 }
                 await self.log_history_event(
                     db, s_uuid, action="restore", content_type=str(item.content_type),

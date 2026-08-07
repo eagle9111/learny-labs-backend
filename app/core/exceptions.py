@@ -10,9 +10,11 @@ def setup_exception_handlers(app: FastAPI):
     # This ensures that even expected HTTP errors are formatted cleanly
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        headers = dict(exc.headers) if exc.headers else None
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
+            headers=headers
         )
 
     # This is the global "catch-all" for any unexpected server crashes/bugs

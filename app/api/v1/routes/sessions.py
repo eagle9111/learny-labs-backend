@@ -1,5 +1,5 @@
 from typing import List, Optional, Union, cast
-from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
@@ -17,6 +17,7 @@ from app.schemas.session_transcript import SessionTranscriptResponse, PaginatedS
 from app.schemas.session_board_note import SessionBoardNoteResponse
 from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchImagesRequest, PaginatedSessionImagesResponse
 from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse
+from app.schemas.session_report_schema import SessionReportResponse
 from app.common.enums import DiagramContentType
 from app.services.core.cloudflare_service import delete_file_from_r2
 from app.core.rate_limiter import limiter
@@ -49,6 +50,8 @@ async def get_session_options(
             for e in TutorPersona
         ],
         "grade_levels": [
+            {"value": "General", "label": "General (Non-academic)"}
+        ] + [
             {"value": f"Grade {i}", "label": f"Grade {i}"}
             for i in range(1, 13)
         ] + [
@@ -127,6 +130,34 @@ async def update_session(
     await db.commit()
     await db.refresh(db_session)
     return db_session
+
+@router.get("/{session_id}/report", response_model=SessionReportResponse)
+async def get_session_report(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid session_id format")
+
+    result = await db.execute(select(Session).filter(Session.id == session_uuid))
+    db_session = result.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    if db_session.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+
+    from app.models.session_report import SessionReport
+    res_report = await db.execute(select(SessionReport).filter(SessionReport.session_id == session_uuid))
+    report = res_report.scalars().first()
+    
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not generated yet")
+        
+    return report
 
 @router.get(
     "/{session_id}/transcripts",
@@ -502,3 +533,40 @@ async def get_session_media_diagrams(
     }
 
 
+
+@router.post("/{session_id}/complete", status_code=status.HTTP_202_ACCEPTED)
+async def complete_session(
+    session_id: str,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Mark a session as completed (early exit) and trigger background report/persona generation.
+    """
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session ID format")
+
+    result = await db.execute(
+        select(Session).filter(
+            Session.id == session_uuid,
+            Session.user_id == current_user.id
+        )
+    )
+    session = result.scalars().first()
+    if not session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    from app.services.agent.session_report_service import session_report_service
+    from app.db.connection import SessionLocal as AsyncSessionLocal
+
+    async def generate_report_bg():
+        async with AsyncSessionLocal() as bg_db:
+            await session_report_service.generate_session_report(bg_db, session_id)
+
+    background_tasks.add_task(generate_report_bg)
+
+    return {"status": "accepted", "message": "Session completion triggered in background"}

@@ -16,3 +16,5 @@ class User(Base):
     connectors = relationship("UserConnector", back_populates="user", cascade="all, delete")
     sessions = relationship("Session", back_populates="user", cascade="all, delete")
     projects = relationship("Project", back_populates="user", cascade="all, delete")
+    learning_profile = relationship("UserLearningProfile", back_populates="user", uselist=False, cascade="all, delete")
+    user_persona_profile = relationship("UserPersonaProfile", back_populates="user", uselist=False, cascade="all, delete")

@@ -50,26 +50,74 @@ def validate_upload_file(content_type: str | None, file_size: int, filename: str
             detail=f"{matched_category.capitalize()} {display_name} exceeds the maximum allowed size of {rules['max_size_mb']}MB."
         )
 
-def validate_pdf_page_count(file_bytes: bytes, filename: str | None = None):
+MAX_CHARS_PER_PAGE = 3000
+MAX_DOCUMENT_CHARS = MAX_DOCUMENT_PAGES * MAX_CHARS_PER_PAGE
+
+def validate_document_length(file_bytes: bytes, content_type: str, filename: str | None = None):
     """
-    Validates PDF page count using pypdf.
-    Raises HTTPException 400 if page count > MAX_DOCUMENT_PAGES.
+    Validates document length (PDF pages, or text/docx character equivalents).
+    Raises HTTPException 400 if length exceeds MAX_DOCUMENT_PAGES (30 pages).
     """
     display_name = filename or "unnamed_file"
-    try:
-        import io
-        from pypdf import PdfReader
-        pdf_file = io.BytesIO(file_bytes)
-        reader = PdfReader(pdf_file)
-        page_count = len(reader.pages)
-        if page_count > MAX_DOCUMENT_PAGES:
-            clean_name = f"{display_name[:25]}..." if len(display_name) > 28 else display_name
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"'{clean_name}' exceeds the limit of {MAX_DOCUMENT_PAGES} pages ({page_count} pages found)."
-            )
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    
+    # 1. Check PDF pages
+    if content_type == "application/pdf" or display_name.lower().endswith(".pdf"):
+        try:
+            import io
+            from pypdf import PdfReader
+            pdf_file = io.BytesIO(file_bytes)
+            reader = PdfReader(pdf_file)
+            page_count = len(reader.pages)
+            if page_count > MAX_DOCUMENT_PAGES:
+                clean_name = f"{display_name[:25]}..." if len(display_name) > 28 else display_name
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"'{clean_name}' exceeds the limit of {MAX_DOCUMENT_PAGES} pages ({page_count} pages found)."
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    # 2. Check Text-based lengths (Approx 3000 chars = 1 page)
+    elif content_type in ["text/markdown", "text/csv", "application/csv", "text/plain", "application/json"] or display_name.lower().endswith((".txt", ".md", ".csv", ".json")):
+        try:
+            text = file_bytes.decode('utf-8', errors='ignore')
+            char_count = len(text)
+            if char_count > MAX_DOCUMENT_CHARS:
+                clean_name = f"{display_name[:25]}..." if len(display_name) > 28 else display_name
+                est_pages = (char_count // MAX_CHARS_PER_PAGE) + 1
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"'{clean_name}' exceeds the limit. Estimated {est_pages} pages ({char_count} chars). Max allowed is {MAX_DOCUMENT_PAGES} pages."
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
+    # 3. Check DOCX lengths by stripping XML tags
+    elif content_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" or display_name.lower().endswith(".docx"):
+        try:
+            import io
+            import zipfile
+            import re
+            docx_file = io.BytesIO(file_bytes)
+            with zipfile.ZipFile(docx_file) as z:
+                if 'word/document.xml' in z.namelist():
+                    xml_content = z.read('word/document.xml')
+                    # Strip XML tags to get raw text length
+                    text_only = re.sub(b'<[^>]+>', b'', xml_content)
+                    char_count = len(text_only)
+                    if char_count > MAX_DOCUMENT_CHARS:
+                        clean_name = f"{display_name[:25]}..." if len(display_name) > 28 else display_name
+                        est_pages = (char_count // MAX_CHARS_PER_PAGE) + 1
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=f"'{clean_name}' exceeds the limit. Estimated {est_pages} pages ({char_count} chars). Max allowed is {MAX_DOCUMENT_PAGES} pages."
+                        )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
 

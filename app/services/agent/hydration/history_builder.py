@@ -44,20 +44,22 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
             visible_items = [item for item in all_board_items if item.status == "visible"]
             hidden_items = [item for item in all_board_items if item.status == "hidden"][-5:]
 
+            def format_board_item(item):
+                if item.content_type == "json_quiz":
+                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
+                elif item.content_type in ["json_chart", "image", "mermaid_diagram"] or len(str(item.content)) > 200:
+                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: [Heavy payload hidden. Use 'read_board_item' tool with this ID to view]"
+                else:
+                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
+
             if visible_items:
-                visible_str = "\n".join([
-                    f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
-                    for item in visible_items
-                ])
+                visible_str = "\n".join([format_board_item(item) for item in visible_items])
                 visible_context = f"CURRENT VISIBLE BOARD (Visible to student screen):\n{visible_str}"
             else:
                 visible_context = "CURRENT VISIBLE BOARD: The board is currently EMPTY."
 
             if hidden_items:
-                hidden_str = "\n".join([
-                    f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
-                    for item in hidden_items
-                ])
+                hidden_str = "\n".join([format_board_item(item) for item in hidden_items])
                 hidden_context = (
                     f"\n\nHIDDEN/CLEARED BOARD ITEMS (In Undo Memory - Currently hidden from student):\n{hidden_str}\n"
                     f"\nIMPORTANT BOARD RESTORATION INSTRUCTIONS:\n"
@@ -84,13 +86,13 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
                 logger.debug(f"[HistoryBuilder] Board state unchanged for session {session_id} — skipping board context injection.")
 
 
-            # Fetch transcripts and only keep the last 10 to save tokens
+            # Fetch transcripts and only keep the last 4 to save tokens, relying on the summary for older context
             result_transcripts = await db.execute(select(SessionTranscript).filter(
                 SessionTranscript.session_id == s_uuid
             ).order_by(SessionTranscript.created_at.asc()))
             transcripts = result_transcripts.scalars().all()
             
-            recent_transcripts = transcripts[-10:] if len(transcripts) > 10 else transcripts
+            recent_transcripts = transcripts[-15:] if len(transcripts) > 15 else transcripts
 
             for tx in recent_transcripts:
                 role = "user" if str(tx.sender) == "user" else "model"

@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import update, func, delete
+from sqlalchemy import update, delete
 from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.dependencies import get_current_user
@@ -12,7 +12,6 @@ from app.models.project import Project
 from app.models.session import Session as SessionModel, TokenManagementLevel
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
-from app.schemas.session import SessionResponse, SessionCreate, ProjectDocumentResponse
 
 router = APIRouter()
 
@@ -168,63 +167,3 @@ async def delete_project(
     await db.delete(project)
     await db.commit()
     return
-
-@router.post("/{project_id}/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
-async def create_project_session(
-    project_id: UUID,
-    payload: SessionCreate,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    result_count = await db.execute(select(func.count(SessionModel.id)).filter(SessionModel.project_id == project.id))
-    session_count = result_count.scalar() or 0
-    if session_count >= 10:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A project can have at most 10 sessions"
-        )
-
-    session = SessionModel(
-        user_id=current_user.id,
-        project_id=project.id,
-        name=payload.name,
-        max_time_minutes=payload.max_time_minutes,
-        learning_goal=payload.learning_goal
-    )
-    db.add(session)
-    await db.commit()
-    await db.refresh(session)
-    return session
-
-@router.get("/{project_id}/sessions", response_model=List[SessionResponse])
-async def get_project_sessions(
-    project_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    result_sessions = await db.execute(select(SessionModel).filter(SessionModel.project_id == project.id).order_by(SessionModel.created_at.desc()))
-    return list(result_sessions.scalars().all())
-
-@router.get("/{project_id}/documents", response_model=List[ProjectDocumentResponse])
-async def get_project_documents(
-    project_id: UUID,
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
-):
-    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
-    project = result.scalars().first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == project.id))
-    return list(result_docs.scalars().all())

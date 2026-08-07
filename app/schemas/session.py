@@ -26,7 +26,7 @@ class ProjectDocumentResponse(ProjectDocumentBase):
 class SessionBase(BaseModel):
     name: str
     max_time_minutes: int = 15
-    time_consumed_minutes: int = 0
+    time_consumed_minutes: float = 0.0
 
 class SessionCreate(BaseModel):
     name: str
@@ -36,7 +36,7 @@ class SessionCreate(BaseModel):
 class SessionUpdate(BaseModel):
     name: Optional[str] = None
     max_time_minutes: Optional[int] = None
-    time_consumed_minutes: Optional[int] = None
+    time_consumed_minutes: Optional[float] = None
     learning_goal: Optional[str] = None
 
 class SessionResponse(SessionBase):

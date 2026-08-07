@@ -5,7 +5,7 @@ from sqlalchemy import Column, String, Text, ForeignKey, DateTime, Enum, Boolean
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, relationship
 from app.db.connection import Base
-from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel
+from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel, AgentMode
 import enum
 
 class CurriculumOption(Base):
@@ -26,7 +26,8 @@ class Project(Base):
     prior_knowledge: Mapped[PriorKnowledgeLevel] = Column(Enum(PriorKnowledgeLevel), default=PriorKnowledgeLevel.NONE, nullable=False)  # type: ignore
     language: Mapped[TutorLanguage] = Column(Enum(TutorLanguage), default=TutorLanguage.ENGLISH, nullable=False)  # type: ignore
     tutor_persona: Mapped[TutorPersona] = Column(Enum(TutorPersona), default=TutorPersona.ENCOURAGING, nullable=True)  # type: ignore
-    tutor_voice: Mapped[str] = Column(String, default="MALE", nullable=False)  # type: ignore
+    agent_mode: Mapped[AgentMode] = Column(Enum(AgentMode), default=AgentMode.NORMAL, nullable=False)  # type: ignore
+    tutor_voice: Mapped[str] = Column(String, default="en_us_male", nullable=False)  # type: ignore
     max_tokens_level: Mapped[TokenManagementLevel] = Column(Enum(TokenManagementLevel), default=TokenManagementLevel.MEDIUM, nullable=False)  # type: ignore
 
     # Scope metadata (previously in question_analyzers table)
@@ -37,6 +38,9 @@ class Project(Base):
     # Timeout Configuration
     ping_timeout_seconds: Mapped[int] = Column(Integer, default=20, nullable=False)  # type: ignore
     session_timeout_seconds: Mapped[int] = Column(Integer, default=100, nullable=False)  # type: ignore
+    
+    # Interaction Configuration
+    vad_interruption: Mapped[bool] = Column(Boolean, default=True, nullable=False)  # type: ignore
 
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

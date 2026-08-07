@@ -4,6 +4,24 @@ from typing import AsyncGenerator
 from app.services.core.tts_service import tts_service
 from app.services.agent.streaming.sse_formatter import format_sse
 
+def clean_text_for_tts(text: str) -> str:
+    """Strips markdown and LaTeX formatting to make speech natural."""
+    # Strip markdown bold/italic
+    t = re.sub(r'(\*\*|\*|__|_)', '', text)
+    # Strip headers
+    t = re.sub(r'^#+\s+', '', t, flags=re.MULTILINE)
+    # Format fractions
+    t = re.sub(r'\\frac\{([^}]+)\}\{([^}]+)\}', r'\1 over \2', t)
+    # Format common math symbols
+    t = t.replace('\\times', 'times')
+    t = t.replace('=', 'equals')
+    t = t.replace('+', 'plus')
+    t = t.replace('-', 'minus')
+    # Strip stray math mode symbols
+    t = re.sub(r'[\$\\]', '', t)
+    t = re.sub(r'\{|\}', '', t)
+    return t.strip()
+
 def extract_tts_text_chunks(
     tts_buffer: str,
     is_final: bool = False
@@ -59,7 +77,7 @@ async def process_tts_chunk(
         return remaining_buffer, []
 
     # Synthesize all ready chunks concurrently
-    tasks = [tts_service.synthesize(chunk, session_lang_code, gender) for chunk in text_chunks]
+    tasks = [tts_service.synthesize(clean_text_for_tts(chunk), session_lang_code, gender) for chunk in text_chunks]
     audio_results = await asyncio.gather(*tasks)
 
     sse_chunks = []

@@ -12,11 +12,26 @@ logger = logging.getLogger(__name__)
 async def finalize_turn(
     db: AsyncSession | None,
     session_id: str,
-    ai_accumulated_text: list[str]
+    ai_accumulated_text: list[str],
+    input_tokens: int = 0,
+    output_tokens: int = 0
 ):
     """
-    Saves the full AI response and triggers the background memory summarizer if needed.
+    Saves the full AI response, tracks tokens, and triggers the background memory summarizer if needed.
     """
+    if db and session_id:
+        try:
+            s_uuid = uuid.UUID(session_id)
+            from app.models.session import Session as SessionModel
+            result_sess = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+            session_obj = result_sess.scalars().first()
+            if session_obj:
+                session_obj.input_tokens = (session_obj.input_tokens or 0) + input_tokens
+                session_obj.output_tokens = (session_obj.output_tokens or 0) + output_tokens
+                await db.commit()
+        except Exception as e:
+            logger.error(f"[Turn Finalizer] Error updating tokens: {e}")
+
     full_ai_response = "".join(ai_accumulated_text).strip()
     if db and session_id and full_ai_response:
         await session_archive_service.save_classroom_transcript(db, session_id, "ai", full_ai_response)
@@ -38,7 +53,15 @@ async def finalize_turn(
                 if remaining <= 0:
                     is_time_up = True
             
-            if (len(tx_dicts) >= 10 and len(tx_dicts) % 10 == 0) or is_time_up:
+            if (len(tx_dicts) >= 6 and len(tx_dicts) % 6 == 0) or is_time_up:
                 asyncio.create_task(summarize_session_memory(s_uuid, tx_dicts))
+                
+            if is_time_up:
+                from app.services.agent.session_report_service import session_report_service
+                from app.db.connection import SessionLocal as AsyncSessionLocal
+                async def generate_report_bg():
+                    async with AsyncSessionLocal() as bg_db:
+                        await session_report_service.generate_session_report(bg_db, session_id)
+                asyncio.create_task(generate_report_bg())
         except Exception as m_err:
-            logger.error(f"[ClassroomAgentService] Memory summarizer background task failed: {m_err}")
+            logger.error(f"[ClassroomAgentService] Background task failed in turn_finalizer: {m_err}")

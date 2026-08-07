@@ -6,8 +6,7 @@ from fastapi.responses import Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.api.v1.routes import auth, sessions, documents, classroom, projects
-from app.db.connection import Base, engine
-from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory, session_image, active_board_item, session_board_note, session_transcript  # Import models so Base knows about them before create_all
+from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory, session_image, active_board_item, session_board_note, session_transcript, session_lesson_plan, session_report, user_learning_profile
 from app.core.exceptions import setup_exception_handlers
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
@@ -65,14 +64,6 @@ from app.services.core.country_service import seed_curriculum_options
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Create tables if they don't exist
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-        from sqlalchemy import text
-        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS detected_misconceptions TEXT DEFAULT '';"))
-        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS quiz_total INTEGER DEFAULT 0;"))
-        await conn.execute(text("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS quiz_correct INTEGER DEFAULT 0;"))
-
     # Seed curriculum options if table is empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
@@ -101,17 +92,26 @@ app.add_middleware(
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*"],
+    allow_headers=["*", "X-Requested-With"],
 )
 
-# 2. Global Exception Handlers
+# 3. CSRF Protection Middleware (custom header check for state-changing requests)
+from app.core.csrf_middleware import CSRFHeaderMiddleware
+app.add_middleware(CSRFHeaderMiddleware)
+
+# 4. Global Exception Handlers
 setup_exception_handlers(app)
+
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(sessions.router, prefix="/api/v1/sessions", tags=["sessions"])
 app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])
 app.include_router(classroom.router, prefix="/api/v1/classroom", tags=["classroom"])
+app.include_router(persona.router, prefix="/api/v1/persona", tags=["persona"])
+app.include_router(learning_profile.router, prefix="/api/v1/learning-profile", tags=["learning-profile"])
+app.include_router(tts.router, prefix="/api/v1/tts", tags=["tts"])
 
 @app.get("/health")
 def health_check():

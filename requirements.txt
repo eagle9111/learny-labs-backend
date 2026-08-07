@@ -30,3 +30,5 @@ SQLAlchemy==2.0.51
 uvicorn==0.52.0
 watchfiles==1.2.0
 websockets==16.1.1
+piper-tts==1.2.0
+mishkal==0.4.1

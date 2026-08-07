@@ -21,9 +21,6 @@ class ActiveBoardItem(Base):
     content: Mapped[str] = Column(String, nullable=False)  # type: ignore
     priority: Mapped[str] = Column(String, default="medium")  # type: ignore # 'low', 'medium', 'high'
     
-    # Store dimensions for images/graphs if available
-    width: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
-    height: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     
     status: Mapped[str] = Column(String, default="visible", nullable=False, index=True)  # type: ignore # 'visible', 'hidden', 'archived'
     
