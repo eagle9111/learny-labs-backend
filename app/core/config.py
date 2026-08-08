@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
+    DAILY_TOKEN_BUDGET: int = 200000
     # Database settings
     REDIS_URL: str = ""  # e.g. redis://localhost:6379/0 — required for multi-worker production
 

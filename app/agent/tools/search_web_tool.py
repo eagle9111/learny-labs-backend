@@ -9,7 +9,7 @@ def get_search_web_tool() -> types.FunctionDeclaration:
             properties={
                 "query": types.Schema(
                     type=types.Type.STRING,
-                    description="Focused search query targeting the specific factual information needed."
+                    description="Search query."
                 )
             },
             required=["query"]

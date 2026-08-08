@@ -25,10 +25,6 @@ class TutorPersona(enum.Enum):
     STRICT = "strict"
     SOCRATIC = "socratic"
 
-class AgentMode(enum.Enum):
-    NORMAL = "normal"
-    AUTO = "auto"
-
 class TokenManagementLevel(enum.Enum):
     SHORT = "short"
     MEDIUM = "medium"

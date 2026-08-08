@@ -29,12 +29,17 @@ async def finalize_turn(
                 session_obj.input_tokens = (session_obj.input_tokens or 0) + input_tokens
                 session_obj.output_tokens = (session_obj.output_tokens or 0) + output_tokens
                 await db.commit()
+
+                from app.services.core.token_budget_service import token_budget_service
+                await token_budget_service.record_tokens(db, session_obj.user_id, input_tokens, output_tokens)
         except Exception as e:
             logger.error(f"[Turn Finalizer] Error updating tokens: {e}")
 
     full_ai_response = "".join(ai_accumulated_text).strip()
     if db and session_id and full_ai_response:
-        await session_archive_service.save_classroom_transcript(db, session_id, "ai", full_ai_response)
+        await session_archive_service.save_classroom_transcript(
+            db, session_id, "ai", full_ai_response, input_tokens=input_tokens, output_tokens=output_tokens
+        )
         
         try:
             s_uuid = uuid.UUID(session_id)

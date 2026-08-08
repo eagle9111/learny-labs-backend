@@ -16,7 +16,7 @@ from app.schemas.session import SessionResponse, SessionCreate, SessionUpdate, P
 from app.schemas.session_transcript import SessionTranscriptResponse, PaginatedSessionTranscriptsResponse
 from app.schemas.session_board_note import SessionBoardNoteResponse
 from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchImagesRequest, PaginatedSessionImagesResponse
-from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse
+from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse, PaginatedSessionSimulationsResponse
 from app.schemas.session_report_schema import SessionReportResponse
 from app.common.enums import DiagramContentType
 from app.services.core.cloudflare_service import delete_file_from_r2
@@ -79,6 +79,14 @@ async def create_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    from app.services.core.token_budget_service import token_budget_service
+    is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
+    if not is_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily token limit reached ({used:,}/{budget:,} tokens used today). You cannot create or enter sessions until tomorrow."
+        )
+
     db_session = Session(
         user_id=current_user.id,
         name=session_data.name,
@@ -98,6 +106,13 @@ async def get_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    from app.services.core.token_budget_service import token_budget_service
+    is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
+    if not is_allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Daily token limit reached ({used:,}/{budget:,} tokens used today). You cannot create or enter sessions until tomorrow."
+        )
     result = await db.execute(select(Session).filter(Session.id == session_id, Session.user_id == current_user.id))
     db_session = result.scalars().first()
     if not db_session:
@@ -286,7 +301,7 @@ async def export_session_transcripts(
         content += f"Generated on: {datetime.now(timezone.utc).date().isoformat()}\n\n"
         content += "---\n\n"
         for t in transcripts:
-            sender_name = "You" if t.sender == "user" else "AI Tutor"
+            sender_name = "You" if str(t.sender) == "user" else "AI Tutor"
             time_str = t.created_at.strftime("%H:%M:%S")
             content += f"### **{sender_name}** _({time_str})_\n"
             content += f"{t.text}\n\n"
@@ -297,7 +312,7 @@ async def export_session_transcripts(
         content += f"Generated on: {datetime.now(timezone.utc).date().isoformat()}\n"
         content += "========================================\n\n"
         for t in transcripts:
-            sender_name = "You" if t.sender == "user" else "AI Tutor"
+            sender_name = "You" if str(t.sender) == "user" else "AI Tutor"
             time_str = t.created_at.strftime("%H:%M:%S")
             content += f"[{time_str}] {sender_name}:\n{t.text}\n\n"
         filename = f"transcript_{session_name_safe}.txt"
@@ -499,7 +514,10 @@ async def get_session_media_diagrams(
 
     diagram_types = [ct.value for ct in DiagramContentType]
 
-    filters = [SessionBoardHistory.session_id == db_session.id]
+    filters = [
+        SessionBoardHistory.session_id == db_session.id,
+        SessionBoardHistory.action == "add"
+    ]
     if content_type and content_type != 'all':
         if content_type == 'drawing_graph':
             filters.append(SessionBoardHistory.content_type.in_(['graph', 'diagram', 'drawing']))
@@ -521,6 +539,60 @@ async def get_session_media_diagrams(
         .limit(page_size)
     )
     items = list(result_diagrams.scalars().all())
+
+    has_more = (page * page_size) < total
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more
+    }
+
+
+@router.get("/{session_id}/media/simulations", response_model=PaginatedSessionSimulationsResponse, status_code=status.HTTP_200_OK)
+@limiter.limit("25/minute")
+async def get_session_media_simulations(
+    request: Request,
+    session_id: str,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(10, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid session ID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    filters = [
+        SessionBoardHistory.session_id == db_session.id,
+        SessionBoardHistory.content_type == "simulation",
+        SessionBoardHistory.action == "add"
+    ]
+
+    count_query = select(func.count()).select_from(SessionBoardHistory).filter(*filters)
+    total_result = await db.execute(count_query)
+    total = total_result.scalar() or 0
+
+    offset = (page - 1) * page_size
+    result_sims = await db.execute(
+        select(SessionBoardHistory)
+        .filter(*filters)
+        .order_by(SessionBoardHistory.created_at.asc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    items = list(result_sims.scalars().all())
 
     has_more = (page * page_size) < total
 

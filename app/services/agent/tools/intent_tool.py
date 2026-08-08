@@ -2,24 +2,23 @@ import logging
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.services.agent.streaming.sse_formatter import format_sse
-
 import uuid
 from sqlalchemy.future import select
 from app.models.session_memory import SessionMemory
 
 logger = logging.getLogger(__name__)
 
-async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
-    understanding = fn_args.get("student_understanding", "partial")
-    state = fn_args.get("perceived_state", "engaged")
-    insight = fn_args.get("insight", "")
-    misconception = fn_args.get("detected_misconception", "")
-    pedagogy = fn_args.get("recommended_pedagogy", "step_by_step")
+async def handle_intent_json(intent_data: dict[str, Any], db: AsyncSession | None, session_id: str) -> list[str]:
+    understanding = intent_data.get("u") or intent_data.get("student_understanding", "confident")
+    state = intent_data.get("s") or intent_data.get("perceived_state", "engaged")
+    insight = intent_data.get("i") or intent_data.get("insight", "")
+    misconception = intent_data.get("m") or intent_data.get("detected_misconception", "")
+    pedagogy = intent_data.get("p") or intent_data.get("recommended_pedagogy", "step_by_step")
     
-    logger.info(f"[Agent Pipeline] [STEP 1 Intent Analyzed] Understanding: '{understanding}' | State: '{state}' | Misconception: '{misconception}' | Pedagogy: '{pedagogy}'")
+    logger.info(f"[Agent Pipeline] [Inline Intent] Understanding: '{understanding}' | State: '{state}' | Misconception: '{misconception}'")
     
     # Persist misconception into SessionMemory if detected
-    if misconception and str(misconception).strip() and db and session_id:
+    if misconception and str(misconception).strip() and db and session_id and misconception.lower() not in ["none", "none.", ""]:
         try:
             s_uuid = uuid.UUID(session_id)
             res_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == s_uuid))
@@ -30,11 +29,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                     updated_misc = f"{curr_misc}; {misconception}".strip("; ") if curr_misc else misconception
                     mem.detected_misconceptions = updated_misc
                     await db.commit()
-                    logger.info(f"[IntentTool] Saved new misconception to SessionMemory: '{misconception}'")
+                    logger.info(f"[IntentHandler] Saved new misconception to SessionMemory: '{misconception}'")
         except Exception as err:
-            logger.error(f"[IntentTool] Failed to save misconception to SessionMemory: {err}")
+            logger.error(f"[IntentHandler] Failed to save misconception to SessionMemory: {err}")
 
-    sse_chunks = [
+    return [
         format_sse(
             'student_intent_update',
             understanding=understanding,
@@ -44,5 +43,4 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             recommended_pedagogy=pedagogy
         )
     ]
-    
-    return {"status": "success", "result": "student intent recorded"}, sse_chunks
+

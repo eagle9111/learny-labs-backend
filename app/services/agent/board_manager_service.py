@@ -43,7 +43,7 @@ class BoardManagerService:
         """
         c_type = str(content_type).lower()
         c_str = str(content)
-        if c_type in ['json_table', 'mermaid_diagram', 'json_chart', 'drawing', 'image', 'graph']:
+        if c_type in ['json_table', 'mermaid_diagram', 'json_chart', 'drawing', 'image', 'graph', 'simulation']:
             return 3 if len(c_str) > 300 else 2
         elif c_type in ['text', 'formula']:
             return 2 if len(c_str) > 120 else 1

@@ -2,7 +2,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typing import Optional, List
 from uuid import UUID
 from datetime import datetime
-from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel, AgentMode
+from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel
 from app.schemas.session import SessionResponse, ProjectDocumentResponse
 
 class ProjectBase(BaseModel):
@@ -10,7 +10,6 @@ class ProjectBase(BaseModel):
     prior_knowledge: PriorKnowledgeLevel
     language: TutorLanguage
     tutor_persona: TutorPersona
-    agent_mode: AgentMode
 
 class ProjectCreate(ProjectBase):
     document_ids: Optional[List[UUID]] = None
@@ -35,7 +34,6 @@ class ProjectUpdate(BaseModel):
     prior_knowledge: Optional[PriorKnowledgeLevel] = None
     language: Optional[TutorLanguage] = None
     tutor_persona: Optional[TutorPersona] = None
-    agent_mode: Optional[AgentMode] = None
     subject: Optional[str] = None
     grade_level: Optional[str] = None
     curriculum: Optional[str] = None

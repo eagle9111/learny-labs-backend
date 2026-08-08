@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import Column, String, Text, ForeignKey, DateTime, Index
+from sqlalchemy import Column, String, Text, ForeignKey, DateTime, Index, Integer
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from app.db.connection import Base
@@ -12,6 +12,8 @@ class SessionTranscript(Base):
     session_id = Column(UUID(as_uuid=True), ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False, index=True)
     sender = Column(String, nullable=False)  # 'user' or 'ai'
     text = Column(Text, nullable=False)
+    input_tokens = Column(Integer, default=0, nullable=False, server_default="0")
+    output_tokens = Column(Integer, default=0, nullable=False, server_default="0")
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
 
     session = relationship("Session", back_populates="transcripts")

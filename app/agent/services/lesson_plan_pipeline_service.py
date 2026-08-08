@@ -31,12 +31,7 @@ class LessonPlanPipelineService:
             if not plan_steps:
                 return ""
 
-            prompt = (
-                "<lesson_plan>\n"
-                "You are following a structured lesson plan. Your role is to teach through each step proactively — "
-                "explain the concept, place visuals on the board, quiz the student, and advance to the next step when mastery is demonstrated.\n\n"
-                "Current Plan:\n"
-            )
+            prompt = "<lesson_plan>\n"
 
             for step_data in plan_steps:
                 step_idx = step_data.get("step", 0)
@@ -44,17 +39,11 @@ class LessonPlanPipelineService:
                 is_next = (step_idx - 1) == (plan.current_step + 1)
 
                 if is_current:
-                    prompt += f"CURRENT STEP (Step {step_idx}): {step_data.get('topic')} — {step_data.get('objective')}\n"
+                    prompt += f"NOW (Step {step_idx}/{len(plan_steps)}): {step_data.get('topic')} — {step_data.get('objective')}\n"
                 elif is_next:
-                    prompt += f"NEXT STEP (Step {step_idx}): {step_data.get('topic')} — {step_data.get('objective')}\n"
+                    prompt += f"NEXT (Step {step_idx}): {step_data.get('topic')}\n"
 
-            prompt += (
-                f"\nTotal Steps: {len(plan_steps)}\n"
-                "Teach the current step proactively. "
-                "If the student asks a question unrelated to the current step, address it and return to the plan. "
-                "Do not wait for the student to prompt you — you are the driver of this lesson.\n"
-                "</lesson_plan>"
-            )
+            prompt += "</lesson_plan>"
 
             return prompt
         except Exception as e:

@@ -137,3 +137,19 @@ async def logout(request: Request, response: Response, db: AsyncSession = Depend
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: User = Depends(get_current_user)):
     return current_user
+
+
+@router.get("/token-budget")
+async def get_token_budget(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    from app.services.core.token_budget_service import token_budget_service
+    is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
+    percentage = min(100.0, round((used / budget * 100.0), 1)) if budget > 0 else 0.0
+    return {
+        "used_tokens": used,
+        "daily_budget": budget,
+        "percentage": percentage,
+        "is_locked": not is_allowed
+    }

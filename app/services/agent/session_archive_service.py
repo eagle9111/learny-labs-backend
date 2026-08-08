@@ -9,16 +9,20 @@ from app.models.session_board_note import SessionBoardNote
 logger = logging.getLogger(__name__)
 
 class SessionArchiveService:
-    async def save_classroom_transcript(self, db: AsyncSession, session_id: str, sender: str, text: str) -> None:
+    async def save_classroom_transcript(
+        self, db: AsyncSession, session_id: str, sender: str, text: str, input_tokens: int = 0, output_tokens: int = 0
+    ) -> None:
         """
-        Saves a single transcript chunk to the database for history tracking.
+        Saves a single transcript chunk to the database for history tracking and token budget tracking.
         """
         if db and session_id and text and text.strip():
             try:
                 tx = SessionTranscript(
                     session_id=uuid.UUID(session_id),
                     sender=sender,
-                    text=text.strip()
+                    text=text.strip(),
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens
                 )
                 db.add(tx)
                 await db.commit()

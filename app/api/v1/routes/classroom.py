@@ -1,5 +1,8 @@
 import json
+import logging
 import uuid
+
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -127,7 +130,18 @@ async def stream_classroom_chat_interaction(
 
     system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
 
-    tools = get_tutor_agent_tools()
+    has_board_items = False
+    try:
+        from app.models.active_board_item import ActiveBoardItem
+        res_b = await db.execute(select(ActiveBoardItem.id).filter(ActiveBoardItem.session_id == db_session.id).limit(1))
+        has_board_items = bool(res_b.scalars().first())
+    except Exception:
+        has_board_items = False
+
+    tools = get_tutor_agent_tools(
+        has_documents=bool(documents),
+        has_board_items=has_board_items
+    )
 
     # Use project-level tutor voice if available, fallback to request gender, then MALE
     tutor_gender = "MALE"
@@ -203,56 +217,54 @@ async def trigger_proactive_idle_ping(
             detail=f"Auto mode ping limit reached for this session ({ping_count} pings). The student can still ask questions via chat."
         )
 
-    from app.models.session_memory import SessionMemory
-    result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
-    session_memory = result_mem.scalars().first()
-    
-    documents = None
-    if db_session.project_id:
-        from app.models.project_document import ProjectDocument
-        result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
-        documents = result_docs.scalars().all()
-    
-    # FORCE a complete refresh of the db_session with eager loaded relationships right before building prompt.
-    refreshed_session = await db.scalar(
-        select(SessionModel)
-        .options(
-            selectinload(SessionModel.project),
-            selectinload(SessionModel.board_notes)
-        )
-        .filter(SessionModel.id == session_uuid)
-        .execution_options(populate_existing=True)
-    )
-    if refreshed_session:
-        db_session = refreshed_session
-
-    system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
-    import random
-    prompts = [
-        "[SYSTEM EVENT: User idle. Prompt the user to see if they are still there in the language specified in your context.]",
-        "[SYSTEM EVENT: User idle. Check in with the user in the language specified in your context.]",
-        "[SYSTEM EVENT: User idle. Ask the user if everything is okay in the language specified in your context.]",
-        "[SYSTEM EVENT: User idle. Ask the user if they need a moment in the language specified in your context.]",
-        "[SYSTEM EVENT: User idle. Ask if the user is still with you in the language specified in your context.]",
-    ]
-    prompt = random.choice(prompts)
-
-    tools = get_tutor_agent_tools()
-
-    # Use project-level tutor voice if available
-    tutor_gender = "MALE"
-    if db_session.project and db_session.project.tutor_voice:
-        tutor_gender = db_session.project.tutor_voice
+    async def generate_static_idle_stream():
+        import random
+        from app.services.agent.streaming.sse_formatter import format_sse
+        from app.services.core.tts_service import tts_service
+        
+        session_lang_str = "en"
+        tutor_gender_str = "MALE"
+        if db_session.project:
+            raw_lang = db_session.project.language or "en"
+            session_lang_str = str(getattr(raw_lang, "value", raw_lang))
+            raw_voice = db_session.project.tutor_voice or "MALE"
+            tutor_gender_str = str(getattr(raw_voice, "value", raw_voice))
+            
+        if "ar" in session_lang_str.lower():
+            phrases = [
+                "خذ وقتك! أخبرني عندما تكون جاهزًا للمتابعة.",
+                "هل ما زلت معي؟ يمكنك طرح سؤال في أي وقت.",
+                "لا داعي للعجلة، خذ وقتك بالتفكير!",
+                "عندما تكون جاهزًا، أخبرني كيف تود الاستمرار.",
+            ]
+        else:
+            phrases = [
+                "Take your time! Let me know whenever you're ready to continue.",
+                "Still with me? Feel free to ask a question whenever you're ready.",
+                "No rush at all. Take a moment to think it over!",
+                "Whenever you're ready, tell me what you'd like to do next.",
+            ]
+            
+        chosen_phrase = random.choice(phrases)
+        
+        yield format_sse('ai_state', state='THINKING')
+        yield format_sse('ai_state', state='SPEAKING')
+        yield format_sse('transcript', sender='ai', text=chosen_phrase)
+        
+        try:
+            audio_content = await tts_service.synthesize(chosen_phrase, session_lang_str, tutor_gender_str)
+            if audio_content == "FALLBACK_TO_WEB_TTS":
+                yield format_sse('audio_fallback', text=chosen_phrase)
+            elif audio_content:
+                yield format_sse('audio', audioContent=audio_content)
+        except Exception as e:
+            logger.warning(f"[IdlePing] Static TTS failed: {e}")
+            yield format_sse('audio_fallback', text=chosen_phrase)
+            
+        yield format_sse('turn_complete')
 
     return StreamingResponse(
-        classroom_agent_service.generate_classroom_stream_response(
-            session_id=str(db_session.id),
-            prompt=prompt,
-            system_instruction=system_instruction,
-            tools=tools,
-            db=db,
-            gender=tutor_gender
-        ),
+        generate_static_idle_stream(),
         media_type="text/event-stream"
     )
 

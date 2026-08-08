@@ -3,7 +3,7 @@ import hashlib
 import json
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.services.agent.tools import board_tool, intent_tool, image_tool, web_tool, render_diagram_tool, document_tool
+from app.services.agent.tools import board_tool, image_tool, web_tool, document_tool
 logger = logging.getLogger(__name__)
 
 import re
@@ -17,14 +17,13 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
     try:
         if fn_name == "manage_board_grid":
             res, msgs = await board_tool.execute(fn_args, db, session_id)
-        elif fn_name == "analyze_student_intent":
-            res, msgs = await intent_tool.execute(fn_args, db, session_id)
+        elif fn_name == "render_simulation":
+            from app.services.agent.tools import simulation_executor
+            res, msgs = await simulation_executor.execute(fn_args, db, session_id)
         elif fn_name == "search_image":
             res, msgs = await image_tool.execute(fn_args, db, session_id)
         elif fn_name == "search_web":
             res, msgs = await web_tool.execute(fn_args, db, session_id)
-        elif fn_name == "render_diagram_data":
-            res, msgs = await render_diagram_tool.execute(fn_args, db, session_id)
         elif fn_name == "read_project_document":
             res, msgs = await document_tool.execute(fn_args, db, session_id)
         elif fn_name == "read_board_item":

@@ -30,35 +30,20 @@ class TutorPromptBuilder:
         
         max_time_min = 15
         consumed_sec = 0
-        agent_mode = self._agent_mode_cache.get(session_id, "")
         if db and session_id:
             import uuid
             s_uuid = uuid.UUID(session_id)
-            # Always fetch session for time data (changes every turn)
             res_sess = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
             session = res_sess.scalars().first()
             if session:
                 max_time_min = int(session.max_time_minutes)  # type: ignore
                 consumed_sec = int(float(session.time_consumed_minutes) * 60)  # type: ignore
-                # Only load project relationship if agent_mode not cached yet
-                if not agent_mode:
-                    from sqlalchemy.orm import selectinload
-                    res_proj = await db.execute(select(SessionModel).options(selectinload(SessionModel.project)).filter(SessionModel.id == s_uuid))
-                    sess_with_proj = res_proj.scalars().first()
-                    if sess_with_proj and sess_with_proj.project and hasattr(sess_with_proj.project, 'agent_mode'):
-                        agent_mode = sess_with_proj.project.agent_mode.value
-                    else:
-                        agent_mode = "normal"
-                    self._agent_mode_cache[session_id] = agent_mode
 
         consumed_min = round(consumed_sec / 60.0, 1)
         remaining_sec = max(0, (max_time_min * 60) - consumed_sec)
         remaining_min = round(remaining_sec / 60.0, 1)
 
-        if agent_mode == "auto":
-            proactive_instructions = "Proactive (AUTO): Lead the lesson proactively. Do not wait for prompts. Always end turns with questions/exercises."
-        else:
-            proactive_instructions = "Reactive (NORMAL): Answer questions. Wait for cues."
+        proactive_instructions = "Proactive: Lead the lesson proactively. Do not wait for student prompts — explain concepts, update the board, quiz the student, and advance through the lesson plan."
 
         # 2. Build the final prompt using the hierarchical architecture
         system_prompt = f"""You are a professional AI Tutor with an interactive blackboard.
@@ -81,7 +66,7 @@ Only close with a summary if <60s remain.
 </time>
 
 <pipeline>
-1. `analyze_student_intent`: Assess comprehension & strategy.
+1. Assess student comprehension internally and emit a single-line JSON block: <intent>{{"u":"confused|partial|confident","s":"hesitant|curious|frustrated|engaged|lost","m":"misconception or empty"}}</intent>
 2. Determine board actions (sync with speech).
 3. Compose speech and execute tool calls simultaneously.
 </pipeline>
@@ -98,12 +83,13 @@ Only close with a summary if <60s remain.
 
 <tools>
 Control board via `manage_board_grid`. MUST pair speech with board visuals in same turn.
+- `render_simulation`: Proactively generate an interactive visual simulation on the student's board whenever explaining concepts in Physics, Math, Chemistry, Waves, Logic, or Algorithms that benefit from interactive slider controls and visual motion.
 - `text`: Explanations, math. Math MUST use `$..$` or `$$..$$` LaTeX. No raw JSON. Markdown allowed.
 - `json_table`: Multi-column data.
 - `json_chart`: Charts.
 - `json_quiz`: Q&A json.
 - `mermaid_diagram`: Flowcharts.
-- `search_image`, `search_web`, `render_diagram_data`, `read_project_document`, `read_board_item`.
+- `search_image`, `search_web`, `read_project_document`, `read_board_item`.
 - Use `remove`/`hide` to clear old items. Use `action="restore"` to unhide.
 - Use native function calls ONLY. NO raw tool XML/JSON in spoken text.
 </tools>

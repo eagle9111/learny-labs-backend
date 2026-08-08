@@ -42,30 +42,26 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
             all_board_items = result_board.scalars().all()
             
             visible_items = [item for item in all_board_items if item.status == "visible"]
-            hidden_items = [item for item in all_board_items if item.status == "hidden"][-5:]
+            hidden_items = [item for item in all_board_items if item.status == "hidden"][-3:]
 
-            def format_board_item(item):
+            def format_board_item(item, truncate_limit: int = 150):
+                content_str = str(item.content)
                 if item.content_type == "json_quiz":
-                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
-                elif item.content_type in ["json_chart", "image", "mermaid_diagram"] or len(str(item.content)) > 200:
-                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: [Heavy payload hidden. Use 'read_board_item' tool with this ID to view]"
+                    return f"- ID:{item.id}|{item.content_type}|{content_str}"
+                elif item.content_type in ["json_chart", "image", "mermaid_diagram"] or len(content_str) > truncate_limit:
+                    return f"- ID:{item.id}|{item.content_type}|[Use read_board_item to view]"
                 else:
-                    return f"- Item ID: {item.id} | Type: {item.content_type} | Content: {item.content}"
+                    return f"- ID:{item.id}|{item.content_type}|{content_str}"
 
             if visible_items:
                 visible_str = "\n".join([format_board_item(item) for item in visible_items])
-                visible_context = f"CURRENT VISIBLE BOARD (Visible to student screen):\n{visible_str}"
+                visible_context = f"BOARD:\n{visible_str}"
             else:
-                visible_context = "CURRENT VISIBLE BOARD: The board is currently EMPTY."
+                visible_context = "BOARD: EMPTY"
 
             if hidden_items:
                 hidden_str = "\n".join([format_board_item(item) for item in hidden_items])
-                hidden_context = (
-                    f"\n\nHIDDEN/CLEARED BOARD ITEMS (In Undo Memory - Currently hidden from student):\n{hidden_str}\n"
-                    f"\nIMPORTANT BOARD RESTORATION INSTRUCTIONS:\n"
-                    f"If the student asks to bring back, undo, or re-see a previously drawn or cleared item (e.g. 'yo give that back', 'undo', 'bring back that diagram'), "
-                    f"you MUST invoke `manage_board_grid` with action='restore' and the corresponding item_id. This will unhide and restore it to the student's screen instantly!"
-                )
+                hidden_context = f"\nHIDDEN (restorable via manage_board_grid restore):\n{hidden_str}"
             else:
                 hidden_context = ""
 
@@ -86,19 +82,21 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
                 logger.debug(f"[HistoryBuilder] Board state unchanged for session {session_id} — skipping board context injection.")
 
 
-            # Fetch transcripts and only keep the last 4 to save tokens, relying on the summary for older context
+            # Only keep last 4 turns — SessionMemory.summary covers older context
             result_transcripts = await db.execute(select(SessionTranscript).filter(
                 SessionTranscript.session_id == s_uuid
-            ).order_by(SessionTranscript.created_at.asc()))
-            transcripts = result_transcripts.scalars().all()
-            
-            recent_transcripts = transcripts[-15:] if len(transcripts) > 15 else transcripts
+            ).order_by(SessionTranscript.created_at.desc()).limit(4))
+            recent_transcripts = list(reversed(result_transcripts.scalars().all()))
 
             for tx in recent_transcripts:
                 role = "user" if str(tx.sender) == "user" else "model"
                 text_content = str(tx.text or "").strip()
                 if not text_content or "[SYSTEM EVENT" in text_content:
                     continue  # Ignore empty or system event prompts from history
+                
+                # Truncate AI responses in history to save tokens — summary has the full context
+                if role == "model" and len(text_content) > 300:
+                    text_content = text_content[:300] + "…"
                 
                 formatted_text = f"<student_input>{text_content}</student_input>" if role == "user" else text_content
                 

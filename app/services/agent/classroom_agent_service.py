@@ -225,6 +225,9 @@ class ClassroomAgentService:
             turn_text_chunks = []
             turn_candidate_parts = []
 
+            intent_extracted = False
+            stream_text_buffer = ""
+
             try:
                 from app.services.agent.llm_resilience_service import llm_resilience_service
                 
@@ -280,35 +283,61 @@ class ClassroomAgentService:
                                     chunk_text = "".join(parts_text)
 
                     if chunk_text:
-                        ai_accumulated_text.append(chunk_text)
-                        turn_text_chunks.append(chunk_text)
-                        yield format_sse('transcript', sender='ai', text=chunk_text)
-                        
-                        # Non-blocking streaming TTS chunking (sequential per user to avoid spamming the global queue)
-                        tts_buffer += chunk_text
-                        tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
-                        for ready_text in ready_texts:
-                            prev_task = tts_tasks[-1] if tts_tasks else None
-                            
-                            async def wrap_tts(t=ready_text, p_task=prev_task):
-                                if p_task:
+                        stream_text_buffer += chunk_text
+
+                        # Extract inline <intent>...</intent> JSON block whenever it appears
+                        if "<intent" in stream_text_buffer.lower():
+                            if "</intent>" in stream_text_buffer.lower():
+                                match = re.search(r'<intent\b[^>]*>(.*?)</intent>', stream_text_buffer, re.DOTALL | re.IGNORECASE)
+                                if match:
+                                    intent_str = match.group(1).strip()
                                     try:
-                                        await p_task
-                                    except Exception:
-                                        pass
-                                cleaned_t = clean_text_for_tts(t)
-                                return t, await tts_service.synthesize(cleaned_t, session_lang_code, gender)
+                                        import json
+                                        intent_data = json.loads(intent_str)
+                                        from app.services.agent.tools.intent_tool import handle_intent_json
+                                        async with AsyncSessionLocal() as local_db:
+                                            intent_sse = await handle_intent_json(intent_data, local_db, session_id)
+                                        for ic in intent_sse:
+                                            yield ic
+                                    except Exception as e:
+                                        logger.warning(f"[ClassroomAgentService] Failed to parse inline intent JSON: {e}")
+                                    stream_text_buffer = stream_text_buffer[:match.start()] + stream_text_buffer[match.end():]
+                            else:
+                                # Still accumulating <intent ...> tag, wait for closing tag before emitting text
+                                continue
+
+                        if stream_text_buffer:
+                            to_emit = stream_text_buffer
+                            stream_text_buffer = ""
+                            ai_accumulated_text.append(to_emit)
+                            turn_text_chunks.append(to_emit)
+                            yield format_sse('transcript', sender='ai', text=to_emit)
+                            
+                            # Non-blocking streaming TTS chunking (sequential per user to avoid spamming the global queue)
+                            tts_buffer += to_emit
+                            tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
+                            for ready_text in ready_texts:
+                                prev_task = tts_tasks[-1] if tts_tasks else None
                                 
-                            task = asyncio.create_task(wrap_tts())
-                            tts_tasks.append(task)
-                        
-                        # Yield completed audio tasks from the front of the queue without blocking Gemini text stream
-                        while tts_tasks and tts_tasks[0].done():
-                            original_text, audio_content = await tts_tasks.pop(0)
-                            if audio_content == "FALLBACK_TO_WEB_TTS":
-                                yield format_sse('audio_fallback', text=original_text)
-                            elif audio_content:
-                                yield format_sse('audio', audioContent=audio_content)
+                                async def wrap_tts(t=ready_text, p_task=prev_task):
+                                    if p_task:
+                                        try:
+                                            await p_task
+                                        except Exception:
+                                            pass
+                                    cleaned_t = clean_text_for_tts(t)
+                                    return t, await tts_service.synthesize(cleaned_t, session_lang_code, gender)
+                                    
+                                task = asyncio.create_task(wrap_tts())
+                                tts_tasks.append(task)
+                            
+                            # Yield completed audio tasks from the front of the queue without blocking Gemini text stream
+                            while tts_tasks and tts_tasks[0].done():
+                                original_text, audio_content = await tts_tasks.pop(0)
+                                if audio_content == "FALLBACK_TO_WEB_TTS":
+                                    yield format_sse('audio_fallback', text=original_text)
+                                elif audio_content:
+                                    yield format_sse('audio', audioContent=audio_content)
 
                     # Collect function calls from response chunk safely without duplicates
                     if response.function_calls:
@@ -318,6 +347,15 @@ class ClassroomAgentService:
                             if call_key not in seen_call_ids:
                                 seen_call_ids.add(call_key)
                                 function_calls_to_run.append(call)
+
+                if stream_text_buffer:
+                    clean_rem = re.sub(r'<intent\b[^>]*>.*?(</intent>|$)', '', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
+                    if clean_rem:
+                        ai_accumulated_text.append(clean_rem)
+                        turn_text_chunks.append(clean_rem)
+                        yield format_sse('transcript', sender='ai', text=clean_rem)
+                        tts_buffer += clean_rem
+                    stream_text_buffer = ""
                 
                 total_input_tokens += stream_input_tokens
                 total_output_tokens += stream_output_tokens
