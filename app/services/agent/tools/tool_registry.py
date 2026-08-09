@@ -9,10 +9,11 @@ logger = logging.getLogger(__name__)
 import re
 
 async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
-    # PII Scrubbing for Logs
-    safe_args = str(fn_args)
-    safe_args = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', safe_args)
-    logger.info(f"[Agent Pipeline] [TOOL EXECUTION] Tool: '{fn_name}' | Args: {safe_args}")
+    # Truncate and scrub args for clean logging
+    raw_args_str = str(fn_args or {})
+    scrubbed_args = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', raw_args_str)
+    short_args = scrubbed_args[:140] + "..." if len(scrubbed_args) > 140 else scrubbed_args
+    logger.info(f"🔧 [AI Tool Call] {fn_name}({short_args})")
 
     try:
         if fn_name == "manage_board_grid":
@@ -44,8 +45,7 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
         return sanitized_res, msgs
 
     except Exception as e:
-        logger.error(f"[Agent Pipeline] [TOOL EXECUTION] Error executing {fn_name}: {e}")
         error_msg = str(e)
-        if len(error_msg) > 3000:
-            error_msg = error_msg[:3000] + "... [TRUNCATED FOR SIZE]"
-        return {"status": "error", "message": f"Tool execution failed: {error_msg}"}, []
+        short_err = error_msg[:300] + "..." if len(error_msg) > 300 else error_msg
+        logger.error(f"❌ [AI Tool Error] {fn_name} failed: {short_err}")
+        return {"status": "error", "message": f"Tool execution failed: {short_err}"}, []

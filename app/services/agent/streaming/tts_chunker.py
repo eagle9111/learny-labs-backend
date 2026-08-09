@@ -20,6 +20,9 @@ def clean_text_for_tts(text: str) -> str:
     # Strip stray math mode symbols
     t = re.sub(r'[\$\\]', '', t)
     t = re.sub(r'\{|\}', '', t)
+    # Strip hallucinated Gemini tool calls
+    t = re.sub(r'call:defaultapi:\S+', '', t)
+    t = re.sub(r'manageboard_g\S+', '', t)
     return t.strip()
 
 def extract_tts_text_chunks(

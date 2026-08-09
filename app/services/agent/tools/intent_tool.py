@@ -15,7 +15,7 @@ async def handle_intent_json(intent_data: dict[str, Any], db: AsyncSession | Non
     misconception = intent_data.get("m") or intent_data.get("detected_misconception", "")
     pedagogy = intent_data.get("p") or intent_data.get("recommended_pedagogy", "step_by_step")
     
-    logger.info(f"[Agent Pipeline] [Inline Intent] Understanding: '{understanding}' | State: '{state}' | Misconception: '{misconception}'")
+    logger.info(f"💡 [AI Intent] state='{state}' | understanding='{understanding}' | misconception='{misconception or 'none'}'")
     
     # Persist misconception into SessionMemory if detected
     if misconception and str(misconception).strip() and db and session_id and misconception.lower() not in ["none", "none.", ""]:

@@ -83,6 +83,13 @@ class SessionReportService:
             "    - 'preferred_feedback_style' (string: direct, gentle, socratic)\n"
             "    - 'communication_style' (string: brief, detailed, expressive)\n"
             "    - 'custom_observations' (string, any specific free-form notes on how to best teach this student)\n"
+            "  - 'recommended_learning_profile' (object, analyzing the student's learning style to build their User Learning Profile)\n"
+            "    - 'learning_style' (string: visual, auditory, kinesthetic, reading_writing, unknown)\n"
+            "    - 'preferred_pace' (string: slow, moderate, fast, adaptive)\n"
+            "    - 'interests' (string, comma-separated list of topics they enjoy)\n"
+            "    - 'strengths' (string, comma-separated list of strong areas)\n"
+            "    - 'weaknesses' (string, comma-separated list of areas needing improvement)\n"
+            "    - 'goals' (string, what they are trying to achieve)\n"
             "- Be encouraging but accurate. Do not output markdown, just the raw JSON."
         )
 
@@ -102,6 +109,7 @@ class SessionReportService:
         key_takeaways = "The student engaged with the tutor, but there is not enough data to form a detailed summary."
         suggested_next_steps = "Continue practicing the material and start a new session to pick up where we left off."
         recommended_persona = None
+        recommended_learning_profile = None
 
         try:
             client = get_llm_client()
@@ -126,6 +134,7 @@ class SessionReportService:
             key_takeaways = report_data.get("key_takeaways", key_takeaways)
             suggested_next_steps = report_data.get("suggested_next_steps", suggested_next_steps)
             recommended_persona = report_data.get("recommended_persona", None)
+            recommended_learning_profile = report_data.get("recommended_learning_profile", None)
             
         except Exception as e:
             logger.error(f"[SessionReportService] Failed to generate session report via LLM: {e}")
@@ -167,6 +176,26 @@ class SessionReportService:
                     if recommended_persona.get("custom_observations"): persona.custom_observations = recommended_persona["custom_observations"]
                 except Exception as enum_err:
                     logger.warning(f"Failed to map LLM persona to UserPersonaProfile: {enum_err}")
+
+            if recommended_learning_profile:
+                from app.models.user_learning_profile import UserLearningProfile
+                from app.common.enums import LearningStyle, PreferredPace
+                
+                res_lp = await db.execute(select(UserLearningProfile).filter(UserLearningProfile.user_id == session.user_id))
+                learning_profile = res_lp.scalars().first()
+                if not learning_profile:
+                    learning_profile = UserLearningProfile(user_id=session.user_id)
+                    db.add(learning_profile)
+                
+                try:
+                    if recommended_learning_profile.get("learning_style"): learning_profile.learning_style = LearningStyle(recommended_learning_profile["learning_style"].lower())
+                    if recommended_learning_profile.get("preferred_pace"): learning_profile.preferred_pace = PreferredPace(recommended_learning_profile["preferred_pace"].lower())
+                    if recommended_learning_profile.get("interests"): learning_profile.interests = recommended_learning_profile["interests"]
+                    if recommended_learning_profile.get("strengths"): learning_profile.strengths = recommended_learning_profile["strengths"]
+                    if recommended_learning_profile.get("weaknesses"): learning_profile.weaknesses = recommended_learning_profile["weaknesses"]
+                    if recommended_learning_profile.get("goals"): learning_profile.goals = recommended_learning_profile["goals"]
+                except Exception as enum_err:
+                    logger.warning(f"Failed to map LLM learning profile to UserLearningProfile: {enum_err}")
 
             await db.commit()
             await db.refresh(new_report)

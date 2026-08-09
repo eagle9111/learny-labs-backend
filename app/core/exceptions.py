@@ -7,9 +7,11 @@ import logging
 logger = logging.getLogger("learny_labs")
 
 def setup_exception_handlers(app: FastAPI):
-    # This ensures that even expected HTTP errors are formatted cleanly
+    # Log and format HTTP exceptions cleanly
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+        if exc.status_code >= 400:
+            logger.warning(f"❌ HTTP {exc.status_code} [{request.method} {request.url.path}]: {exc.detail}")
         headers = dict(exc.headers) if exc.headers else None
         return JSONResponse(
             status_code=exc.status_code,
@@ -17,11 +19,10 @@ def setup_exception_handlers(app: FastAPI):
             headers=headers
         )
 
-    # This is the global "catch-all" for any unexpected server crashes/bugs
-    # It prevents the app from crashing and returning HTML tracebacks to the user
+    # Global catch-all for server crashes / 500 errors
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception):
-        logger.error(f"Unhandled Server Error at {request.url.path}: {exc}", exc_info=True)
+        logger.error(f"💥 REQUEST FAILED 500 [{request.method} {request.url.path}] - {type(exc).__name__}: {exc}")
         return JSONResponse(
             status_code=500,
             content={"detail": "An unexpected internal server error occurred. Please try again later."},

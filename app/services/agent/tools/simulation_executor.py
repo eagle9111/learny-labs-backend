@@ -13,7 +13,14 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
     simulation_type = fn_args.get("simulation_type", "physics")
     description = fn_args.get("description", "Interactive concept visualizer")
     code = fn_args.get("code", "")
-    parameters_json = fn_args.get("parameters_json", "[]")
+    parameters = fn_args.get("parameters", [])
+    
+    # If parameters is a string (legacy/fallback), try to parse it, otherwise use it directly if it's already a list
+    parameters_json = "[]"
+    if isinstance(parameters, list):
+        parameters_json = json.dumps(parameters)
+    elif isinstance(parameters, str):
+        parameters_json = parameters
 
     payload = {
         "title": title,

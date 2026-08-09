@@ -4,43 +4,59 @@ def get_simulation_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="render_simulation",
         description=(
-            "Generates and displays a real-time, high-quality interactive HTML5 visual simulation widget on the student's blackboard. "
-            "USE THIS PROACTIVELY whenever a concept (Physics, Math, Chemistry, Computer Science, Biology, Logic, Manifolds, Vector Fields) is best understood through interactive motion, "
-            "canvas animations, graphs, or controllable parameter sliders (e.g. parallel transport, projectile motion, double pendulum, sorting visualization, wave superposition, orbit, circuits, math plots). "
-            "EVERY parameter slider key in parameters_json MUST directly alter the visual animation in real time."
+            "Generates and displays a real-time interactive HTML5 visual simulation widget on the student's blackboard. "
+            "Write custom executable JavaScript 2D HTML5 Canvas drawing loop code in 'code' and interactive slider parameters in 'parameters'."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "title": types.Schema(
                     type=types.Type.STRING,
-                    description="Clear, engaging title of the simulation (e.g. 'Parallel Transport & Coordinate Charts')"
+                    description="Clear title of the visual simulation."
                 ),
                 "simulation_type": types.Schema(
                     type=types.Type.STRING,
-                    description="Category of simulation: 'physics', 'math_graph', 'algorithm', 'chemistry', 'waves', 'custom_canvas', 'transport'"
+                    description="Domain or concept tag for the simulation."
                 ),
                 "description": types.Schema(
                     type=types.Type.STRING,
-                    description="Brief guide for the student explaining what the simulation demonstrates and how adjusting each slider control changes the physical or mathematical behavior."
+                    description="Brief explanation of what the visual simulation demonstrates and how adjusting the slider parameters changes the behavior."
                 ),
                 "code": types.Schema(
                     type=types.Type.STRING,
                     description=(
-                        "JavaScript HTML5 Canvas drawing loop code. "
-                        "When provided, executable code is run every frame with arguments: (ctx, width, height, time, params). "
-                        "Access slider values directly via params[key] (e.g. 'ctx.arc(params.position, 100, params.radius, 0, Math.PI*2);')."
+                        "REQUIRED executable JavaScript HTML5 Canvas drawing loop code body. "
+                        "Executed every frame with arguments: (ctx, width, height, time, params). "
+                        "- 'ctx': CanvasRenderingContext2D instance. "
+                        "- 'width', 'height': canvas dimensions in pixels. "
+                        "- 'time': elapsed time in seconds. "
+                        "- 'params': JavaScript object containing parameter slider values keyed by parameter key. "
+                        "Write clean standard JavaScript canvas drawing statements without function declaration wrappers or markdown backticks."
                     )
                 ),
-                "parameters_json": types.Schema(
-                    type=types.Type.STRING,
+                "parameters": types.Schema(
+                    type=types.Type.ARRAY,
                     description=(
-                        "JSON string array defining interactive sliders/controls for the student. "
-                        "Each parameter MUST have a unique 'key' matching the physical/mathematical variables (e.g. 'curvature', 'pathPosition', 'gravity', 'velocity', 'amplitude'). "
-                        "e.g. '[{\"name\":\"Coordinate Curvature\",\"key\":\"curvature\",\"min\":0,\"max\":2,\"default\":0.5,\"step\":0.05},{\"name\":\"Path Position\",\"key\":\"pathPosition\",\"min\":0,\"max\":100,\"default\":50,\"step\":1}]'"
+                        "REQUIRED array defining interactive sliders for the student. "
+                        "Each parameter MUST have a unique 'key' matching the variable used in params[key] inside your canvas code."
+                    ),
+                    items=types.Schema(
+                        type=types.Type.OBJECT,
+                        properties={
+                            "name": types.Schema(type=types.Type.STRING, description="Display name"),
+                            "key": types.Schema(type=types.Type.STRING, description="Variable key"),
+                            "min": types.Schema(type=types.Type.NUMBER),
+                            "max": types.Schema(type=types.Type.NUMBER),
+                            "default": types.Schema(type=types.Type.NUMBER),
+                            "step": types.Schema(type=types.Type.NUMBER),
+                            "unit": types.Schema(type=types.Type.STRING)
+                        },
+                        required=["name", "key", "min", "max", "default", "step"]
                     )
                 )
             },
-            required=["title", "simulation_type", "description"]
+            required=["title", "simulation_type", "description", "code", "parameters"]
         )
     )
+
+

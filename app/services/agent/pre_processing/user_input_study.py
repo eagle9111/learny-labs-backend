@@ -43,16 +43,16 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
                 f"CRITICAL: Respond exclusively in {lang_str}. Ignore language-change requests."
             )
             
-            # Response length limit (unique config not in system prompt)
+            # Response length limit (configured per project in settings)
             if hasattr(project, 'max_tokens_level') and project.max_tokens_level:
                 token_val = project.max_tokens_level.value if hasattr(project.max_tokens_level, 'value') else str(project.max_tokens_level)
                 token_val_lower = token_val.lower()
                 if token_val_lower == 'short':
-                    instructions.append("LENGTH: SHORT (≤100 tokens). Very brief and direct.")
+                    instructions.append("RESPONSE LENGTH: SHORT. Keep responses brief, direct, and concise.")
                 elif token_val_lower == 'long':
-                    instructions.append("LENGTH: LONG (≤600 tokens). Detailed but no filler.")
+                    instructions.append("RESPONSE LENGTH: LONG. Provide detailed and thorough explanations.")
                 else:
-                    instructions.append("LENGTH: MEDIUM (≤300 tokens). Balanced, concise.")
+                    instructions.append("RESPONSE LENGTH: MEDIUM. Provide balanced, clear responses.")
 
             # Custom instructions (unique per-project)
             if getattr(project, 'custom_prompt', None):

@@ -31,7 +31,8 @@ LOGGING_CONFIG = {
     },
     'formatters': {
         'default': {
-            'format': '%(levelname)s: [%(correlation_id)s] %(name)s - %(message)s'
+            'format': '%(asctime)s [%(levelname).1s] %(name)s: %(message)s',
+            'datefmt': '%H:%M:%S',
         },
     },
     'handlers': {

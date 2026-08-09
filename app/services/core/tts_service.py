@@ -33,7 +33,7 @@ class TTSService:
     def __init__(self):
         import os
         self.active_tasks = 0
-        # Scale local TTS concurrency with CPU cores to maximize throughput without Redis
+        # Scale local TTS concurrency with CPU cores to maximize throughput
         self.MAX_CONCURRENT_TASKS = max(4, (os.cpu_count() or 4) * 2)
         self.voices = {} # Cache loaded PiperVoice instances
 

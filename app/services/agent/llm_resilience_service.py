@@ -15,11 +15,16 @@ def should_retry_api_error(exception: BaseException) -> bool:
         return status_code == 429 or status_code >= 500
     return False
 
+def log_retry(retry_state):
+    exc = retry_state.outcome.exception()
+    attempt = retry_state.attempt_number
+    logger.warning(f"⚠️ [LLM API Retry] Attempt {attempt}/4 failed ({type(exc).__name__}: {exc}). Retrying in 4s...")
+
 resilient_retry = retry(
     wait=wait_fixed(4),
     stop=stop_after_attempt(4),
     retry=retry_if_exception(should_retry_api_error),
-    before_sleep=before_sleep_log(logger, logging.WARNING),
+    before_sleep=log_retry,
     reraise=True
 )
 

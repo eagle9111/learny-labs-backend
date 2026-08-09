@@ -32,7 +32,7 @@ async def resolve_tts_language(db: AsyncSession | None, session_id: str) -> str:
     return session_lang_code
 
 async def resolve_max_output_tokens(db: AsyncSession | None, session_id: str) -> int:
-    default_tokens = 300
+    default_tokens = 600
     if db and session_id:
         try:
             s_uuid = uuid.UUID(session_id)
@@ -46,11 +46,11 @@ async def resolve_max_output_tokens(db: AsyncSession | None, session_id: str) ->
                     token_val = project_obj.max_tokens_level.value if hasattr(project_obj.max_tokens_level, 'value') else str(project_obj.max_tokens_level)
                     token_val_lower = token_val.lower()
                     if token_val_lower == 'short':
-                        return 100
-                    elif token_val_lower == 'long':
-                        return 600
-                    else:
                         return 300
+                    elif token_val_lower == 'long':
+                        return 1200
+                    else:
+                        return 600
         except Exception as e:
             logger.warning(f"Error fetching max output tokens: {e}")
     return default_tokens
