@@ -19,6 +19,7 @@ class SessionMemory(Base):
     quiz_correct: Mapped[int] = Column(Integer, nullable=False, default=0)  # type: ignore
     summary: Mapped[Optional[str]] = Column(Text, nullable=True, default="")  # type: ignore
     greeting_context: Mapped[Optional[str]] = Column(Text, nullable=True, default="")  # type: ignore
+    last_board_hash: Mapped[Optional[str]] = Column(String(32), nullable=True, default="")  # type: ignore
     
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

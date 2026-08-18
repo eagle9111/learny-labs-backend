@@ -2,7 +2,7 @@ import asyncio
 from google.genai import types
 from app.core.llm_client import get_llm_client
 from app.core.config import get_settings
-from app.agent.tools import get_tutor_agent_tools
+from app.agents.classroom_agent.tools import get_tutor_agent_tools
 
 async def main():
     client = get_llm_client()

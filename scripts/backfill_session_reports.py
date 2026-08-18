@@ -23,7 +23,7 @@ from app.models.session_image import SessionImage
 from app.models.session_board_history import SessionBoardHistory
 from app.models.project_document import ProjectDocument
 from app.models.active_board_item import ActiveBoardItem
-from app.services.agent.session_report_service import session_report_service
+from app.agents.classroom_agent.services.session_report_service import session_report_service
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("backfill")

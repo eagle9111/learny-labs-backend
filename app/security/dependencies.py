@@ -24,7 +24,7 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     
-    if not user.is_active:
+    if not bool(user.is_active):
         raise HTTPException(status_code=403, detail="Account has been deactivated")
         
     return user

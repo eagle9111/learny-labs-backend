@@ -13,19 +13,19 @@ from app.db.connection import get_db
 from app.models.session import Session as SessionModel
 from app.models.user import User
 from app.security.dependencies import get_current_user
-from app.agent import tutor_prompt_builder
-from app.services.agent.classroom_agent_service import classroom_agent_service
-from app.agent.tools import get_tutor_agent_tools
+from app.agents.classroom_agent.services.prompt_builder import tutor_prompt_builder
+from app.agents.classroom_agent.services.classroom_agent_service import classroom_agent_service
+from app.agents.classroom_agent.tools import get_tutor_agent_tools
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
-from app.services.core.token_budget_service import token_budget_service
+from app.shared.services.token_budget_service import token_budget_service
 
 router = APIRouter()
 
 from typing import Optional
 class ChatRequest(BaseModel):
     message: str = Field(..., max_length=2000, description="The user prompt with length limit for cost control")
-    gender: Optional[str] = "MALE"
+    gender: Optional[str] = None
 
 @router.post("/{session_id}/chat")
 @limiter.limit("300/minute")
@@ -85,7 +85,7 @@ async def stream_classroom_chat_interaction(
         )
 
     # Reset auto ping counter since user actively spoke
-    token_budget_service.reset_auto_ping(session_id)
+    await token_budget_service.reset_auto_ping_db(db, db_session)
 
     from app.models.session_memory import SessionMemory
 
@@ -125,7 +125,7 @@ async def stream_classroom_chat_interaction(
         db_session = refreshed_session
 
     # Generate lesson plan if it doesn't exist
-    from app.services.agent.lesson_plan_service import lesson_plan_service
+    from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
     await lesson_plan_service.generate_lesson_plan(db, session_id)
 
     system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
@@ -143,12 +143,12 @@ async def stream_classroom_chat_interaction(
         has_board_items=has_board_items
     )
 
-    # Use project-level tutor voice if available, fallback to request gender, then MALE
-    tutor_gender = "MALE"
+    # Use project-level tutor voice if available, fallback to request gender/voice
+    tutor_voice = None
     if db_session.project and db_session.project.tutor_voice:
-        tutor_gender = db_session.project.tutor_voice
+        tutor_voice = db_session.project.tutor_voice
     elif chat_data.gender:
-        tutor_gender = chat_data.gender
+        tutor_voice = chat_data.gender
 
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(
@@ -157,7 +157,8 @@ async def stream_classroom_chat_interaction(
             system_instruction=system_instruction,
             tools=tools,
             db=db,
-            gender=tutor_gender
+            gender=tutor_voice,
+            user_id=str(current_user.id)
         ),
         media_type="text/event-stream"
     )
@@ -210,7 +211,7 @@ async def trigger_proactive_idle_ping(
         )
 
     # Per-session auto ping cap (prevents Auto mode from infinite looping)
-    ping_allowed, ping_count = token_budget_service.increment_auto_ping(session_id)
+    ping_allowed, ping_count = await token_budget_service.increment_auto_ping_db(db, db_session)
     if not ping_allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -219,16 +220,16 @@ async def trigger_proactive_idle_ping(
 
     async def generate_static_idle_stream():
         import random
-        from app.services.agent.streaming.sse_formatter import format_sse
-        from app.services.core.tts_service import tts_service
+        from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse
+        from app.shared.services.tts_service import tts_service
         
         session_lang_str = "en"
-        tutor_gender_str = "MALE"
+        tutor_voice_str = None
         if db_session.project:
             raw_lang = db_session.project.language or "en"
             session_lang_str = str(getattr(raw_lang, "value", raw_lang))
-            raw_voice = db_session.project.tutor_voice or "MALE"
-            tutor_gender_str = str(getattr(raw_voice, "value", raw_voice))
+            raw_voice = db_session.project.tutor_voice
+            tutor_voice_str = str(getattr(raw_voice, "value", raw_voice)) if raw_voice else None
             
         if "ar" in session_lang_str.lower():
             phrases = [
@@ -252,7 +253,7 @@ async def trigger_proactive_idle_ping(
         yield format_sse('transcript', sender='ai', text=chosen_phrase)
         
         try:
-            audio_content = await tts_service.synthesize(chosen_phrase, session_lang_str, tutor_gender_str)
+            audio_content = await tts_service.synthesize(chosen_phrase, session_lang_str, tutor_voice_str)
             if audio_content == "FALLBACK_TO_WEB_TTS":
                 yield format_sse('audio_fallback', text=chosen_phrase)
             elif audio_content:

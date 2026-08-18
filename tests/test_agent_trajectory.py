@@ -3,7 +3,7 @@ import uuid
 import json
 from unittest.mock import MagicMock, AsyncMock, patch, ANY
 
-from app.services.agent.classroom_agent_service import ClassroomAgentService
+from app.agents.classroom_agent.services.classroom_agent_service import ClassroomAgentService
 from google.genai import types
 
 # Fake Stream Generators
@@ -51,12 +51,12 @@ async def test_agent_trajectory_calls_board_grid():
     service = ClassroomAgentService()
 
     # Patch session_archive_service to avoid DB SQLAlchemy initialization errors
-    with patch('app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript'):
-        with patch('app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe', new_callable=AsyncMock) as mock_stream_safe:
+    with patch('app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript'):
+        with patch('app.shared.services.llm_resilience_service.llm_resilience_service.generate_content_stream_safe', new_callable=AsyncMock) as mock_stream_safe:
             # First LLM call yields a tool, second yields text and stops
             mock_stream_safe.side_effect = [fake_llm_stream_tool(), fake_llm_stream_text()]
             
-            with patch('app.services.agent.classroom_agent_service.route_tool_call', new_callable=AsyncMock) as mock_route_tool:
+            with patch('app.agents.classroom_agent.services.classroom_agent_service.route_tool_call', new_callable=AsyncMock) as mock_route_tool:
                 mock_route_tool.return_value = ({"status": "success"}, ["event: agent_pipeline_log\ndata: {\"step\": \"tool_exec\"}\n\n"])
 
                 generator = service.generate_classroom_stream_response(

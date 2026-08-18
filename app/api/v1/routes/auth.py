@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.db.connection import get_db
 from app.schemas.auth_schema import GoogleLoginRequest, LoginResponse, UserResponse
-from app.services.core.auth_service import authenticate_google_user, refresh_user_token
+from app.shared.services.auth_service import authenticate_google_user, refresh_user_token
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.token_blocklist import TokenBlocklist
@@ -103,7 +103,7 @@ async def refresh_token(request: Request, response: Response, db: AsyncSession =
     await db.commit()
 
     # Probabilistically clean up expired tokens from the blocklist
-    from app.services.core.token_cleanup_service import maybe_cleanup_blocklist
+    from app.shared.services.token_cleanup_service import maybe_cleanup_blocklist
     await maybe_cleanup_blocklist(db)
 
     set_auth_cookies(request, response, new_access_token, new_refresh_token)
@@ -144,7 +144,7 @@ async def get_token_budget(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    from app.services.core.token_budget_service import token_budget_service
+    from app.shared.services.token_budget_service import token_budget_service
     is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
     percentage = min(100.0, round((used / budget * 100.0), 1)) if budget > 0 else 0.0
     return {

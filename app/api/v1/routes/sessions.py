@@ -19,9 +19,9 @@ from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchIm
 from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse, PaginatedSessionSimulationsResponse
 from app.schemas.session_report_schema import SessionReportResponse
 from app.common.enums import DiagramContentType
-from app.services.core.cloudflare_service import delete_file_from_r2
+from app.shared.services.cloudflare_service import delete_file_from_r2
 from app.core.rate_limiter import limiter
-from app.services.core.country_service import get_db_curriculum_options
+from app.shared.services.country_service import get_db_curriculum_options
 from app.models.project import Project
 
 router = APIRouter()
@@ -79,7 +79,7 @@ async def create_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    from app.services.core.token_budget_service import token_budget_service
+    from app.shared.services.token_budget_service import token_budget_service
     is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
     if not is_allowed:
         raise HTTPException(
@@ -106,7 +106,7 @@ async def get_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    from app.services.core.token_budget_service import token_budget_service
+    from app.shared.services.token_budget_service import token_budget_service
     is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
     if not is_allowed:
         raise HTTPException(
@@ -632,7 +632,7 @@ async def complete_session(
     if not session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    from app.services.agent.session_report_service import session_report_service
+    from app.agents.classroom_agent.services.session_report_service import session_report_service
     from app.db.connection import SessionLocal as AsyncSessionLocal
 
     async def generate_report_bg():

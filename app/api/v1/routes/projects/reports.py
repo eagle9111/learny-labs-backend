@@ -132,7 +132,7 @@ async def get_project_reports(
         total_correct += q_correct
 
         session_reports.append(SessionReportSummary(
-            session_id=str(s.id),
+            session_id=s.id,
             session_name=str(s.name) if s.name else "Unnamed Session",
             created_at=s.created_at,  # type: ignore
             duration_minutes=int(s.time_consumed_minutes) if s.time_consumed_minutes else 0,  # type: ignore

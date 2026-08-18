@@ -50,6 +50,7 @@ class Session(Base):
     
     input_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
     output_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
+    auto_ping_count: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
     
     last_resumed_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

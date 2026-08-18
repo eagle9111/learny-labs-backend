@@ -20,7 +20,7 @@ async def get_available_voices():
     # Load Piper voices
     models_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../models/piper"))
     if os.path.exists(models_dir):
-        for filename in os.listdir(models_dir):
+        for filename in sorted(os.listdir(models_dir)):
             if filename.endswith(".onnx.json"):
                 try:
                     with open(os.path.join(models_dir, filename), "r") as f:

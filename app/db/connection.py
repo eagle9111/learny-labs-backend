@@ -6,13 +6,16 @@ settings = get_settings()
 
 async_db_url = settings.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://")
 
-engine = create_async_engine(
-    async_db_url,
-    pool_size=50,
-    max_overflow=50,
-    pool_timeout=30,
-    pool_recycle=1800,
-)
+if "sqlite" in async_db_url:
+    engine = create_async_engine(async_db_url)
+else:
+    engine = create_async_engine(
+        async_db_url,
+        pool_size=15,
+        max_overflow=15,
+        pool_timeout=30,
+        pool_recycle=1800,
+    )
 SessionLocal = async_sessionmaker(autocommit=False, autoflush=False, expire_on_commit=False, bind=engine)
 
 Base = declarative_base()

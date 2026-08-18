@@ -61,7 +61,7 @@ settings = get_settings()
 
 from contextlib import asynccontextmanager
 from app.db.connection import SessionLocal
-from app.services.core.country_service import seed_curriculum_options
+from app.shared.services.country_service import seed_curriculum_options
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -86,19 +86,23 @@ def rate_limit_handler(request: Request, exc: RateLimitExceeded):
 # 1. Distributed Tracing (Correlation ID) Middleware
 app.add_middleware(CorrelationIdMiddleware)
 
-# 2. Global CORS Middleware (Outer wrapper for React Frontend connection)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*", "X-Requested-With"],
-)
+# 2. Request Body Limit Middleware (prevents DoS via oversized JSON payloads)
+from app.core.body_limit_middleware import RequestBodyLimitMiddleware
+app.add_middleware(RequestBodyLimitMiddleware)
 
 # 3. CSRF Protection Middleware (custom header check for state-changing requests)
 from app.core.csrf_middleware import CSRFHeaderMiddleware
 app.add_middleware(CSRFHeaderMiddleware)
+
+# 4. Global CORS Middleware (Outer wrapper for React Frontend connection - MUST BE ADDED LAST)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*", "X-Requested-With"],
+    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
+)
 
 # 4. Global Exception Handlers
 setup_exception_handlers(app)

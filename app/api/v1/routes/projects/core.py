@@ -9,7 +9,7 @@ from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.project import Project
-from app.models.session import Session as SessionModel, TokenManagementLevel
+from app.models.session import Session as SessionModel, TokenManagementLevel, TutorLanguage
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
 
@@ -34,6 +34,17 @@ async def create_project(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    voice_defaults = {
+        TutorLanguage.ENGLISH: "en_US-kusal-medium",
+        TutorLanguage.SPANISH: "es_ES-carlfm-x_low",
+        TutorLanguage.FRENCH: "fr_FR-gilles-low",
+        TutorLanguage.GERMAN: "de_DE-thorsten-medium",
+        TutorLanguage.ARABIC: "ar-SA-HamedNeural",
+    }
+    tutor_voice = payload.tutor_voice
+    if not tutor_voice or tutor_voice in ("MALE", "FEMALE", "en_us_male"):
+        tutor_voice = voice_defaults.get(payload.language, "en_US-kusal-medium")
+
     project = Project(
         user_id=current_user.id,
         name=payload.name,
@@ -43,7 +54,7 @@ async def create_project(
         subject=payload.subject,
         grade_level=payload.grade_level,
         curriculum=payload.curriculum,
-        tutor_voice=payload.tutor_voice,
+        tutor_voice=tutor_voice,
         max_tokens_level=payload.max_tokens_level or TokenManagementLevel.MEDIUM,
         ping_timeout_seconds=payload.ping_timeout_seconds,
         session_timeout_seconds=payload.session_timeout_seconds

@@ -2,7 +2,7 @@ import pytest
 import uuid
 from unittest.mock import MagicMock, AsyncMock
 from google.genai import types
-from app.services.agent.hydration.history_builder import build_history_contents
+from app.agents.classroom_agent.services.hydration.history_builder import build_history_contents
 
 @pytest.mark.asyncio
 async def test_build_history_contents_appends_prompt_after_model_role():

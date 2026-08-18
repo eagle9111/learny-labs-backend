@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -8,12 +9,13 @@ from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.project_document import ProjectDocument
 from app.schemas.session import ProjectDocumentResponse
-from app.services.core.cloudflare_service import upload_file_to_r2, delete_file_from_r2
+from app.shared.services.cloudflare_service import upload_file_to_r2, delete_file_from_r2
 from app.core.file_validation import validate_upload_file, validate_document_length, MAX_TOTAL_SIZE_BYTES
 from app.core.rate_limiter import limiter
 from app.models.project import Project
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 @router.post("/", response_model=ProjectDocumentResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
@@ -38,13 +40,16 @@ async def upload_document(
         file.file.seek(0)
         
     content_type = file.content_type or "application/octet-stream"
-    validate_upload_file(content_type, file_size, file.filename)
     
     if file_size > MAX_TOTAL_SIZE_BYTES:
         raise HTTPException(status_code=413, detail="File too large.")
 
     file_bytes = await file.read()
     await file.seek(0)
+
+    # Full validation: content-type, filename security (double extensions, dangerous types),
+    # extension↔content-type cross-check, and magic byte signature verification
+    validate_upload_file(content_type, file_size, file.filename, file_bytes=file_bytes)
 
     validate_document_length(file_bytes, content_type, file.filename)
 
@@ -66,12 +71,11 @@ async def upload_document(
         return doc
     except Exception as e:
         import traceback
-        tb = traceback.format_exc()
-        print("Upload Error:", tb)
+        logger.error(f"[DocumentUpload] Failed to upload document: {e}\n{traceback.format_exc()}")
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to upload document: {str(e)}\n{tb}"
+            detail="Failed to upload document. Please try again."
         )
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)

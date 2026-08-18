@@ -13,9 +13,9 @@ import base64
 from unittest.mock import MagicMock, AsyncMock, patch, ANY, PropertyMock
 from google.genai import types
 
-from app.services.agent.classroom_agent_service import ClassroomAgentService, _INJECTION_PATTERNS
-from app.services.agent.streaming.sse_formatter import format_sse
-from app.services.agent.streaming.tts_chunker import (
+from app.agents.classroom_agent.services.classroom_agent_service import ClassroomAgentService, _INJECTION_PATTERNS
+from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse
+from app.agents.classroom_agent.services.streaming.tts_chunker import (
     extract_tts_text_chunks,
     clean_text_for_tts,
 )
@@ -181,15 +181,15 @@ class TestInjectionGuard:
 class TestToolRegistry:
     @pytest.mark.asyncio
     async def test_route_unknown_tool_returns_error(self):
-        from app.services.agent.tools.tool_registry import route_tool_call
+        from app.agents.classroom_agent.tools.tool_registry import route_tool_call
         result, msgs = await route_tool_call("nonexistent_tool", {}, None, "fake-session")
         assert result["status"] == "error"
         assert msgs == []
 
     @pytest.mark.asyncio
     async def test_route_board_clear_calls_board_tool(self):
-        from app.services.agent.tools.tool_registry import route_tool_call
-        with patch("app.services.agent.tools.board_tool.execute", new_callable=AsyncMock) as mock_exec:
+        from app.agents.classroom_agent.tools.tool_registry import route_tool_call
+        with patch("app.agents.classroom_agent.tools.board_tool.execute", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = ({"status": "success"}, [])
             result, msgs = await route_tool_call(
                 "manage_board_grid", {"action": "clear"}, None, "fake-session"
@@ -199,8 +199,8 @@ class TestToolRegistry:
 
     @pytest.mark.asyncio
     async def test_route_simulation_calls_simulation_executor(self):
-        from app.services.agent.tools.tool_registry import route_tool_call
-        with patch("app.services.agent.tools.simulation_executor.execute", new_callable=AsyncMock) as mock_exec:
+        from app.agents.classroom_agent.tools.tool_registry import route_tool_call
+        with patch("app.agents.classroom_agent.tools.simulation_executor.execute", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = ({"status": "success"}, [])
             result, msgs = await route_tool_call(
                 "render_simulation", {"code": "ctx.arc(0,0,5,0,Math.PI*2)", "parameters_json": "[]"}, None, "fake-session"
@@ -209,9 +209,9 @@ class TestToolRegistry:
 
     @pytest.mark.asyncio
     async def test_route_truncates_large_results(self):
-        from app.services.agent.tools.tool_registry import route_tool_call
+        from app.agents.classroom_agent.tools.tool_registry import route_tool_call
         big_content = "x" * 5000
-        with patch("app.services.agent.tools.board_tool.execute", new_callable=AsyncMock) as mock_exec:
+        with patch("app.agents.classroom_agent.tools.board_tool.execute", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = ({"status": "success", "result": big_content}, [])
             result, msgs = await route_tool_call(
                 "manage_board_grid", {"action": "add", "content": "hello"}, None, "fake-session"
@@ -362,16 +362,16 @@ class TestAgentPipeline:
         service = ClassroomAgentService()
         session_id = str(uuid.uuid4())
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="Hello")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -393,17 +393,17 @@ class TestAgentPipeline:
         service = ClassroomAgentService()
         session_id = str(uuid.uuid4())
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="Clear the board")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
-             patch("app.services.agent.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -440,17 +440,17 @@ class TestAgentPipeline:
 
         sig_bytes = base64.b64encode(b"gemini_thought_sig_abc")
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="Show me a simulation")])]) as mock_history, \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
-             patch("app.services.agent.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -479,17 +479,17 @@ class TestAgentPipeline:
         service = ClassroomAgentService()
         session_id = str(uuid.uuid4())
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="loop test")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
-             patch("app.services.agent.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -514,17 +514,17 @@ class TestAgentPipeline:
 
         intent_text = 'Let me check. <intent>{"u":"confused","s":"hesitant","m":"thinks gravity is constant"}</intent> Let me explain.'
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="Is gravity constant?")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
-             patch("app.services.agent.tools.intent_tool.handle_intent_json", new_callable=AsyncMock) as mock_intent:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.tools.intent_tool.handle_intent_json", new_callable=AsyncMock) as mock_intent:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -551,7 +551,7 @@ class TestAgentPipeline:
         service = ClassroomAgentService()
         session_id = str(uuid.uuid4())
 
-        with patch("app.services.agent.classroom_agent_service.AsyncSessionLocal") as mock_session_ctx:
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.AsyncSessionLocal") as mock_session_ctx:
             mock_db = AsyncMock()
             mock_session_ctx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
             mock_session_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
@@ -564,8 +564,8 @@ class TestAgentPipeline:
             mock_db.execute = AsyncMock(return_value=mock_result)
             mock_db.commit = AsyncMock()
 
-            with patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-                 patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts:
+            with patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+                 patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts:
                 mock_tts.synthesize = AsyncMock(return_value=None)
 
                 events = await _collect_events(
@@ -582,16 +582,16 @@ class TestAgentPipeline:
         service = ClassroomAgentService()
         session_id = str(uuid.uuid4())
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock) as mock_save, \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock) as mock_save, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="test")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -619,16 +619,16 @@ class TestAgentPipeline:
             raise asyncio.TimeoutError()
             yield  # Make it an async generator
 
-        with patch("app.services.agent.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
                    return_value=[types.Content(role="user", parts=[types.Part.from_text(text="test")])]), \
-             patch("app.services.agent.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
-             patch("app.services.agent.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
-             patch("app.services.agent.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
-             patch("app.services.agent.classroom_agent_service.tts_service") as mock_tts, \
-             patch("app.services.agent.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.services.agent.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.services.agent.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
+             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
             mock_client = MagicMock()
@@ -652,8 +652,8 @@ class TestAgentPipeline:
 class TestBoardTool:
     @pytest.mark.asyncio
     async def test_clear_action_emits_board_clear(self):
-        from app.services.agent.tools.board_tool import execute
-        with patch("app.services.agent.tools.board_tool.board_manager_service.clear_board", new_callable=AsyncMock, return_value=[{"id": "item1"}]):
+        from app.agents.classroom_agent.tools.board_tool import execute
+        with patch("app.agents.classroom_agent.tools.board_tool.board_manager_service.clear_board", new_callable=AsyncMock, return_value=[{"id": "item1"}]):
             result, sse = await execute({"action": "clear"}, AsyncMock(), "session-1")
             assert result["status"] == "success"
             parsed = [json.loads(s.replace("data: ", "").strip()) for s in sse]
@@ -661,28 +661,28 @@ class TestBoardTool:
 
     @pytest.mark.asyncio
     async def test_remove_without_id_returns_error(self):
-        from app.services.agent.tools.board_tool import execute
+        from app.agents.classroom_agent.tools.board_tool import execute
         result, sse = await execute({"action": "remove"}, None, "session-1")
         assert result["status"] == "error"
         assert "item_id" in result["message"]
 
     @pytest.mark.asyncio
     async def test_add_without_content_returns_error(self):
-        from app.services.agent.tools.board_tool import execute
+        from app.agents.classroom_agent.tools.board_tool import execute
         result, sse = await execute({"action": "add", "content": ""}, None, "session-1")
         assert result["status"] == "error"
         assert "content" in result["message"]
 
     @pytest.mark.asyncio
     async def test_unknown_action_returns_error(self):
-        from app.services.agent.tools.board_tool import execute
+        from app.agents.classroom_agent.tools.board_tool import execute
         result, sse = await execute({"action": "fly"}, None, "session-1")
         assert result["status"] == "error"
         assert "fly" in result["message"]
 
     @pytest.mark.asyncio
     async def test_add_action_no_db_emits_board_add(self):
-        from app.services.agent.tools.board_tool import execute
+        from app.agents.classroom_agent.tools.board_tool import execute
         result, sse = await execute(
             {"action": "add", "content": "Hello World", "content_type": "text"},
             None,

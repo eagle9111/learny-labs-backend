@@ -25,7 +25,7 @@ class Project(Base):
     prior_knowledge: Mapped[PriorKnowledgeLevel] = Column(Enum(PriorKnowledgeLevel), default=PriorKnowledgeLevel.NONE, nullable=False)  # type: ignore
     language: Mapped[TutorLanguage] = Column(Enum(TutorLanguage), default=TutorLanguage.ENGLISH, nullable=False)  # type: ignore
     tutor_persona: Mapped[TutorPersona] = Column(Enum(TutorPersona), default=TutorPersona.ENCOURAGING, nullable=True)  # type: ignore
-    tutor_voice: Mapped[str] = Column(String, default="en_us_male", nullable=False)  # type: ignore
+    tutor_voice: Mapped[str] = Column(String, default="en_US-kusal-medium", nullable=False)  # type: ignore
     max_tokens_level: Mapped[TokenManagementLevel] = Column(Enum(TokenManagementLevel), default=TokenManagementLevel.MEDIUM, nullable=False)  # type: ignore
 
     # Scope metadata (previously in question_analyzers table)
