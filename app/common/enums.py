@@ -64,3 +64,18 @@ class TeachingApproach(str, Enum):
     SOCRATIC = "SOCRATIC"
     STEP_BY_STEP = "STEP_BY_STEP"
     EXAMPLE_HEAVY = "EXAMPLE_HEAVY"
+
+
+class QuizDifficulty(str, Enum):
+    EASY = "easy"
+    MEDIUM = "medium"
+    HARD = "hard"
+    HARDCORE = "hardcore"
+
+
+class QuizStatus(str, Enum):
+    PENDING = "pending"
+    GENERATING = "generating"
+    READY = "ready"
+    FAILED = "failed"
+

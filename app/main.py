@@ -6,7 +6,7 @@ from fastapi.responses import Response
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from app.api.v1.routes import auth, sessions, documents, classroom, projects
-from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory, session_image, active_board_item, session_board_note, session_transcript, session_lesson_plan, session_report, user_learning_profile
+from app.models import user, user_connector, token_blocklist, project, session, project_document, session_memory, session_image, active_board_item, session_board_note, session_transcript, session_lesson_plan, session_report, user_learning_profile, quiz
 from app.core.exceptions import setup_exception_handlers
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
