@@ -122,11 +122,13 @@ async def get_project_reports(
             
             if s.memory.detected_misconceptions:
                 for m in [x.strip() for x in str(s.memory.detected_misconceptions).split(",") if x.strip()]:
-                    misconceptions_set.add(m)
+                    if m.lower() not in ["none", "n/a", "null", ""]:
+                        misconceptions_set.add(m)
 
         if topics_mastered:
             for t in [x.strip() for x in str(topics_mastered).split(",") if x.strip()]:
-                mastered_topics_set.add(t)
+                if t.lower() not in ["none", "n/a", "null", ""]:
+                    mastered_topics_set.add(t)
 
         total_quizzes += q_total
         total_correct += q_correct

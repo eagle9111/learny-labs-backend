@@ -3,7 +3,7 @@ from google.genai import types
 def get_board_grid_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="manage_board_grid",
-        description="Control blackboard: add/remove/hide/restore/clear items.",
+        description="Control blackboard: add/remove/hide/restore/clear items. All structured visuals (tables, charts, quizzes, diagrams) MUST strictly adhere to their JSON or Mermaid syntax schemas.",
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
@@ -13,11 +13,11 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
                 ),
                 "content": types.Schema(
                   type=types.Type.STRING,
-                  description="Content for 'add': text, LaTeX, or JSON matching content_type."
+                  description="Content for 'add': pure Mermaid code for 'mermaid_diagram', strict JSON object string for 'json_table'/'json_chart'/'json_quiz', or LaTeX/Markdown for 'text'."
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,
-                  description="'text','image','drawing','graph','formula','json_table','json_chart','json_quiz','mermaid_diagram','simulation'."
+                  description="Strict content type: 'mermaid_diagram','json_table','json_chart','json_quiz','text','formula','simulation','image'."
                 ),
                 "item_id": types.Schema(
                   type=types.Type.STRING,
