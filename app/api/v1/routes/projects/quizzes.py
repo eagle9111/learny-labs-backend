@@ -16,6 +16,12 @@ from app.schemas.quiz_schema import (
     QuizSubmitRequest,
     QuizSubmissionResultResponse,
 )
+from app.schemas.hardcore_quiz_schema import (
+    HardcoreQuizLaunchRequest,
+    HardcoreQuizSessionResponse,
+    HardcoreQuizSubmitRequest,
+    HardcoreQuizResultResponse,
+)
 from app.agents.quiz_agent.services.quiz_service import QuizService
 
 router = APIRouter()
@@ -169,4 +175,62 @@ async def delete_project_quiz(
         project_id=project_id,
         quiz_id=quiz_id,
         user_id=cast(UUID, current_user.id),
+    )
+
+
+@router.post("/{project_id}/quizzes/{quiz_id}/retry", response_model=QuizSummaryResponse)
+async def retry_project_quiz(
+    project_id: UUID,
+    quiz_id: UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Retries generating questions for a failed or pending quiz.
+    """
+    return await QuizService.retry_quiz(
+        db=db,
+        project_id=project_id,
+        quiz_id=quiz_id,
+        user_id=cast(UUID, current_user.id),
+        background_tasks=background_tasks,
+    )
+
+
+@router.post("/{project_id}/quizzes/hardcore/pool", response_model=HardcoreQuizSessionResponse)
+async def get_hardcore_quiz_pool(
+    project_id: UUID,
+    payload: HardcoreQuizLaunchRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Assembles and shuffles up to 50 questions for a Hardcore challenge from ready project quizzes.
+    Enforces a minimum requirement of 3 ready MCQ quizzes.
+    """
+    return await QuizService.get_hardcore_quiz_pool(
+        db=db,
+        project_id=project_id,
+        user_id=cast(UUID, current_user.id),
+        payload=payload,
+    )
+
+
+@router.post("/{project_id}/quizzes/hardcore/grade", response_model=HardcoreQuizResultResponse)
+async def grade_hardcore_quiz(
+    project_id: UUID,
+    submission: HardcoreQuizSubmitRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Grades a completed Hardcore quiz challenge, evaluating correct/wrong/timed-out questions
+    and returning full pedagogical explanations.
+    """
+    return await QuizService.grade_hardcore_quiz(
+        db=db,
+        project_id=project_id,
+        user_id=cast(UUID, current_user.id),
+        submission=submission,
     )

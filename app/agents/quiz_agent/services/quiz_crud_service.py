@@ -1,0 +1,323 @@
+import logging
+from typing import List, Dict, Any, Optional, cast
+from uuid import UUID
+from datetime import datetime
+from fastapi import BackgroundTasks, HTTPException, status
+from sqlalchemy import delete
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
+
+from app.models.project import Project
+from app.models.quiz import ProjectQuiz, QuizQuestion
+from app.schemas.quiz_schema import (
+    CreateQuizRequest,
+    QuizResponse,
+    QuizSummaryResponse,
+    QuizOptionsResponse,
+    QuizQuestionResponse,
+)
+from app.common.enums import QuizDifficulty, QuizStatus
+from app.agents.quiz_agent.services.quiz_access_service import QuizAccessService
+from app.agents.quiz_agent.services.quiz_generator_service import QuizGeneratorService
+
+logger = logging.getLogger(__name__)
+
+
+class QuizCrudService:
+    """
+    Manages CRUD lifecycle and options for MCQ quizzes.
+    """
+
+    @staticmethod
+    async def get_quiz_options(
+        db: Optional[AsyncSession] = None,
+        project_id: Optional[UUID] = None,
+        user_id: Optional[UUID] = None,
+    ) -> QuizOptionsResponse:
+        """
+        Returns available options, difficulties, bounds, and statuses for MCQ quizzes.
+        """
+        if db is not None and project_id is not None and user_id is not None:
+            await QuizAccessService.verify_project_access(db, project_id, user_id)
+
+        return QuizOptionsResponse(
+            difficulties=[d.value for d in QuizDifficulty],
+            min_questions=10,
+            max_questions=200,
+            statuses=[s.value for s in QuizStatus],
+        )
+
+    @staticmethod
+    async def create_quiz(
+        db: AsyncSession,
+        project_id: UUID,
+        user_id: UUID,
+        payload: CreateQuizRequest,
+        background_tasks: BackgroundTasks,
+    ) -> QuizSummaryResponse:
+        """
+        Validates input, checks security boundaries, initializes a ProjectQuiz record,
+        and schedules asynchronous question generation in the background.
+        """
+        # 1. Verify project ownership
+        project = await QuizAccessService.verify_project_access(db, project_id, user_id)
+
+        # 2. Validate question boundaries
+        if payload.max_questions < 10 or payload.max_questions > 200:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="max_questions must be an integer between 10 and 200",
+            )
+
+        # 3. Verify session ownership if session_id is provided
+        if payload.session_id:
+            await QuizAccessService.verify_session_access(
+                db=db,
+                session_id=payload.session_id,
+                project_id=project_id,
+                user_id=user_id,
+            )
+
+        # 4. Verify document ownership if document_ids are provided (max 1 document allowed)
+        if payload.document_ids:
+            if len(payload.document_ids) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only 1 document can be attached for quiz generation.",
+                )
+            await QuizAccessService.verify_documents_access(
+                db=db,
+                document_ids=payload.document_ids,
+                project_id=project_id,
+            )
+
+        # 5. Create Quiz Record in GENERATING state
+        curriculum_val = payload.curriculum or project.curriculum or "Standard Academic"
+        language_val = payload.language or (project.language.value if hasattr(project.language, "value") else str(project.language))
+        grade_val = payload.grade_level or project.grade_level or "General"
+
+        quiz = ProjectQuiz(
+            project_id=project.id,
+            user_id=user_id,
+            title=payload.name.strip(),
+            prompt=payload.prompt.strip(),
+            difficulty=payload.difficulty,
+            curriculum=curriculum_val,
+            language=language_val,
+            grade_level=grade_val,
+            max_questions=payload.max_questions,
+            status=QuizStatus.GENERATING,
+            context_session_id=payload.session_id,
+        )
+        db.add(quiz)
+        await db.commit()
+        await db.refresh(quiz)
+
+        # 6. Dispatch background task for AI generation
+        background_tasks.add_task(
+            QuizGeneratorService.generate_quiz_async,
+            cast(UUID, quiz.id),
+            project_id,
+            user_id,
+            payload,
+        )
+
+        return QuizSummaryResponse(
+            id=cast(UUID, quiz.id),
+            project_id=cast(Optional[UUID], quiz.project_id),
+            title=str(quiz.title),
+            prompt=str(quiz.prompt),
+            difficulty=cast(QuizDifficulty, quiz.difficulty),
+            curriculum=cast(Optional[str], quiz.curriculum),
+            language=cast(Optional[str], quiz.language),
+            grade_level=cast(Optional[str], quiz.grade_level),
+            max_questions=cast(int, quiz.max_questions),
+            total_questions=0,
+            status=cast(QuizStatus, quiz.status),
+            is_completed=bool(quiz.is_completed),
+            has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+            score=cast(Optional[int], quiz.score),
+            percentage=cast(Optional[float], quiz.percentage),
+            context_session_id=cast(Optional[UUID], quiz.context_session_id),
+            error_message=cast(Optional[str], quiz.error_message),
+            created_at=cast(datetime, quiz.created_at),
+            updated_at=cast(datetime, quiz.updated_at),
+        )
+
+    @staticmethod
+    async def list_project_quizzes(
+        db: AsyncSession,
+        project_id: UUID,
+        user_id: UUID,
+    ) -> List[QuizSummaryResponse]:
+        """
+        Lists all MCQ quizzes for a given project.
+        """
+        await QuizAccessService.verify_project_access(db, project_id, user_id)
+
+        stmt = (
+            select(ProjectQuiz)
+            .options(selectinload(ProjectQuiz.questions))
+            .filter(
+                ProjectQuiz.user_id == user_id,
+                (ProjectQuiz.project_id == project_id) | (ProjectQuiz.project_id.is_(None)),
+            )
+            .order_by(ProjectQuiz.created_at.desc())
+        )
+        result = await db.execute(stmt)
+        quizzes = result.scalars().all()
+
+        summaries: List[QuizSummaryResponse] = []
+        for q in quizzes:
+            q_questions = cast(List[QuizQuestion], q.questions or [])
+            summaries.append(
+                QuizSummaryResponse(
+                    id=cast(UUID, q.id),
+                    project_id=cast(Optional[UUID], q.project_id),
+                    title=str(q.title),
+                    prompt=str(q.prompt),
+                    difficulty=cast(QuizDifficulty, q.difficulty),
+                    curriculum=cast(Optional[str], q.curriculum),
+                    language=cast(Optional[str], q.language),
+                    grade_level=cast(Optional[str], q.grade_level),
+                    max_questions=cast(int, q.max_questions),
+                    total_questions=len(q_questions),
+                    status=cast(QuizStatus, q.status),
+                    is_completed=bool(q.is_completed),
+                    has_completed_once=bool(getattr(q, 'has_completed_once', False) or q.is_completed),
+                    score=cast(Optional[int], q.score),
+                    percentage=cast(Optional[float], q.percentage),
+                    context_session_id=cast(Optional[UUID], q.context_session_id),
+                    error_message=cast(Optional[str], q.error_message),
+                    created_at=cast(datetime, q.created_at),
+                    updated_at=cast(datetime, q.updated_at),
+                )
+            )
+        return summaries
+
+    @staticmethod
+    async def get_quiz_details(
+        db: AsyncSession,
+        project_id: UUID,
+        quiz_id: UUID,
+        user_id: UUID,
+    ) -> QuizResponse:
+        """
+        Retrieves full details of a specific quiz including question answer keys and explanations.
+        """
+        await QuizAccessService.verify_project_access(db, project_id, user_id)
+
+        quiz = await QuizAccessService.get_user_quiz(db, quiz_id, user_id, with_questions=True)
+        questions_list = cast(List[QuizQuestion], quiz.questions or [])
+        sorted_questions = sorted(questions_list, key=lambda q: cast(int, q.question_order))
+
+        return QuizResponse(
+            id=cast(UUID, quiz.id),
+            project_id=cast(Optional[UUID], quiz.project_id),
+            title=str(quiz.title),
+            prompt=str(quiz.prompt),
+            difficulty=cast(QuizDifficulty, quiz.difficulty),
+            curriculum=cast(Optional[str], quiz.curriculum),
+            language=cast(Optional[str], quiz.language),
+            grade_level=cast(Optional[str], quiz.grade_level),
+            max_questions=cast(int, quiz.max_questions),
+            total_questions=len(sorted_questions),
+            estimated_total_seconds=quiz.estimated_total_seconds,
+            status=cast(QuizStatus, quiz.status),
+            is_completed=bool(quiz.is_completed),
+            has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+            score=cast(Optional[int], quiz.score),
+            percentage=cast(Optional[float], quiz.percentage),
+            context_session_id=cast(Optional[UUID], quiz.context_session_id),
+            error_message=cast(Optional[str], quiz.error_message),
+            questions=[QuizQuestionResponse.model_validate(q) for q in sorted_questions],
+            created_at=cast(datetime, quiz.created_at),
+            updated_at=cast(datetime, quiz.updated_at),
+        )
+
+    @staticmethod
+    async def delete_quiz(
+        db: AsyncSession,
+        project_id: UUID,
+        quiz_id: UUID,
+        user_id: UUID,
+    ) -> Dict[str, Any]:
+        """
+        Deletes a quiz and all associated questions and student performance records.
+        """
+        await QuizAccessService.verify_project_access(db, project_id, user_id)
+        quiz = await QuizAccessService.get_user_quiz(db, quiz_id, user_id, with_questions=False)
+
+        await db.delete(quiz)
+        await db.commit()
+        return {"success": True, "message": f"Quiz {quiz_id} successfully deleted"}
+
+    @staticmethod
+    async def retry_quiz(
+        db: AsyncSession,
+        project_id: UUID,
+        quiz_id: UUID,
+        user_id: UUID,
+        background_tasks: BackgroundTasks,
+    ) -> QuizSummaryResponse:
+        """
+        Retries generating questions for a quiz (e.g. if it failed or timed out during generation).
+        Clears previous error, removes any partial questions, resets status to GENERATING,
+        and launches the background generation task.
+        """
+        await QuizAccessService.verify_project_access(db, project_id, user_id)
+        quiz = await QuizAccessService.get_user_quiz(db, quiz_id, user_id, with_questions=False)
+
+        # Remove any existing partial questions
+        del_stmt = delete(QuizQuestion).filter(QuizQuestion.quiz_id == quiz.id)
+        await db.execute(del_stmt)
+
+        # Reset quiz state to GENERATING
+        quiz.status = QuizStatus.GENERATING
+        quiz.error_message = None
+        await db.commit()
+        await db.refresh(quiz)
+
+        # Reconstruct payload from saved quiz parameters
+        payload = CreateQuizRequest(
+            name=str(quiz.title),
+            prompt=str(quiz.prompt),
+            difficulty=cast(QuizDifficulty, quiz.difficulty),
+            curriculum=cast(Optional[str], quiz.curriculum),
+            language=cast(Optional[str], quiz.language),
+            grade_level=cast(Optional[str], quiz.grade_level),
+            max_questions=cast(int, quiz.max_questions),
+            session_id=cast(Optional[UUID], quiz.context_session_id),
+            document_ids=[],
+        )
+
+        background_tasks.add_task(
+            QuizGeneratorService.generate_quiz_async,
+            cast(UUID, quiz.id),
+            project_id,
+            user_id,
+            payload,
+        )
+
+        return QuizSummaryResponse(
+            id=cast(UUID, quiz.id),
+            project_id=cast(Optional[UUID], quiz.project_id),
+            title=str(quiz.title),
+            prompt=str(quiz.prompt),
+            difficulty=cast(QuizDifficulty, quiz.difficulty),
+            curriculum=cast(Optional[str], quiz.curriculum),
+            language=cast(Optional[str], quiz.language),
+            grade_level=cast(Optional[str], quiz.grade_level),
+            max_questions=cast(int, quiz.max_questions),
+            total_questions=0,
+            status=cast(QuizStatus, quiz.status),
+            is_completed=bool(quiz.is_completed),
+            has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+            score=cast(Optional[int], quiz.score),
+            percentage=cast(Optional[float], quiz.percentage),
+            context_session_id=cast(Optional[UUID], quiz.context_session_id),
+            error_message=None,
+            created_at=cast(datetime, quiz.created_at),
+            updated_at=cast(datetime, quiz.updated_at),
+        )

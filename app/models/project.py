@@ -52,4 +52,4 @@ class Project(Base):
     user: Mapped["User"] = relationship("User", back_populates="projects")
     sessions: Mapped[List["Session"]] = relationship("Session", back_populates="project", cascade="all, delete-orphan")
     documents: Mapped[List["ProjectDocument"]] = relationship("ProjectDocument", back_populates="project", cascade="all, delete-orphan")
-    quizzes: Mapped[List["ProjectQuiz"]] = relationship("ProjectQuiz", back_populates="project", cascade="all, delete-orphan")
+    quizzes: Mapped[List["ProjectQuiz"]] = relationship("ProjectQuiz", back_populates="project", passive_deletes=True)
