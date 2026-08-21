@@ -2,8 +2,6 @@ import logging
 import json
 from uuid import UUID
 from app.db.connection import SessionLocal as AsyncSessionLocal
-from app.core.llm_client import get_llm_client
-from google.genai import types
 from sqlalchemy.future import select
 from app.core.config import get_settings
 from app.models.session_memory import SessionMemory
@@ -21,12 +19,11 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
     return
 
   settings = get_settings()
-  if not settings.GEMINI_API_KEY:
+  if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
     return
 
   try:
     async with AsyncSessionLocal() as db:
-      client = get_llm_client()
       
       # Fetch existing memory to merge
       result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == session_id))
@@ -75,28 +72,18 @@ Return a valid JSON object with exactly these fields:
 Output strictly raw valid JSON with no markdown code blocks or additional text."""
 
 
-      from app.shared.services.llm_resilience_service import llm_resilience_service
+      from app.core.llm import llm_service
 
       try:
-        response = await llm_resilience_service.generate_content_safe(
-          client=client,
-          model=settings.GEMINI_MODEL,
-          contents=prompt,
-          config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.2
-          )
+        data = await llm_service.generate_json_from_prompt(
+          prompt=prompt,
+          temperature=0.2
         )
       except Exception as e:
         logger.error(f"[MemorySummarizer] LLM error: {e}")
         return
 
-      if response.text:
-        try:
-          data = json.loads(response.text)
-        except (json.JSONDecodeError, ValueError) as parse_err:
-          logger.error(f"[MemorySummarizer] LLM returned malformed JSON for session {session_id}: {parse_err}. Raw response: {response.text[:200]}")
-          return
+      if isinstance(data, dict):
 
         topics_mastered = data.get("topics_mastered", "")
         topics_pending = data.get("topics_pending", "")

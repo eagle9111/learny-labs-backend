@@ -37,10 +37,10 @@ async def stream_classroom_chat_interaction(
     db: AsyncSession = Depends(get_db)
 ):
     settings = get_settings()
-    if not settings.GEMINI_API_KEY:
+    if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="GEMINI_API_KEY is not set in backend .env file"
+            detail="Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY is configured in backend .env file"
         )
 
     try:
@@ -172,10 +172,10 @@ async def trigger_proactive_idle_ping(
     db: AsyncSession = Depends(get_db)
 ):
     settings = get_settings()
-    if not settings.GEMINI_API_KEY:
+    if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="GEMINI_API_KEY is not set in backend .env file"
+            detail="Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY is configured in backend .env file"
         )
 
     try:

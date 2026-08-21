@@ -6,6 +6,7 @@ Assembles lean, non-overlapping function declarations for the Gemini Live Agent.
 from google.genai import types
 from app.agents.classroom_agent.tools.board_grid_tool import get_board_grid_tool
 from app.agents.classroom_agent.tools.simulation_tool import get_simulation_tool
+from app.agents.classroom_agent.tools.code_tool import get_code_node_tool
 from app.agents.classroom_agent.tools.read_board_item_tool import get_read_board_item_tool
 from app.shared.tools.search_image_tool import get_search_image_tool
 from app.shared.tools.search_web_tool import get_search_web_tool
@@ -17,6 +18,7 @@ def get_tutor_agent_tools(has_documents: bool = False, has_board_items: bool = F
     """
     declarations = [
         get_board_grid_tool(),
+        get_code_node_tool(),
         get_simulation_tool(),
         get_search_image_tool(),
         get_search_web_tool(),
@@ -35,6 +37,8 @@ def get_tutor_agent_tools(has_documents: bool = False, has_board_items: bool = F
 __all__ = [
     "get_tutor_agent_tools",
     "get_board_grid_tool",
+    "get_code_node_tool",
+    "get_simulation_tool",
     "get_search_image_tool",
     "get_search_web_tool",
     "get_read_document_tool",

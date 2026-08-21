@@ -43,7 +43,7 @@ class BoardManagerService:
         """
         c_type = str(content_type).lower()
         c_str = str(content)
-        if c_type in ['json_table', 'mermaid_diagram', 'json_chart', 'drawing', 'image', 'graph', 'simulation']:
+        if c_type in ['json_table', 'mermaid_diagram', 'json_chart', 'drawing', 'image', 'graph', 'simulation', 'code_node']:
             return 3 if len(c_str) > 300 else 2
         elif c_type in ['text', 'formula']:
             return 2 if len(c_str) > 120 else 1
@@ -162,16 +162,31 @@ class BoardManagerService:
     async def remove_item(self, db: AsyncSession, session_id: str, item_id: str) -> Optional[Dict[str, Any]]:
         """
         Soft-hides a specific board item by setting status='hidden'.
+        Supports both UUID strings and 1-based sequential slot numbers (e.g. '1', '2', '6').
         Returns the hidden item dict if successful, None otherwise.
         """
         s_uuid = uuid.UUID(session_id)
         try:
-            i_uuid = uuid.UUID(item_id)
-            result = await db.execute(select(ActiveBoardItem).filter(
-                ActiveBoardItem.session_id == s_uuid,
-                ActiveBoardItem.id == i_uuid
-            ))
-            item = result.scalars().first()
+            item = None
+            clean_id = str(item_id).strip()
+            if clean_id.isdigit():
+                idx = int(clean_id) - 1
+                result = await db.execute(select(ActiveBoardItem).filter(
+                    ActiveBoardItem.session_id == s_uuid,
+                    ActiveBoardItem.status == "visible"
+                ).order_by(ActiveBoardItem.created_at.asc()))
+                visible_items = list(result.scalars().all())
+                if 0 <= idx < len(visible_items):
+                    item = visible_items[idx]
+            
+            if not item:
+                i_uuid = uuid.UUID(clean_id)
+                result = await db.execute(select(ActiveBoardItem).filter(
+                    ActiveBoardItem.session_id == s_uuid,
+                    ActiveBoardItem.id == i_uuid
+                ))
+                item = result.scalars().first()
+
             if item:
                 prev_status = item.status
                 item.status = "hidden"
@@ -222,18 +237,31 @@ class BoardManagerService:
 
     async def restore_item(self, db: AsyncSession, session_id: str, item_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """
-        Restores a hidden board item by ID, or restores the most recently hidden item if item_id is None.
+        Restores a hidden board item by ID or index, or restores the most recently hidden item if item_id is None.
         Returns restored item dict or None.
         """
         s_uuid = uuid.UUID(session_id)
         try:
+            item = None
             if item_id:
-                i_uuid = uuid.UUID(item_id)
-                result = await db.execute(select(ActiveBoardItem).filter(
-                    ActiveBoardItem.session_id == s_uuid,
-                    ActiveBoardItem.id == i_uuid
-                ))
-                item = result.scalars().first()
+                clean_id = str(item_id).strip()
+                if clean_id.isdigit():
+                    idx = int(clean_id) - 1
+                    result = await db.execute(select(ActiveBoardItem).filter(
+                        ActiveBoardItem.session_id == s_uuid,
+                        ActiveBoardItem.status == "hidden"
+                    ).order_by(ActiveBoardItem.created_at.asc()))
+                    hidden_items = list(result.scalars().all())
+                    if 0 <= idx < len(hidden_items):
+                        item = hidden_items[idx]
+
+                if not item:
+                    i_uuid = uuid.UUID(clean_id)
+                    result = await db.execute(select(ActiveBoardItem).filter(
+                        ActiveBoardItem.session_id == s_uuid,
+                        ActiveBoardItem.id == i_uuid
+                    ))
+                    item = result.scalars().first()
             else:
                 # Pick latest hidden item
                 result = await db.execute(select(ActiveBoardItem).filter(

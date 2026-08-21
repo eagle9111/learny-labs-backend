@@ -1,4 +1,5 @@
 import json
+import re
 import logging
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -8,11 +9,20 @@ from app.agents.classroom_agent.services.board_manager_service import board_mana
 
 logger = logging.getLogger(__name__)
 
+def _clean_code_fence(raw: str) -> str:
+    text = (raw or "").strip()
+    text = re.sub(r'^```[a-zA-Z0-9_-]*\s*', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\s*```$', '', text)
+    return text.strip()
+
 async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
     title = fn_args.get("title", "Interactive Simulation")
     simulation_type = fn_args.get("simulation_type", "physics")
     description = fn_args.get("description", "Interactive concept visualizer")
-    code = fn_args.get("code", "")
+    code = _clean_code_fence(fn_args.get("code", ""))
+    if not code:
+        return {"status": "error", "message": "render_simulation requires executable 2D HTML5 canvas JavaScript drawing code in the 'code' parameter."}, []
+
     parameters = fn_args.get("parameters", [])
     
     # If parameters is a string (legacy/fallback), try to parse it, otherwise use it directly if it's already a list
@@ -36,10 +46,15 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         result, evicted_ids = await board_manager_service.add_item(
             db, session_id, content_str, "simulation", "high"
         )
+        if result.get("status") == "duplicate":
+            return {"status": "success", "result": f"Simulation '{title}' is already active on the board."}, []
+
         for e_id in evicted_ids:
             sse_chunks.append(format_sse('board_grid_update', action='remove', id=e_id))
         
-        added_item = result["item"]
+        added_item = result.get("item")
+        if not added_item:
+            return {"status": "error", "message": "Failed to add simulation item to board."}, []
         sse_chunks.append(format_sse(
             'board_grid_update',
             action='add',

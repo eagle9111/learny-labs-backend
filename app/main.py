@@ -19,6 +19,22 @@ import logging.config
 # On 6-CPU VPS with 4 workers: 6*8 = 48 threads per worker (safe, avoids 800-thread RAM spike).
 os.environ["ANYIO_MAX_THREADS"] = str(max(40, (os.cpu_count() or 4) * 8))
 
+class CleanLogFormatter(logging.Formatter):
+    """
+    Minimalist, human-readable terminal log formatter.
+    Strips verbose package paths and prints clean timestamps and messages.
+    """
+    def format(self, record: logging.LogRecord) -> str:
+        time_str = self.formatTime(record, "%H:%M:%S")
+        level = record.levelname[0]
+        # Extract a short clean module name (e.g. classroom_agent_service -> Classroom)
+        raw_name = record.name.split('.')[-1]
+        clean_name = raw_name.replace('_service', '').replace('_tool', '').title()
+        
+        # Color or format prefix
+        prefix = f"{time_str} [{level}] {clean_name}:" if clean_name != "App" else f"{time_str} [{level}]:"
+        return f"{prefix} {record.getMessage()}"
+
 LOGGING_CONFIG = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -30,15 +46,14 @@ LOGGING_CONFIG = {
         },
     },
     'formatters': {
-        'default': {
-            'format': '%(asctime)s [%(levelname).1s] %(name)s: %(message)s',
-            'datefmt': '%H:%M:%S',
+        'clean': {
+            '()': CleanLogFormatter,
         },
     },
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
-            'formatter': 'default',
+            'formatter': 'clean',
             'filters': ['correlation_id'],
         },
     },
@@ -50,7 +65,37 @@ LOGGING_CONFIG = {
         },
         'uvicorn': {
             'handlers': ['console'],
-            'level': 'INFO',
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'uvicorn.error': {
+            'handlers': ['console'],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'uvicorn.access': {
+            'handlers': [],
+            'level': 'ERROR',
+            'propagate': False,
+        },
+        'httpx': {
+            'handlers': [],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'httpcore': {
+            'handlers': [],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'watchfiles': {
+            'handlers': [],
+            'level': 'WARNING',
+            'propagate': False,
+        },
+        'google': {
+            'handlers': [],
+            'level': 'WARNING',
             'propagate': False,
         },
     }
@@ -100,7 +145,8 @@ app.add_middleware(
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
-    allow_headers=["*", "X-Requested-With"],
+    allow_headers=["*"],
+    expose_headers=["*"],
     allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
 )
 

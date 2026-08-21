@@ -19,6 +19,9 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
     try:
         if fn_name == "manage_board_grid":
             res, msgs = await board_tool.execute(fn_args, db, session_id)
+        elif fn_name == "render_code_node":
+            from app.agents.classroom_agent.tools import code_executor
+            res, msgs = await code_executor.execute(fn_args, db, session_id)
         elif fn_name == "render_simulation":
             from app.agents.classroom_agent.tools import simulation_executor
             res, msgs = await simulation_executor.execute(fn_args, db, session_id)

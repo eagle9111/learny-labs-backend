@@ -18,11 +18,6 @@ class SessionReportService:
         Generates a post-session report summarizing what was learned, quiz results, and next steps.
         Saves it to the DB and returns the report.
         """
-        from app.shared.services.llm_resilience_service import llm_resilience_service
-        from app.core.llm_client import get_llm_client
-        from app.core.config import get_settings
-        from google.genai import types
-
         s_uuid = uuid.UUID(session_id)
         
         # Check if already generated
@@ -112,29 +107,21 @@ class SessionReportService:
         recommended_learning_profile = None
 
         try:
-            client = get_llm_client()
-            settings = get_settings()
+            from app.core.llm import llm_service
             
-            response = await llm_resilience_service.generate_content_safe(
-                client=client,
-                model=settings.GEMINI_MODEL,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.3,
-                    response_mime_type="application/json"
-                )
+            report_data = await llm_service.generate_json_from_prompt(
+                prompt=user_prompt,
+                system_instruction=system_instruction,
+                temperature=0.3,
             )
             
-            response_text = response.text
-            
-            report_data = json.loads(response_text)
-            topics_covered = report_data.get("topics_covered", topics_covered)
-            topics_for_review = report_data.get("topics_for_review", topics_for_review)
-            key_takeaways = report_data.get("key_takeaways", key_takeaways)
-            suggested_next_steps = report_data.get("suggested_next_steps", suggested_next_steps)
-            recommended_persona = report_data.get("recommended_persona", None)
-            recommended_learning_profile = report_data.get("recommended_learning_profile", None)
+            if isinstance(report_data, dict):
+                topics_covered = report_data.get("topics_covered", topics_covered)
+                topics_for_review = report_data.get("topics_for_review", topics_for_review)
+                key_takeaways = report_data.get("key_takeaways", key_takeaways)
+                suggested_next_steps = report_data.get("suggested_next_steps", suggested_next_steps)
+                recommended_persona = report_data.get("recommended_persona", None)
+                recommended_learning_profile = report_data.get("recommended_learning_profile", None)
             
         except Exception as e:
             logger.error(f"[SessionReportService] Failed to generate session report via LLM: {e}")

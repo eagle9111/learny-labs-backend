@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
+    DEEPSEEK_API_KEY: str = ""
+    DEEPSEEK_MODEL: str = "deepseek-chat"
+    DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
+    PRIMARY_LLM_PROVIDER: str = "deepseek"
+    FALLBACK_LLM_PROVIDER: str = "gemini"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
     DAILY_TOKEN_BUDGET: int = 1500000

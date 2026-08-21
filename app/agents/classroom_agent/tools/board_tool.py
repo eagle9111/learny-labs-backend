@@ -5,6 +5,8 @@ from app.agents.classroom_agent.services.streaming.sse_formatter import format_s
 from app.agents.classroom_agent.services.session_archive_service import session_archive_service
 from app.agents.classroom_agent.services.board_manager_service import board_manager_service
 
+from app.agents.classroom_agent.services.board_content_normalizer import normalize_board_content
+
 logger = logging.getLogger(__name__)
 
 async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
@@ -20,7 +22,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         return {"status": "success", "result": "Board cleared (items hidden)"}, sse_chunks
 
     elif action in ["remove", "hide"]:
-        item_id = fn_args.get("item_id")
+        item_id = fn_args.get("item_id") or fn_args.get("id") or fn_args.get("board_item_id")
         if not item_id:
             return {"status": "error", "message": "item_id required for remove/hide action"}, sse_chunks
         if db and session_id:
@@ -33,7 +35,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         return {"status": "success", "result": f"Removed item {item_id} (no DB)"}, sse_chunks
 
     elif action == "restore":
-        item_id = fn_args.get("item_id")
+        item_id = fn_args.get("item_id") or fn_args.get("id") or fn_args.get("board_item_id")
         if db and session_id:
             restored_item = await board_manager_service.restore_item(db, session_id, item_id)
             if restored_item:
@@ -89,12 +91,14 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         return {"status": "error", "message": "DB session required for redo"}, sse_chunks
 
     elif action == "add":
-        content = fn_args.get("content", "")
-        content_type = fn_args.get("content_type", "text")
+        raw_content = fn_args.get("content", "")
+        raw_content_type = fn_args.get("content_type", "text")
         priority = fn_args.get("priority", "medium")
 
-        if not content:
+        if not raw_content:
             return {"status": "error", "message": "content required for add action"}, sse_chunks
+
+        content_type, content = normalize_board_content(raw_content_type, raw_content)
 
         if db and session_id:
             result, evicted_ids = await board_manager_service.add_item(db, session_id, content, content_type, priority)

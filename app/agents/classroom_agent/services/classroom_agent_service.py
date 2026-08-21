@@ -6,7 +6,6 @@ from typing import AsyncGenerator, Any, cast
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
-from app.core.llm_client import get_llm_client
 from app.agents.classroom_agent.services.session_archive_service import session_archive_service
 
 # Import our new sliced modules
@@ -19,6 +18,17 @@ from app.shared.services.tts_service import tts_service
 from app.agents.classroom_agent.tools.tool_registry import route_tool_call
 from app.agents.classroom_agent.services.post_processing.turn_finalizer import finalize_turn
 from app.db.connection import SessionLocal as AsyncSessionLocal
+
+from app.core.llm import (
+    llm_service,
+    ChatMessage,
+    ToolDefinition,
+    ToolFunction,
+    ToolCall,
+    ToolCallFunction,
+    LLMRole,
+)
+import json
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +50,118 @@ def _sanitize_ai_text(text: str) -> str:
     # Strip raw hallucinated <tools>[...]</tools> or <tool_call>...</tool_call> XML tags if they leak into text
     text = re.sub(r'<\s*tools?\b[^>]*>.*?(</\s*tools?\s*>|$)', '', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'<\s*tool_call\b[^>]*>.*?(</\s*tool_call\s*>|$)', '', text, flags=re.DOTALL | re.IGNORECASE)
-    return text.strip()
+    return text
+
+def _extract_system_instruction_text(system_instruction: types.ContentUnion | None) -> str:
+    if not system_instruction:
+        return ""
+    if isinstance(system_instruction, str):
+        return system_instruction
+    if isinstance(system_instruction, types.Part):
+        return getattr(system_instruction, "text", None) or ""
+    if isinstance(system_instruction, types.Content):
+        return "".join(getattr(p, "text", "") or "" for p in (system_instruction.parts or []))
+    if isinstance(system_instruction, list):
+        parts_text: list[str] = []
+        for item in system_instruction:
+            if isinstance(item, str):
+                parts_text.append(item)
+            elif isinstance(item, types.Part):
+                parts_text.append(getattr(item, "text", "") or "")
+        return "\n".join(parts_text)
+    return str(system_instruction)
+
+def _contents_to_chat_messages(
+    system_instruction: types.ContentUnion | None,
+    contents: list[types.Content]
+) -> list[ChatMessage]:
+    messages: list[ChatMessage] = []
+    sys_text = _extract_system_instruction_text(system_instruction)
+    if sys_text:
+        messages.append(ChatMessage(role=LLMRole.SYSTEM, content=sys_text))
+
+    for c in contents:
+        role = LLMRole.USER if c.role == "user" else LLMRole.ASSISTANT
+        text_parts: list[str] = []
+        tool_calls: list[ToolCall] = []
+        tool_responses: list[ChatMessage] = []
+
+        for p in (c.parts or []):
+            if p.text:
+                text_parts.append(p.text)
+            if p.function_call is not None:
+                fc = p.function_call
+                args_str = json.dumps(fc.args or {}) if isinstance(fc.args, dict) else str(fc.args or "{}")
+                call_id = fc.id or fc.name or ""
+                func_name = fc.name or ""
+                ts = getattr(p, "thought_signature", None)
+                ts_str = ts.decode('utf-8', errors='replace') if isinstance(ts, (bytes, bytearray)) else (str(ts) if ts else None)
+                tool_calls.append(
+                    ToolCall(
+                        id=call_id,
+                        function=ToolCallFunction(name=func_name, arguments=args_str),
+                        thought_signature=ts_str,
+                    )
+                )
+            if p.function_response is not None:
+                fr = p.function_response
+                resp_str = json.dumps(fr.response or {}) if isinstance(fr.response, dict) else str(fr.response or "")
+                fr_id = getattr(fr, "id", None) or getattr(fr, "name", None) or ""
+                tool_responses.append(ChatMessage(role=LLMRole.TOOL, name=fr.name, tool_call_id=fr_id, content=resp_str))
+
+        # If this content has tool_calls, emit assistant message first, then all tool responses
+        if tool_calls:
+            msg = ChatMessage(
+                role=LLMRole.ASSISTANT,
+                content="".join(text_parts) if text_parts else None,
+                tool_calls=tool_calls,
+            )
+            messages.append(msg)
+            # Pair tool responses with their call IDs
+            for idx, tr in enumerate(tool_responses):
+                if not tr.tool_call_id and idx < len(tool_calls):
+                    tr.tool_call_id = tool_calls[idx].id
+                messages.append(tr)
+        elif tool_responses:
+            # Standalone tool responses (shouldn't happen normally, but be safe)
+            for tr in tool_responses:
+                messages.append(tr)
+        elif text_parts:
+            msg = ChatMessage(
+                role=role,
+                content="".join(text_parts),
+            )
+            messages.append(msg)
+
+    return messages
+
+def _tools_to_definitions(tools: list | None) -> list[ToolDefinition] | None:
+    if not tools:
+        return None
+    defs: list[ToolDefinition] = []
+    for t in tools:
+        declarations = getattr(t, "function_declarations", None)
+        if declarations:
+            for decl in declarations:
+                params = getattr(decl, "parameters", None)
+                if params is not None:
+                    if hasattr(params, "model_dump"):
+                        params = params.model_dump(exclude_none=True)
+                    elif hasattr(params, "to_dict"):
+                        params = params.to_dict()
+                    elif hasattr(params, "dict"):
+                        params = params.dict()
+                defs.append(
+                    ToolDefinition(
+                        type="function",
+                        function=ToolFunction(
+                            name=decl.name,
+                            description=getattr(decl, "description", None),
+                            parameters=params if isinstance(params, dict) else None,
+                        ),
+                    )
+                )
+    return defs if defs else None
 
 class ClassroomAgentService:
     _active_users: set[str] = set()
@@ -91,7 +212,6 @@ class ClassroomAgentService:
         gender: str | None = None
     ) -> AsyncGenerator[str, None]:
         settings = get_settings()
-        client = get_llm_client()
 
         # Basic PII Scrubbing (SSN, Credit Cards)
         prompt = re.sub(r'\b(?:\d[ -]*?){13,16}\b|\b\d{3}[- ]?\d{2}[- ]?\d{4}\b', '[REDACTED PII]', prompt)
@@ -197,11 +317,14 @@ class ClassroomAgentService:
             else:
                 contents[-1].parts[-1].text = (contents[-1].parts[-1].text or "") + reminder
 
+        # When tools are enabled, ensure token budget allows complete tool JSON payloads (min 2048 tokens)
+        effective_max_tokens = max(max_output_tokens, 2048) if tools else max_output_tokens
+
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             tools=tools,
             temperature=0.7,
-            max_output_tokens=max_output_tokens,
+            max_output_tokens=effective_max_tokens,
             thinking_config=types.ThinkingConfig(
                 thinking_level=cast(Any, "MINIMAL")
             ),
@@ -214,7 +337,7 @@ class ClassroomAgentService:
         short_prompt = prompt[:70] + "..." if len(prompt) > 70 else prompt
         short_sess = session_id[:8] if session_id else "unknown"
         tool_count = sum(len(t.function_declarations or []) for t in (tools or [])) if tools else 0
-        logger.info(f"▶ [AI Turn Start] session={short_sess}... | prompt=\"{short_prompt}\" | model={settings.GEMINI_MODEL} | max_tokens={max_output_tokens} | tools={tool_count}")
+        logger.info(f"▶ [Turn Start] session={short_sess} | prompt=\"{short_prompt}\" | provider={settings.PRIMARY_LLM_PROVIDER} | max_tokens={max_output_tokens} | tools={tool_count}")
 
         yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
 
@@ -241,7 +364,6 @@ class ClassroomAgentService:
             function_call_parts = {}
             seen_call_ids = set()
             turn_text_chunks = []
-            turn_candidate_parts = []
             stream_finish_reason = None
 
 
@@ -249,13 +371,14 @@ class ClassroomAgentService:
             stream_text_buffer = ""
 
             try:
-                from app.shared.services.llm_resilience_service import llm_resilience_service
-                
-                stream = await llm_resilience_service.generate_content_stream_safe(
-                    client=client,
-                    model=settings.GEMINI_MODEL,
-                    contents=contents,
-                    config=config
+                chat_messages = _contents_to_chat_messages(config.system_instruction, contents)
+                tool_defs = _tools_to_definitions(config.tools)
+
+                stream = llm_service.stream_chat(
+                    messages=chat_messages,
+                    tools=tool_defs,
+                    temperature=config.temperature or 0.7,
+                    max_tokens=config.max_output_tokens,
                 )
 
                 yield format_sse('agent_pipeline_log', step='thinking')
@@ -266,70 +389,28 @@ class ClassroomAgentService:
                 stream_output_tokens = 0
                 while True:
                     try:
-                        response = await asyncio.wait_for(
+                        chunk = await asyncio.wait_for(
                             stream_iter.__anext__(),
                             timeout=STREAM_CHUNK_TIMEOUT_SECONDS
                         )
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
-                        logger.error(f"[ClassroomAgentService] Gemini stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
+                        logger.error(f"[ClassroomAgentService] LLM stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
                         yield format_sse('error', message="The AI took too long to respond. Please try again.")
                         has_tool_calls = False
                         break
 
-                    if getattr(response, "usage_metadata", None):
-                        md = response.usage_metadata
-                        if getattr(md, "prompt_token_count", None):
-                            stream_input_tokens = max(stream_input_tokens, md.prompt_token_count)
-                        if getattr(md, "candidates_token_count", None):
-                            stream_output_tokens = max(stream_output_tokens, md.candidates_token_count)
+                    if chunk.usage:
+                        if chunk.usage.prompt_tokens:
+                            stream_input_tokens = max(stream_input_tokens, chunk.usage.prompt_tokens)
+                        if chunk.usage.completion_tokens:
+                            stream_output_tokens = max(stream_output_tokens, chunk.usage.completion_tokens)
 
-                    # Track finish_reason and log stream chunk diagnostics
-                    if response.candidates and len(response.candidates) > 0:
-                        _cand = response.candidates[0]
-                        fr = getattr(_cand, 'finish_reason', None)
-                        if fr is not None:
-                            stream_finish_reason = fr
-                        # Log parts summary for diagnostics
-                        _parts_info = []
-                        if _cand.content and _cand.content.parts:
-                            for _dp in _cand.content.parts:
-                                if getattr(_dp, 'function_call', None):
-                                    _parts_info.append(f"fc({_dp.function_call.name})")
-                                elif getattr(_dp, 'text', None):
-                                    _parts_info.append(f"text({len(_dp.text)}ch)")
-                                elif getattr(_dp, 'thought_signature', None):
-                                    _parts_info.append("thought_sig")
-                                else:
-                                    _parts_info.append(f"empty(text={repr(getattr(_dp, 'text', None))})")
-                        if fr is not None:
-                            _md = getattr(response, 'usage_metadata', None)
-                            _out = getattr(_md, 'candidates_token_count', None) if _md else None
-                            _think = getattr(_md, 'thoughts_token_count', None) if _md else None
-                            logger.info(f"  [Stream] finish={fr} parts={_parts_info} out={_out} think={_think}")
+                    if chunk.finish_reason is not None:
+                        stream_finish_reason = chunk.finish_reason
 
-                    # Preserve original candidate parts to retain thought_signature and metadata required for tool calls
-                    if response.candidates and len(response.candidates) > 0:
-                        cand = response.candidates[0]
-                        if cand.content and cand.content.parts:
-                            for p in cand.content.parts:
-                                if getattr(p, 'function_call', None):
-                                    fc = p.function_call
-                                    ckey = fc.id or (fc.name, str(fc.args))
-                                    function_call_parts[ckey] = p
-                                    function_call_parts[fc.name] = p
-                                turn_candidate_parts.append(p)
-
-                    # Safely extract text directly from candidate parts without triggering ValueError/None on non-text parts
-                    chunk_text = None
-                    if response.candidates and len(response.candidates) > 0:
-                        cand = response.candidates[0]
-                        if cand.content and cand.content.parts:
-                            parts_text = [p.text for p in cand.content.parts if getattr(p, 'text', None)]
-                            if parts_text:
-                                chunk_text = "".join(parts_text)
-
+                    chunk_text = chunk.text
                     if chunk_text:
                         stream_text_buffer += chunk_text
 
@@ -339,7 +420,6 @@ class ClassroomAgentService:
                             if match:
                                 intent_str = match.group(1).strip()
                                 try:
-                                    import json
                                     intent_data = json.loads(intent_str)
                                     yield format_sse('agent_pipeline_log', step='analyzing_intent', intent=intent_data)
                                     from app.agents.classroom_agent.tools.intent_tool import handle_intent_json
@@ -396,13 +476,25 @@ class ClassroomAgentService:
                                     yield format_sse('audio', audioContent=audio_content)
 
                     # Collect function calls from response chunk safely without duplicates
-                    if response.function_calls:
+                    if chunk.tool_calls:
                         has_tool_calls = True
-                        for call in response.function_calls:
-                            call_key = call.id or (call.name, str(call.args))
+                        for call in chunk.tool_calls:
+                            call_key = call.id or (call.name, call.function.arguments)
                             if call_key not in seen_call_ids:
                                 seen_call_ids.add(call_key)
-                                function_calls_to_run.append(call)
+                                try:
+                                    args_dict = json.loads(call.function.arguments) if isinstance(call.function.arguments, str) else call.function.arguments
+                                except Exception as parse_err:
+                                    logger.warning(f"[ClassroomAgentService] Tool args JSON parse error ({parse_err}). Length={len(str(call.function.arguments))}: {str(call.function.arguments)[:200]}")
+                                    args_dict = {}
+                                
+                                class _FC:
+                                    def __init__(self, name, args, cid, thought_sig=None):
+                                        self.name = name
+                                        self.args = args
+                                        self.id = cid
+                                        self.thought_signature = thought_sig
+                                function_calls_to_run.append(_FC(call.name, args_dict, call.id, getattr(call, "thought_signature", None)))
 
                 if stream_text_buffer:
                     clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', '', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
@@ -466,20 +558,17 @@ class ClassroomAgentService:
                 model_parts.append(types.Part.from_text(text=turn_text))
             
             for call in function_calls_to_run:
-                call_key = call.id or (call.name, str(call.args))
-                matched_part = function_call_parts.get(call_key) or function_call_parts.get(call.name)
-                if matched_part:
-                    model_parts.append(matched_part)
-                else:
-                    model_parts.append(
-                        types.Part(
-                            function_call=types.FunctionCall(
-                                name=call.name,
-                                args=call.args or {},
-                                id=call.id
-                            )
-                        )
+                fc_part = types.Part(
+                    function_call=types.FunctionCall(
+                        name=call.name,
+                        args=call.args or {},
+                        id=call.id
                     )
+                )
+                ts = getattr(call, "thought_signature", None)
+                if ts:
+                    fc_part.thought_signature = ts.encode('utf-8') if isinstance(ts, str) else ts
+                model_parts.append(fc_part)
 
             # Append the assistant's turn containing model_parts to the conversation history
 
@@ -508,9 +597,12 @@ class ClassroomAgentService:
                     yield chunk
 
                 tool_responses.append(
-                    types.Part.from_function_response(
-                        name=fn_name,
-                        response=result_payload
+                    types.Part(
+                        function_response=types.FunctionResponse(
+                            name=fn_name,
+                            response=result_payload,
+                            id=fn_id
+                        )
                     )
                 )
 

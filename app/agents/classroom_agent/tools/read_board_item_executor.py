@@ -8,17 +8,21 @@ from app.models.active_board_item import ActiveBoardItem
 logger = logging.getLogger(__name__)
 
 async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
-    item_id = fn_args.get("item_id")
+    item_id = fn_args.get("item_id") or fn_args.get("id") or fn_args.get("board_item_id")
     
     if not item_id or not db or not session_id:
         return {"status": "error", "message": "Missing required item_id or context"}, []
 
     try:
-        s_uuid = uuid.UUID(session_id)
+        s_uuid = uuid.UUID(str(session_id))
+        try:
+            target_uuid = uuid.UUID(str(item_id).strip())
+        except (ValueError, TypeError):
+            return {"status": "error", "message": f"Invalid board item UUID '{item_id}'"}, []
         
         result = await db.execute(
             select(ActiveBoardItem).filter(
-                ActiveBoardItem.id == item_id,
+                ActiveBoardItem.id == target_uuid,
                 ActiveBoardItem.session_id == s_uuid
             )
         )

@@ -18,11 +18,8 @@ from app.models.quiz import ProjectQuiz, QuizQuestion
 from app.models.user_learning_profile import UserLearningProfile
 from app.schemas.quiz_schema import CreateQuizRequest
 from app.common.enums import QuizDifficulty, QuizStatus
-from app.core.llm_client import get_llm_client
 from app.core.config import get_settings
 from app.shared.tools.document_tool import _extract_single_doc
-from app.shared.services.llm_resilience_service import llm_resilience_service
-from google.genai import types
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +37,47 @@ class LLMQuizQuestion(BaseModel):
     question: Optional[str] = Field(None, description="Alternative field name for question_text")
     options: List[LLMQuizOption] = Field(..., description="Exactly 4 distinct options ('A', 'B', 'C', 'D')")
     correct_option_id: str = Field(..., description="The unambiguously correct option ('A', 'B', 'C', or 'D')")
-    explanation: str = Field(..., description="In-depth pedagogical explanation of the solution, resolving misconceptions with LaTeX math")
+    explanation: str = Field(default="", description="In-depth pedagogical explanation of the solution, resolving misconceptions with LaTeX math")
     difficulty: Optional[str] = Field(None, description="Question difficulty: 'easy', 'medium', 'hard', or 'hardcore'")
     topic: Optional[str] = Field(None, description="The specific subtopic or curriculum concept tested")
     estimated_seconds: int = Field(
         60,
         description="Realistic time in seconds (20-300) required for a student to solve this question based on difficulty, length, and calculations"
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def normalize_fields(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Normalize options if passed as dict {'A': '...', 'B': '...'}
+            opts = data.get("options")
+            if isinstance(opts, dict):
+                data["options"] = [{"id": str(k).strip().upper(), "text": str(v).strip()} for k, v in opts.items()]
+            elif isinstance(opts, list):
+                norm_opts = []
+                for o in opts:
+                    if isinstance(o, dict):
+                        oid = str(o.get("id") or o.get("key") or o.get("label") or "A").strip().upper()
+                        otext = str(o.get("text") or o.get("value") or o.get("content") or "").strip()
+                        norm_opts.append({"id": oid, "text": otext})
+                    elif isinstance(o, str):
+                        norm_opts.append({"id": chr(65 + len(norm_opts)), "text": o.strip()})
+                    elif hasattr(o, "id") and hasattr(o, "text"):
+                        norm_opts.append({"id": str(o.id).strip().upper(), "text": str(o.text).strip()})
+                data["options"] = norm_opts
+
+            # Normalize correct_option_id
+            if not data.get("correct_option_id"):
+                for alt_key in ["correct_answer", "answer", "correct", "correctOptionId", "correct_option"]:
+                    if data.get(alt_key):
+                        data["correct_option_id"] = str(data[alt_key]).strip().upper()
+                        break
+            if not data.get("correct_option_id"):
+                data["correct_option_id"] = "A"
+
+            if not data.get("explanation"):
+                data["explanation"] = "Correct answer determined by curriculum standards."
+        return data
 
     @model_validator(mode="after")
     def populate_question_text(self) -> "LLMQuizQuestion":
@@ -199,38 +230,33 @@ class QuizGeneratorService:
     @classmethod
     async def _generate_batch(
         cls,
-        client: Any,
-        model_name: str,
         system_instruction: str,
         batch_prompt: str,
     ) -> List[LLMQuizQuestion]:
         """
-        Executes a single structured generation call with Google GenAI SDK.
+        Executes a single structured generation call with unified LLM service (DeepSeek with Gemini fallback).
         """
-        config = types.GenerateContentConfig(
-            system_instruction=system_instruction,
-            response_mime_type="application/json",
-            response_schema=LLMQuizBatch,
-            temperature=0.7,
-        )
-
-        response = await llm_resilience_service.generate_content_safe(
-            client=client,
-            model=model_name,
-            contents=batch_prompt,
-            config=config,
-        )
-
-        if not response or not response.text:
-            logger.warning("[QuizGeneratorService] Empty response received from LLM")
-            return []
+        from app.core.llm import llm_service
 
         try:
-            data = json.loads(response.text)
-            batch = LLMQuizBatch.model_validate(data)
-            return batch.questions
+            data = await llm_service.generate_json_from_prompt(
+                prompt=batch_prompt,
+                system_instruction=system_instruction,
+                temperature=0.7,
+            )
+            if isinstance(data, dict):
+                if "questions" in data:
+                    batch = LLMQuizBatch.model_validate(data)
+                    return batch.questions
+                elif "items" in data:
+                    batch = LLMQuizBatch.model_validate({"questions": data["items"]})
+                    return batch.questions
+            elif isinstance(data, list):
+                batch = LLMQuizBatch.model_validate({"questions": data})
+                return batch.questions
+            return []
         except Exception as e:
-            logger.error(f"[QuizGeneratorService] Error parsing LLM quiz batch: {e}. Raw text: {response.text[:300]}")
+            logger.error(f"[QuizGeneratorService] Error generating/parsing LLM quiz batch: {e}")
             return []
 
     @classmethod
@@ -294,13 +320,27 @@ class QuizGeneratorService:
             f"7. LEVEL & CURRICULUM: Match Difficulty: {diff_val.upper()}, Curriculum: {curriculum_val}, Grade Level: {grade_val}.\n"
             "8. NOVELTY & DEPTH: Ensure questions are diverse, testing different subtopics and cognitive levels (recall, comprehension, analysis, application), without repeating stems or options.\n"
             "9. FORMULAS & SYMBOLS (ONLY WHEN RELEVANT): If and only if the specific subject matter naturally contains mathematical or scientific equations, format them in standard LaTeX enclosed in dollar signs (e.g. '$E = mc^2$'). For non-mathematical subjects (like languages, grammar, history, literature, philosophy), do NOT introduce artificial mathematical formulas.\n"
-            "10. ESTIMATED SOLVE TIME (seconds): Provide a realistic solve time in seconds ('estimated_seconds', 20 to 300 seconds) for each question considering difficulty level, grade level, and reading/reflection time.\n"
-            "11. GROUNDING: When source documents or transcripts are provided in the study context, substantiate questions with that material."
+            "11. GROUNDING: When source documents or transcripts are provided in the study context, substantiate questions with that material.\n\n"
+            "OUTPUT JSON SCHEMA:\n"
+            "You MUST output strictly a valid JSON object with a 'questions' key containing an array of question objects:\n"
+            "{\n"
+            '  "questions": [\n'
+            "    {\n"
+            '      "question_text": "...",\n'
+            '      "options": [\n'
+            '        {"id": "A", "text": "..."},\n'
+            '        {"id": "B", "text": "..."},\n'
+            '        {"id": "C", "text": "..."},\n'
+            '        {"id": "D", "text": "..."}\n'
+            "      ],\n"
+            '      "correct_option_id": "A",\n'
+            '      "explanation": "...",\n'
+            '      "topic": "...",\n'
+            '      "difficulty": "medium"\n'
+            "    }\n"
+            "  ]\n"
+            "}"
         )
-
-        client = get_llm_client()
-        settings = get_settings()
-        model_name = getattr(settings, "GEMINI_MODEL", "gemini-2.5-flash") or "gemini-2.5-flash"
 
         generated_questions: List[LLMQuizQuestion] = []
 
@@ -329,12 +369,10 @@ class QuizGeneratorService:
                     f"REQUIRED QUESTIONS IN THIS BATCH: {questions_in_this_batch}\n"
                     f"{batch_focus_notes}\n\n"
                     f"STUDY CONTEXT & GROUNDING MATERIALS:\n{context_str}\n\n"
-                    f"Generate {questions_in_this_batch} high-quality MCQ questions strictly focused on '{payload.prompt}' in {language_val}."
+                    f"Generate {questions_in_this_batch} high-quality MCQ questions strictly focused on '{payload.prompt}' in {language_val} as a valid JSON object matching the schema."
                 )
 
                 batch_result = await cls._generate_batch(
-                    client=client,
-                    model_name=model_name,
                     system_instruction=system_instruction,
                     batch_prompt=batch_prompt,
                 )
@@ -353,7 +391,10 @@ class QuizGeneratorService:
             for order, q in enumerate(generated_questions[:target_questions], start=1):
                 # Ensure options format is valid list of dicts
                 clean_options = [
-                    {"id": opt.id.strip().upper(), "text": opt.text.strip()}
+                    {
+                        "id": str(getattr(opt, "id", None) or (opt.get("id", "A") if isinstance(opt, dict) else "A")).strip().upper(),
+                        "text": str(getattr(opt, "text", None) or (opt.get("text", "") if isinstance(opt, dict) else "")).strip(),
+                    }
                     for opt in q.options
                 ]
                 clean_correct_id = q.correct_option_id.strip().upper()

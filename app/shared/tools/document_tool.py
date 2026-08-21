@@ -2,14 +2,124 @@ import logging
 import uuid
 import httpx
 import io
-from typing import Any, List
+from typing import Any, List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session import Session as SessionModel
 from app.models.project_document import ProjectDocument
-from pypdf import PdfReader
 
 logger = logging.getLogger(__name__)
+
+_ocr_engine: Optional[Any] = None
+
+def _get_ocr_engine() -> Any:
+    global _ocr_engine
+    if _ocr_engine is None:
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            _ocr_engine = RapidOCR()
+            logger.info("[OCR] RapidOCR engine initialized.")
+        except Exception as err:
+            logger.error(f"[OCR] Failed to initialize RapidOCR: {err}")
+            _ocr_engine = None
+    return _ocr_engine
+
+def _run_local_ocr(image_bytes: bytes) -> str:
+    """
+    Runs local ONNX OCR on image bytes (Arabic, English, French, German, Spanish).
+    100% free, runs on local CPU with no external API calls or limits.
+    """
+    if not image_bytes:
+        return ""
+    try:
+        engine = _get_ocr_engine()
+        if not engine:
+            return ""
+        result, _ = engine(image_bytes)
+        if not result:
+            return ""
+        lines: List[str] = []
+        for item in result:
+            if len(item) > 1 and item[1]:
+                lines.append(str(item[1]).strip())
+        return "\n".join(lines).strip()
+    except Exception as e:
+        logger.error(f"[OCR] Local OCR extraction error: {e}")
+        return ""
+
+def _extract_pdf_content(
+    doc_bytes: bytes,
+    filename: str,
+    query: str = "",
+    start_page: int = 1,
+    end_page: int = 5
+) -> str:
+    """
+    Extracts text from PDF documents using PyMuPDF.
+    If a page is scanned (no digital text), automatically falls back to local RapidOCR.
+    """
+    try:
+        import pymupdf
+        doc = pymupdf.open(stream=doc_bytes, filetype="pdf")
+        total_pages = len(doc)
+        if total_pages == 0:
+            return f"PDF document '{filename}' is empty."
+
+        extracted_pages: List[str] = []
+        MAX_PAGES_TO_EXTRACT = 5
+
+        if query:
+            # Smart search: check pages until up to 5 matches are found
+            for i in range(total_pages):
+                if len(extracted_pages) >= MAX_PAGES_TO_EXTRACT:
+                    break
+                page = doc[i]
+                raw_text = page.get_text()
+                page_text = str(raw_text) if raw_text else ""
+                # If page has little to no text, run local OCR on rendered image
+                if len(page_text.strip()) < 30:
+                    pix = page.get_pixmap(dpi=150)
+                    ocr_text = _run_local_ocr(pix.tobytes("png"))
+                    if ocr_text:
+                        page_text = ocr_text
+
+                if query in page_text.lower():
+                    extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
+
+            if extracted_pages:
+                res = "\n\n".join(extracted_pages)
+                if total_pages > MAX_PAGES_TO_EXTRACT and len(extracted_pages) == MAX_PAGES_TO_EXTRACT:
+                    res += f"\n\n[System Note: Returned top {MAX_PAGES_TO_EXTRACT} matching pages out of {total_pages} total pages.]"
+                return res
+            return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
+        else:
+            start_idx = max(0, start_page - 1)
+            # Enforce max 5 pages window
+            max_end = min(total_pages, start_idx + MAX_PAGES_TO_EXTRACT)
+            end_idx = min(max_end, max(start_idx + 1, end_page))
+
+            for i in range(start_idx, end_idx):
+                page = doc[i]
+                raw_text = page.get_text()
+                page_text = str(raw_text) if raw_text else ""
+                # If page has little to no text, run local OCR on rendered image
+                if len(page_text.strip()) < 30:
+                    pix = page.get_pixmap(dpi=150)
+                    ocr_text = _run_local_ocr(pix.tobytes("png"))
+                    if ocr_text:
+                        page_text = ocr_text
+
+                extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
+
+            text_content = "\n\n".join(extracted_pages)
+            if total_pages > end_idx:
+                text_content += f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}. Specify start_page and end_page for other pages (max 5 pages per query).]"
+            return text_content
+    except Exception as pdf_err:
+        logger.error(f"[Document Tool] PyMuPDF error for {filename}: {pdf_err}")
+        return f"Error reading PDF '{filename}': {str(pdf_err)}"
+
+import asyncio
 
 async def _extract_single_doc(
     doc: ProjectDocument,
@@ -25,7 +135,7 @@ async def _extract_single_doc(
     lower_url = url.lower()
     filename = str(doc.filename)
 
-    logger.info(f"[Agent Pipeline] [TOOL] Reading document: {filename} from {url}")
+    logger.info(f"[Document Tool] Reading document: {filename} from {url}")
     async with httpx.AsyncClient(timeout=25.0) as http_client:
         resp = await http_client.get(url)
         resp.raise_for_status()
@@ -35,98 +145,46 @@ async def _extract_single_doc(
     text_content = ""
     image_url = None
 
-    # Image documents: perform Gemini Vision OCR
+    # Image documents: perform local ONNX OCR in background thread
     if lower_url.endswith(('.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif')):
         image_url = url
-        mime_type = "image/png"
-        if lower_url.endswith(('.jpg', '.jpeg')):
-            mime_type = "image/jpeg"
-        elif lower_url.endswith('.webp'):
-            mime_type = "image/webp"
-        elif lower_url.endswith('.gif'):
-            mime_type = "image/gif"
-        elif lower_url.endswith('.svg'):
-            mime_type = "image/svg+xml"
+        ocr_text = await asyncio.to_thread(_run_local_ocr, doc_bytes)
 
-        from app.core.llm_client import get_llm_client
-        from app.core.config import get_settings
-        from app.shared.services.llm_resilience_service import llm_resilience_service
-        from google.genai import types
+        # Build smart context from filename metadata
+        name_no_ext = filename.rsplit('.', 1)[0] if '.' in filename else filename
+        name_hints = name_no_ext.replace('_', ' ').replace('-', ' ').replace('.', ' ').strip()
+        file_ext = filename.rsplit('.', 1)[-1].upper() if '.' in filename else "IMAGE"
+        file_size_kb = round(len(doc_bytes) / 1024, 1)
 
-        client = get_llm_client()
-        settings = get_settings()
-        ocr_prompt = (
-            "You are an expert document OCR engine. Transcribe and describe all text, math equations, "
-            "problems, headers, tables, numbers, and questions from this document image in exact, structured detail line by line."
-        )
-        
-        image_part = types.Part.from_bytes(data=doc_bytes, mime_type=mime_type)
-        try:
-            ocr_response = await llm_resilience_service.generate_content_safe(
-                client=client,
-                model=settings.GEMINI_MODEL,
-                contents=[image_part, ocr_prompt],
-                config=types.GenerateContentConfig(temperature=0.1)
+        if ocr_text and len(ocr_text.strip()) > 20:
+            # Good OCR extraction — use extracted text directly
+            text_content = (
+                f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                f"Extracted text from image:\n{ocr_text}"
             )
-            text_content = ocr_response.text or "No text could be extracted from image."
-        except Exception as ocr_err:
-            logger.error(f"[Agent Pipeline] Vision OCR error for {filename}: {ocr_err}")
-            text_content = f"Image document available at URL: {url}"
-
-    # PDF documents
-    elif lower_url.endswith('.pdf'):
-        pdf_file = io.BytesIO(doc_bytes)
-        reader = PdfReader(pdf_file)
-        total_pages = len(reader.pages)
-        extracted_pages = []
-
-        if query:
-            for i in range(total_pages):
-                page_text = reader.pages[i].extract_text() or ""
-                if query in page_text.lower():
-                    extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
-
-            if extracted_pages:
-                text_content = "\n\n".join(extracted_pages)
-            else:
-                text_content = f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
-            start_idx = max(0, start_page - 1)
-            end_idx = min(total_pages, max(start_idx + 1, end_page))
+            # Image is likely a diagram/photo/illustration with minimal text
+            partial = f"Partial OCR text: {ocr_text.strip()}\n" if ocr_text and ocr_text.strip() else ""
+            text_content = (
+                f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                f"This is a visual document (diagram, photo, or illustration).\n"
+                f"Filename context: {name_hints}\n"
+                f"{partial}"
+                f"Image URL: {url}\n\n"
+                f"Since you cannot directly see this image, ask the student to describe "
+                f"what they see, then teach based on their description and the filename context."
+            )
 
-            for i in range(start_idx, end_idx):
-                page_text = reader.pages[i].extract_text() or ""
-                extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
-
-            text_content = "\n\n".join(extracted_pages)
-            if total_pages > end_idx:
-                text_content += f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}. Specify start_page and end_page for more.]"
-
-        # If minimal text extracted (scanned PDF), use Gemini Vision OCR
-        if len(text_content.strip()) < 50 and not query:
-            try:
-                from app.core.llm_client import get_llm_client
-                from app.core.config import get_settings
-                from app.shared.services.llm_resilience_service import llm_resilience_service
-                from google.genai import types
-
-                client = get_llm_client()
-                settings = get_settings()
-                pdf_part = types.Part.from_bytes(data=doc_bytes, mime_type="application/pdf")
-                ocr_prompt = (
-                    "You are an expert document OCR engine. Transcribe and describe all text, math equations, "
-                    "problems, headers, tables, and questions from this PDF document in exact, structured detail line by line."
-                )
-                ocr_response = await llm_resilience_service.generate_content_safe(
-                    client=client,
-                    model=settings.GEMINI_MODEL,
-                    contents=[pdf_part, ocr_prompt],
-                    config=types.GenerateContentConfig(temperature=0.1)
-                )
-                if ocr_response.text:
-                    text_content = ocr_response.text
-            except Exception as pdf_ocr_err:
-                logger.error(f"[Agent Pipeline] PDF Vision OCR error for {filename}: {pdf_ocr_err}")
+    # PDF documents: parse & OCR in background thread
+    elif lower_url.endswith('.pdf'):
+        text_content = await asyncio.to_thread(
+            _extract_pdf_content,
+            doc_bytes,
+            filename,
+            query,
+            start_page,
+            end_page
+        )
 
     # Word documents (.docx)
     elif lower_url.endswith('.docx'):
@@ -142,7 +200,7 @@ async def _extract_single_doc(
                         paragraphs.append(elem.text)
                 text_content = "\n".join(paragraphs)
         except Exception as docx_err:
-            logger.warning(f"[Agent Pipeline] DOCX extraction error for {filename}: {docx_err}")
+            logger.warning(f"[Document Tool] DOCX extraction error for {filename}: {docx_err}")
             text_content = doc_text
     else:
         # Plain text, CSV, JSON, Markdown
@@ -226,7 +284,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                     f"### DOCUMENT: {doc.filename}\n{extracted}"
                 )
             except Exception as single_err:
-                logger.error(f"[Agent Pipeline] Error reading {doc.filename}: {single_err}")
+                logger.error(f"[Document Tool] Error reading {doc.filename}: {single_err}")
                 combined_sections.append(
                     f"### DOCUMENT: {doc.filename}\n(Error reading file: {str(single_err)})"
                 )

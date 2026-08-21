@@ -17,7 +17,7 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,
-                  description="Strict content type: 'mermaid_diagram','json_table','json_chart','json_quiz','text','formula','simulation','image'."
+                  description="Strict content type: 'mermaid_diagram','json_table','json_chart','json_quiz','code_node','text','formula','simulation','image'."
                 ),
                 "item_id": types.Schema(
                   type=types.Type.STRING,

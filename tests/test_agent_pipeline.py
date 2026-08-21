@@ -260,16 +260,8 @@ class TestThoughtSignature:
 def _make_text_stream(text: str):
     """Creates a fake async generator that yields a single text response."""
     async def gen(*args, **kwargs):
-        class FakeCandidate:
-            def __init__(self):
-                self.content = None
-        class FakeResponse:
-            def __init__(self):
-                self.text = text
-                self.candidates = [FakeCandidate()]
-                self.function_calls = []
-                self.usage_metadata = None
-        yield FakeResponse()
+        from app.core.llm import LLMStreamChunk
+        yield LLMStreamChunk(text=text)
     return gen()
 
 
@@ -277,36 +269,9 @@ def _make_tool_stream(tool_name: str, tool_args: dict, tool_id: str = "call_001"
                       thought_sig: bytes | None = None, speech_text: str | None = None):
     """Creates a fake async generator that yields a tool call response."""
     async def gen(*args, **kwargs):
-        class FakeFC:
-            def __init__(self):
-                self.name = tool_name
-                self.args = tool_args
-                self.id = tool_id
-
-        fc_instance = FakeFC()
-
-        class FakePart:
-            def __init__(self):
-                self.function_call = fc_instance
-                self.text = None
-                self.thought_signature = thought_sig
-
-        class FakeContent:
-            def __init__(self):
-                self.parts = [FakePart()]
-
-        class FakeCandidate:
-            def __init__(self):
-                self.content = FakeContent()
-
-        class FakeResponse:
-            def __init__(self):
-                self.text = speech_text
-                self.candidates = [FakeCandidate()]
-                self.function_calls = [fc_instance]
-                self.usage_metadata = None
-
-        yield FakeResponse()
+        from app.core.llm import LLMStreamChunk, ToolCall, ToolCallFunction
+        tc = ToolCall(id=tool_id, function=ToolCallFunction(name=tool_name, arguments=json.dumps(tool_args)))
+        yield LLMStreamChunk(text=speech_text or "", tool_calls=[tc])
     return gen()
 
 
@@ -370,13 +335,9 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
             mock_stream.return_value = _make_text_stream("Photosynthesis converts sunlight into energy.")
 
             events = await _collect_events(service, session_id, "What is photosynthesis?")
@@ -401,14 +362,10 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
 
             # First call: tool call, Second call: text response
             mock_stream.side_effect = [
@@ -448,14 +405,10 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
 
             mock_stream.side_effect = [
                 _make_tool_stream("manage_board_grid", {"action": "clear"}, thought_sig=sig_bytes),
@@ -487,14 +440,10 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
 
             # Always return a tool call — force infinite loop
             mock_stream.side_effect = lambda **kwargs: _make_tool_stream("manage_board_grid", {"action": "add", "content": "loop"})
@@ -522,14 +471,10 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
              patch("app.agents.classroom_agent.tools.intent_tool.handle_intent_json", new_callable=AsyncMock) as mock_intent:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
             mock_stream.return_value = _make_text_stream(intent_text)
             mock_intent.return_value = []
 
@@ -590,13 +535,9 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
             mock_stream.return_value = _make_text_stream("OK")
 
             # Prompt includes a credit card number
@@ -627,15 +568,10 @@ class TestAgentPipeline:
              patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
              patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
              patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
-             patch("app.agents.classroom_agent.services.classroom_agent_service.get_llm_client") as mock_get_client, \
-             patch("app.shared.services.llm_resilience_service.LLMResilienceService.generate_content_stream_safe", new_callable=AsyncMock) as mock_stream:
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream:
 
             mock_tts.synthesize = AsyncMock(return_value=None)
-            mock_client = MagicMock()
-            mock_client.aio.models.count_tokens = AsyncMock(return_value=MagicMock(total_tokens=100))
-            mock_get_client.return_value = mock_client
-
-            # Simulate Gemini raising an error
+            # Simulate stream error
             mock_stream.side_effect = Exception("500 Internal Server Error")
 
             events = await _collect_events(service, session_id, "What is gravity?")

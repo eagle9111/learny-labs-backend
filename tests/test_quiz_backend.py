@@ -187,12 +187,11 @@ async def test_quiz_generator_service_mocked():
             for i in range(1, 11)
         ]
 
-        mock_llm_response = MagicMock()
-        mock_llm_response.text = LLMQuizBatch(questions=mock_questions).model_dump_json()
+        mock_llm_json = LLMQuizBatch(questions=mock_questions).model_dump()
 
         with patch(
-            "app.shared.services.llm_resilience_service.llm_resilience_service.generate_content_safe",
-            new=AsyncMock(return_value=mock_llm_response),
+            "app.core.llm.llm_service.generate_json_from_prompt",
+            new=AsyncMock(return_value=mock_llm_json),
         ):
             payload = CreateQuizRequest(
                 name="Derivatives Mastery",
@@ -288,12 +287,11 @@ async def test_quiz_generator_service_async_mocked():
             for i in range(1, 11)
         ]
 
-        mock_llm_response = MagicMock()
-        mock_llm_response.text = LLMQuizBatch(questions=mock_questions).model_dump_json()
+        mock_llm_json = LLMQuizBatch(questions=mock_questions).model_dump()
 
         with patch(
-            "app.shared.services.llm_resilience_service.llm_resilience_service.generate_content_safe",
-            new=AsyncMock(return_value=mock_llm_response),
+            "app.core.llm.llm_service.generate_json_from_prompt",
+            new=AsyncMock(return_value=mock_llm_json),
         ):
             payload = CreateQuizRequest(
                 name="Eigenvalues Quiz",

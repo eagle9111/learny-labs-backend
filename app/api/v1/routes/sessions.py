@@ -28,8 +28,7 @@ router = APIRouter()
 
 @router.get("/options")
 async def get_session_options(
-    db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: AsyncSession = Depends(get_db)
 ):
     curriculums = await get_db_curriculum_options(db)
     return {

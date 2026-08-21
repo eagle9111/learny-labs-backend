@@ -46,11 +46,6 @@ class LessonPlanService:
         Generates a lesson plan for the session using the LLM and saves it to the database.
         Returns the created SessionLessonPlan object.
         """
-        from app.shared.services.llm_resilience_service import llm_resilience_service
-        from app.core.llm_client import get_llm_client
-        from app.core.config import get_settings
-        from google.genai import types
-
         s_uuid = uuid.UUID(session_id)
         
         # Check if plan already exists
@@ -93,26 +88,21 @@ class LessonPlanService:
         total_steps = 4
 
         try:
-            client = get_llm_client()
-            settings = get_settings()
+            from app.core.llm import llm_service
             
-            response = await llm_resilience_service.generate_content_safe(
-                client=client,
-                model=settings.GEMINI_MODEL,
-                contents=user_prompt,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.4,
-                    response_mime_type="application/json"
-                )
+            plan_data = await llm_service.generate_json_from_prompt(
+                prompt=user_prompt,
+                system_instruction=system_instruction,
+                temperature=0.4,
             )
-            response_text = response.text
             
             # Basic validation
-            plan_data = json.loads(response_text)
             if isinstance(plan_data, list) and len(plan_data) > 0:
                 generated_plan_json = json.dumps(plan_data)
                 total_steps = len(plan_data)
+            elif isinstance(plan_data, dict) and "steps" in plan_data and isinstance(plan_data["steps"], list):
+                generated_plan_json = json.dumps(plan_data["steps"])
+                total_steps = len(plan_data["steps"])
             else:
                 logger.warning(f"[LessonPlanService] LLM returned invalid format, using fallback.")
         except Exception as e:

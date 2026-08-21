@@ -25,7 +25,9 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'^\s*\d+\.\s+', '', text, flags=re.MULTILINE)
     # 7. Remove all asterisks, hashes, backticks, underscores, tildes unconditionally so TTS never speaks symbols or breaks
     text = re.sub(r'[*_~`#]', '', text)
-    # 8. Clean up extra whitespace
+    # 8. Ensure proper spacing after punctuation so words never run together
+    text = re.sub(r'([,.!?:;])([A-Za-z\u0600-\u06FF])', r'\1 \2', text)
+    # 9. Clean up extra whitespace
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 
@@ -88,7 +90,7 @@ class TTSService:
                     except ImportError:
                         pass
                         
-                communicate = edge_tts.Communicate(str(tts_text), voice_id)
+                communicate = edge_tts.Communicate(str(tts_text), voice_id, rate="-4%")
                 audio_data = b""
                 async for chunk in communicate.stream():
                     if chunk.get("type") == "audio" and "data" in chunk:

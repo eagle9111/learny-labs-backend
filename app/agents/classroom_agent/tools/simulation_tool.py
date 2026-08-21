@@ -4,8 +4,13 @@ def get_simulation_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="render_simulation",
         description=(
-            "Generates and displays a real-time interactive HTML5 visual simulation widget on the student's blackboard. "
-            "Write custom executable JavaScript 2D HTML5 Canvas drawing loop code in 'code' and interactive slider parameters in 'parameters'."
+            "Displays a MINIMAL real-time HTML5 Canvas visual simulation on the student's blackboard. "
+            "RULES: 1) Keep canvas drawing code UNDER 30 lines — simple shapes, lines, arcs, and text ONLY. "
+            "2) NO complex physics engines, particle systems, or multi-object simulations. "
+            "3) ONLY use this tool when the concept genuinely benefits from real-time interactive animation (e.g., wave motion, pendulum, optics). "
+            "4) For static diagrams, flowcharts, or data plots, use `mermaid_diagram` or `json_chart` instead — they are faster and more reliable. "
+            "5) Write clean, standard JavaScript canvas API calls (fillRect, arc, beginPath, lineTo, stroke, fillText). "
+            "6) Avoid requestAnimationFrame or setTimeout inside the code body — the runtime already calls your code every frame."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
