@@ -60,8 +60,8 @@ class ContextPipelineService:
             doc_info = []
             for d in documents:
                 fname = getattr(d, 'filename', 'Attachment')
-                fpath = getattr(d, 'file_path', '')
-                doc_info.append(f"- Filename: '{fname}' | URL: {fpath}")
+                d_id = getattr(d, 'id', '')
+                doc_info.append(f"- Document: '{fname}' | Page 1 Visual Image: /api/v1/documents/{d_id}/pages/1")
             
             docs_list_str = "\n".join(doc_info)
             docs_section = (
@@ -72,7 +72,8 @@ class ContextPipelineService:
                 f"IMMEDIATELY invoke `read_project_document` in your very first turn to retrieve the actual text, problems, and diagrams.\n"
                 f"3. You can pass the exact filename (e.g. `filename='{getattr(documents[0], 'filename', 'sheet')}'`) or leave `filename` empty to read/search across all attached sheets.\n"
                 f"4. NEVER stall or say 'give me a second to retrieve that' without executing `read_project_document` in the SAME turn. "
-                f"Execute the tool, extract the problem statement, post the main objective / diagram to the board with `manage_board_grid`, and begin actively teaching."
+                f"Execute the tool, extract the problem statement, post the main objective / diagram to the board with `manage_board_grid`, and begin actively teaching.\n"
+                f"5. To display any page visually on the student's board, call: `manage_board_grid(action='add', content_type='image', content='/api/v1/documents/{{doc_id}}/pages/{{page_num}}', title='{{filename}} - Page {{page_num}}')`."
             )
 
         return board_history, docs_section

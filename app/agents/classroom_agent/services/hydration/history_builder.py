@@ -67,23 +67,14 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
 
             board_context = f"{visible_context}{hidden_context}"
 
-            # Hash-guard: only inject board context into history if it changed since last turn.
-            # Saves 300-1500 tokens per turn during normal lesson flow where board is unchanged.
-            board_hash = hashlib.sha256(board_context.encode()).hexdigest()[:16]
-            last_hash = getattr(mem, 'last_board_hash', None) if mem else _board_hash_cache.get(session_id)
-            if last_hash != board_hash:
-                if mem:
-                    mem.last_board_hash = board_hash
-                    await db.commit()
-                _board_hash_cache[session_id] = board_hash
-                contents.append(
-                    types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
-                    )
+            # Always inject board context into history so the AI never loses track of what is on the board.
+            # (Truncation ensures this uses very few tokens).
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
                 )
-            else:
-                logger.debug(f"[HistoryBuilder] Board state unchanged for session {session_id} — skipping board context injection.")
+            )
 
 
             # Only keep last 4 turns — SessionMemory.summary covers older context

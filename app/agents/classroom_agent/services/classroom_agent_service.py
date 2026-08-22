@@ -164,7 +164,7 @@ def _tools_to_definitions(tools: list | None) -> list[ToolDefinition] | None:
     return defs if defs else None
 
 class ClassroomAgentService:
-    _active_users: set[str] = set()
+    _active_users: dict[str, str] = {}
 
     async def generate_classroom_stream_response(
         self,
@@ -180,13 +180,9 @@ class ClassroomAgentService:
         Generates streaming Server-Sent Events (SSE) responses by feeding user input to Gemini
         and managing continuous function calling logic dynamically.
         """
+        turn_id = str(uuid.uuid4())
         if user_id:
-            if user_id in self._active_users:
-                logger.warning(f"[ClassroomAgentService] Concurrent stream request blocked for user {user_id}")
-                yield format_sse('error', message="An AI response is already in progress for your account. Please wait for it to finish.")
-                yield format_sse('turn_complete')
-                return
-            self._active_users.add(user_id)
+            self._active_users[user_id] = turn_id
 
         try:
             async for chunk in self._do_generate_stream(
@@ -197,10 +193,13 @@ class ClassroomAgentService:
                 db=db,
                 gender=gender
             ):
+                if user_id and self._active_users.get(user_id) != turn_id:
+                    logger.info(f"[ClassroomAgentService] Turn {turn_id} for user {user_id} superseded by new request.")
+                    break
                 yield chunk
         finally:
-            if user_id:
-                self._active_users.discard(user_id)
+            if user_id and self._active_users.get(user_id) == turn_id:
+                self._active_users.pop(user_id, None)
 
     async def _do_generate_stream(
         self,
@@ -235,11 +234,8 @@ class ClassroomAgentService:
                     if db_session:
                         now = datetime.now(timezone.utc).replace(tzinfo=None)
                         if not db_session.last_resumed_at or (now - db_session.last_resumed_at) > timedelta(minutes=5):
-                            logger.info(f"[ClassroomAgentService] Tracking resume time for {session_id}. No penalty applied.")
-                            db_session.last_resumed_at = now  # type: ignore
-                        else:
-                            logger.info(f"[ClassroomAgentService] Rapid reconnection detected for {session_id}. Penalizing 15 seconds.")
-                            db_session.time_consumed_minutes = float(db_session.time_consumed_minutes or 0.0) + 0.25  # type: ignore
+                            logger.info(f"[ClassroomAgentService] Tracking resume time for {session_id}.")
+                        db_session.last_resumed_at = now  # type: ignore
                         await local_db.commit()
             except Exception as e:
                 logger.error(f"[ClassroomAgentService] Failed to process session resume: {e}")
@@ -253,10 +249,13 @@ class ClassroomAgentService:
                     session_lang_code = await resolve_tts_language(local_db, session_id)
                 cleaned_t = clean_text_for_tts(text)
                 audio_content = await tts_service.synthesize(cleaned_t, session_lang_code, gender)
-                if audio_content:
+                if audio_content == "FALLBACK_TO_WEB_TTS":
+                    yield format_sse('audio_fallback', text=cleaned_t)
+                elif audio_content:
                     yield format_sse('audio', audioContent=audio_content)
             except Exception as e:
                 logger.error(f"[ClassroomAgentService] Failed to synthesize intercept audio: {e}")
+                yield format_sse('audio_fallback', text=text)
                 
             yield format_sse('agent_pipeline_log', step='pipeline_end')
             yield format_sse('turn_complete')
@@ -361,7 +360,6 @@ class ClassroomAgentService:
 
             has_tool_calls = False
             function_calls_to_run = []
-            function_call_parts = {}
             seen_call_ids = set()
             turn_text_chunks = []
             stream_finish_reason = None
@@ -449,25 +447,18 @@ class ClassroomAgentService:
                                 turn_text_chunks.append(to_emit)
                                 yield format_sse('transcript', sender='ai', text=to_emit)
                                 
-                                # Non-blocking streaming TTS chunking (sequential per user to avoid spamming the global queue)
+                                # Non-blocking streaming TTS chunking with parallel synthesis
                                 tts_buffer += to_emit
                                 tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
                                 for ready_text in ready_texts:
-                                    prev_task = tts_tasks[-1] if tts_tasks else None
-                                    
-                                    async def wrap_tts(t=ready_text, p_task=prev_task):
-                                        if p_task:
-                                            try:
-                                                await p_task
-                                            except Exception:
-                                                pass
-                                        cleaned_t = clean_text_for_tts(t)
-                                        return t, await tts_service.synthesize(cleaned_t, session_lang_code, gender)
+                                    cleaned_t = clean_text_for_tts(ready_text)
+                                    async def wrap_tts(t=ready_text, c_t=cleaned_t):
+                                        return t, await tts_service.synthesize(c_t, session_lang_code, gender)
                                             
                                     task = asyncio.create_task(wrap_tts())
                                     tts_tasks.append(task)
                             
-                            # Yield completed audio tasks from the front of the queue without blocking Gemini text stream
+                            # Yield completed audio tasks from the front of the queue in FIFO order
                             while tts_tasks and tts_tasks[0].done():
                                 original_text, audio_content = await tts_tasks.pop(0)
                                 if audio_content == "FALLBACK_TO_WEB_TTS":
@@ -587,7 +578,18 @@ class ClassroomAgentService:
                 fn_id = call.id
                 tools_called_this_turn.append(fn_name)
 
-                yield format_sse('agent_pipeline_log', step='tool_exec', tool_name=fn_name, args=fn_args)
+                tool_labels = {
+                    'read_project_document': 'Reading study document...',
+                    'manage_board_grid': 'Updating blackboard...',
+                    'search_image': 'Searching visual reference...',
+                    'search_web': 'Searching educational facts...',
+                    'read_board_item': 'Reviewing board content...',
+                    'render_simulation': 'Building interactive simulation...',
+                    'render_code_node': 'Preparing code editor...'
+                }
+                tool_label = tool_labels.get(fn_name, f'Working on {fn_name}...')
+
+                yield format_sse('agent_pipeline_log', step='tool_exec', tool_name=fn_name, args=fn_args, label=tool_label)
 
                 # Route tool execution
                 async with AsyncSessionLocal() as local_db:
@@ -606,11 +608,10 @@ class ClassroomAgentService:
                     )
                 )
 
-            # Only prompt Gemini to speak if no text was generated before executing tools
-            if not turn_text_chunks:
-                tool_responses.append(
-                    types.Part.from_text(text="[Tool execution complete. Please continue your response to the student.]")
-                )
+            # Guarantee that Gemini continues speaking to the student after tool calls
+            tool_responses.append(
+                types.Part.from_text(text="[Tool execution complete. Speak directly to the student now with your concise spoken insight and 1 focused check question.]")
+            )
 
             # Append the user's turn containing function responses to continue generation
             contents.append(
@@ -636,8 +637,9 @@ class ClassroomAgentService:
         # Catch any remaining text in the TTS buffer and launch final synthesis task
         tts_buffer, final_texts = extract_tts_text_chunks(tts_buffer, is_final=True)
         for final_text in final_texts:
-            async def wrap_tts_final(t=final_text):
-                return t, await tts_service.synthesize(t, session_lang_code, gender)
+            cleaned_final = clean_text_for_tts(final_text)
+            async def wrap_tts_final(t=final_text, c_t=cleaned_final):
+                return t, await tts_service.synthesize(c_t, session_lang_code, gender)
             task = asyncio.create_task(wrap_tts_final())
             tts_tasks.append(task)
 

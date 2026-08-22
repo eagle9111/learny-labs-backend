@@ -104,27 +104,20 @@ async def stream_classroom_chat_interaction(
         await db.commit()
         await db.refresh(session_memory)
 
+    # Use project-level tutor voice if available, fallback to request gender/voice
+    tutor_voice = None
+    if db_session.project and db_session.project.tutor_voice:
+        tutor_voice = db_session.project.tutor_voice
+    elif chat_data.gender:
+        tutor_voice = chat_data.gender
+
     documents = None
     if db_session.project_id:
         from app.models.project_document import ProjectDocument
         result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
         documents = result_docs.scalars().all()
 
-    # FORCE a complete refresh of the db_session with eager loaded relationships right before building prompt.
-    # This prevents ANY MissingGreenlet errors regardless of commits or expired identity maps.
-    refreshed_session = await db.scalar(
-        select(SessionModel)
-        .options(
-            selectinload(SessionModel.project),
-            selectinload(SessionModel.board_notes)
-        )
-        .filter(SessionModel.id == db_session.id)
-        .execution_options(populate_existing=True)
-    )
-    if refreshed_session:
-        db_session = refreshed_session
-
-    # Generate lesson plan if it doesn't exist
+    # Generate lesson plan if it doesn't exist (runs in isolated session with race-safety)
     from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
     await lesson_plan_service.generate_lesson_plan(db, session_id)
 
@@ -142,13 +135,6 @@ async def stream_classroom_chat_interaction(
         has_documents=bool(documents),
         has_board_items=has_board_items
     )
-
-    # Use project-level tutor voice if available, fallback to request gender/voice
-    tutor_voice = None
-    if db_session.project and db_session.project.tutor_voice:
-        tutor_voice = db_session.project.tutor_voice
-    elif chat_data.gender:
-        tutor_voice = chat_data.gender
 
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(

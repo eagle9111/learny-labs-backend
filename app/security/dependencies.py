@@ -6,8 +6,8 @@ from app.security.jwt_handler import verify_token
 from app.models.user import User
 
 async def get_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User:
-    # 1. Extract the access token from the HttpOnly cookies
-    token = request.cookies.get("access_token")
+    # 1. Extract the access token from the HttpOnly cookies or query params (for media previews)
+    token = request.cookies.get("access_token") or request.query_params.get("token")
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
     

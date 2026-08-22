@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from typing import Optional, List, Any
 from uuid import UUID
 from datetime import datetime
-from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel
+from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona
 from app.schemas.session import SessionResponse, ProjectDocumentResponse
 
 def sanitize_text(v: Optional[str], field_name: str, max_len: int = 100) -> Optional[str]:
@@ -36,7 +36,6 @@ class ProjectCreate(BaseModel):
     grade_level: str = Field(..., min_length=1, max_length=100)
     curriculum: str = Field(..., min_length=1, max_length=100)
     tutor_voice: Optional[str] = None
-    max_tokens_level: Optional[TokenManagementLevel] = TokenManagementLevel.MEDIUM
     ping_timeout_seconds: Optional[int] = Field(default=30, ge=30, le=300)
     session_timeout_seconds: Optional[int] = Field(default=100, ge=100, le=900)
     vad_interruption: Optional[bool] = True
@@ -85,7 +84,6 @@ class ProjectUpdate(BaseModel):
     grade_level: Optional[str] = None
     curriculum: Optional[str] = None
     tutor_voice: Optional[str] = None
-    max_tokens_level: Optional[TokenManagementLevel] = None
     ping_timeout_seconds: Optional[int] = Field(default=None, ge=30, le=300)
     session_timeout_seconds: Optional[int] = Field(default=None, ge=100, le=900)
     vad_interruption: Optional[bool] = None
@@ -122,7 +120,6 @@ class ProjectResponse(ProjectBase):
     grade_level: Optional[str] = None
     curriculum: Optional[str] = None
     tutor_voice: str
-    max_tokens_level: TokenManagementLevel
     ping_timeout_seconds: int
     session_timeout_seconds: int
     vad_interruption: bool

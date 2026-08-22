@@ -336,7 +336,8 @@ class QuizGeneratorService:
             '      "correct_option_id": "A",\n'
             '      "explanation": "...",\n'
             '      "topic": "...",\n'
-            '      "difficulty": "medium"\n'
+            '      "difficulty": "medium",\n'
+            '      "estimated_seconds": 60\n'
             "    }\n"
             "  ]\n"
             "}"

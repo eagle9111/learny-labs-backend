@@ -327,7 +327,7 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
 
     # Check for standalone image URL (e.g. R2 storage webp/png/jpg or markdown image)
     if re.match(r'^(?:!\[.*?\]\()?https?://[^\s)]+\.(?:png|jpg|jpeg|webp|gif|svg|avif)(?:\?[^\s)]*)?\)?$', cleaned, re.IGNORECASE) or \
-       re.match(r'^(?:!\[.*?\]\()?https?://[^\s)]+/(?:images|documents|uploads)/[^\s)]+\)?$', cleaned, re.IGNORECASE):
+       re.match(r'^(?:!\[.*?\]\()?https?://[^\s)]+/(?:images|uploads)/[^\s)]+\.(?:png|jpg|jpeg|webp|gif|svg|avif)(?:\?[^\s)]*)?\)?$', cleaned, re.IGNORECASE):
         return "image", normalize_image_content(cleaned)
 
     # Check for JSON structure
@@ -389,7 +389,20 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     elif c_type == "mermaid_diagram":
         return "mermaid_diagram", normalize_mermaid_content(raw_content)
     elif c_type == "image":
-        return "image", normalize_image_content(raw_content)
+        img_url = normalize_image_content(raw_content)
+        # Check if it's already an API page image endpoint like /api/v1/documents/.../pages/1
+        if '/pages/' in img_url:
+            return "image", img_url
+
+        # If it's a raw R2 PDF URL containing a document UUID in filename, convert it into visual page 1 image
+        doc_filename = img_url.split('/')[-1]
+        hex_uuid_match = re.search(r'([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})', doc_filename, re.IGNORECASE)
+        if hex_uuid_match and img_url.lower().endswith('.pdf'):
+            raw_uuid = hex_uuid_match.group(1).replace('-', '')
+            doc_uuid = f"{raw_uuid[:8]}-{raw_uuid[8:12]}-{raw_uuid[12:16]}-{raw_uuid[16:20]}-{raw_uuid[20:]}"
+            return "image", f"/api/v1/documents/{doc_uuid}/pages/1"
+
+        return "image", img_url
     elif c_type in ["simulation", "code_node"]:
         return c_type, raw_content
     

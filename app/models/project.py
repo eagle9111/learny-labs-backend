@@ -5,7 +5,7 @@ from sqlalchemy import String, Text, ForeignKey, DateTime, Enum, Boolean, Intege
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.connection import Base
-from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona, TokenManagementLevel
+from app.models.session import PriorKnowledgeLevel, TutorLanguage, TutorPersona
 
 if TYPE_CHECKING:
     from app.models.user import User
@@ -32,7 +32,6 @@ class Project(Base):
     language: Mapped[TutorLanguage] = mapped_column(Enum(TutorLanguage), default=TutorLanguage.ENGLISH, nullable=False)
     tutor_persona: Mapped[Optional[TutorPersona]] = mapped_column(Enum(TutorPersona), default=TutorPersona.ENCOURAGING, nullable=True)
     tutor_voice: Mapped[str] = mapped_column(String, default="en_US-kusal-medium", nullable=False)
-    max_tokens_level: Mapped[TokenManagementLevel] = mapped_column(Enum(TokenManagementLevel), default=TokenManagementLevel.MEDIUM, nullable=False)
 
     # Scope metadata (previously in question_analyzers table)
     subject: Mapped[Optional[str]] = mapped_column(String, nullable=True)

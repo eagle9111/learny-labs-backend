@@ -25,11 +25,6 @@ class TutorPersona(enum.Enum):
     STRICT = "strict"
     SOCRATIC = "socratic"
 
-class TokenManagementLevel(enum.Enum):
-    SHORT = "short"
-    MEDIUM = "medium"
-    LONG = "long"
-
 class AIState(enum.Enum):
     SETUP = "setup"
     LISTENING = "listening"

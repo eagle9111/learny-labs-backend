@@ -23,11 +23,44 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'^\s*#+\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'^\s*\d+\.\s+', '', text, flags=re.MULTILINE)
-    # 7. Remove all asterisks, hashes, backticks, underscores, tildes unconditionally so TTS never speaks symbols or breaks
-    text = re.sub(r'[*_~`#]', '', text)
-    # 8. Ensure proper spacing after punctuation so words never run together
-    text = re.sub(r'([,.!?:;])([A-Za-z\u0600-\u06FF])', r'\1 \2', text)
-    # 9. Clean up extra whitespace
+    # 7. Heal common OCR word fragmentation artifacts
+    text = re.sub(r'\ble\s+ak\s+age\b', 'leakage', text, flags=re.I)
+    text = re.sub(r'\bNeut\s+ron\b', 'neutron', text, flags=re.I)
+    text = re.sub(r'\bOne\s*-\s*G\s*roup\b', 'One-Group', text, flags=re.I)
+    text = re.sub(r'(\b\w+)\s+-\s+(\w+\b)', r'\1-\2', text)
+    # 8. Convert LaTeX fractions and common math symbols to spoken words
+    text = re.sub(r'\\d?frac\{([^}]+)\}\{([^}]+)\}', r'\1 over \2', text)
+    text = re.sub(r'\\(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\b', r'\1', text, flags=re.IGNORECASE)
+    text = re.sub(r'\\(Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)\b', r'\1', text)
+    greek_map = {
+        'δ': ' delta ', 'Δ': ' Delta ', '∇': ' del ', 'Φ': ' Phi ', 'φ': ' phi ',
+        'Σ': ' Sigma ', 'σ': ' sigma ', 'ν': ' nu ', 'λ': ' lambda ', 'μ': ' mu ',
+        'π': ' pi ', 'θ': ' theta ', 'α': ' alpha ', 'β': ' beta ', 'γ': ' gamma ',
+        'ω': ' omega ', 'Ω': ' Omega ', '−': ' minus '
+    }
+    for g_char, g_word in greek_map.items():
+        text = text.replace(g_char, g_word)
+    text = text.replace('\\times', ' times ')
+    text = text.replace('\\cdot', ' times ')
+    text = text.replace('\\pm', ' plus or minus ')
+    text = text.replace('\\approx', ' approximately ')
+    text = text.replace('\\infty', ' infinity ')
+    text = text.replace('\\nabla', ' del ')
+    text = text.replace('\\partial', ' partial ')
+    text = text.replace('\\mathcal', '')
+    text = text.replace('\\mathbf', '')
+    text = text.replace('\\text', '')
+    text = re.sub(r'\s*=\s*', ' equals ', text)
+    text = re.sub(r'\s*\+\s*', ' plus ', text)
+    text = re.sub(r'(?<=\d|\))\s*-\s*(?=\d|\()', ' minus ', text)
+    text = re.sub(r'\^2\b', ' squared', text)
+    text = re.sub(r'\^3\b', ' cubed', text)
+    text = re.sub(r'\^(\d+)\b', r' to the power of \1', text)
+    # 9. Remove all asterisks, hashes, backticks, underscores, tildes unconditionally
+    text = re.sub(r'[*_~`#\$\\]', '', text)
+    text = re.sub(r'\{|\}', '', text)
+    text = re.sub(r'\s+([,.:;!?])', r'\1', text)
+    # 10. Clean up extra whitespace
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 

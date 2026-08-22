@@ -1,8 +1,9 @@
+import asyncio
+import io
 import logging
 import uuid
-import httpx
-import io
 from typing import Any, List, Optional
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session import Session as SessionModel
@@ -47,6 +48,13 @@ def _run_local_ocr(image_bytes: bytes) -> str:
         logger.error(f"[OCR] Local OCR extraction error: {e}")
         return ""
 
+def _get_page_text(page: Any) -> str:
+    """Safely extracts text string from a PyMuPDF page object."""
+    raw = page.get_text()
+    if isinstance(raw, str):
+        return raw
+    return str(raw or "")
+
 def _extract_pdf_content(
     doc_bytes: bytes,
     filename: str,
@@ -56,7 +64,7 @@ def _extract_pdf_content(
 ) -> str:
     """
     Extracts text from PDF documents using PyMuPDF.
-    If a page is scanned (no digital text), automatically falls back to local RapidOCR.
+    Fast digital text extraction first; strictly limited OCR fallback for scanned PDFs only.
     """
     try:
         import pymupdf
@@ -69,20 +77,12 @@ def _extract_pdf_content(
         MAX_PAGES_TO_EXTRACT = 5
 
         if query:
-            # Smart search: check pages until up to 5 matches are found
+            # Fast in-memory digital text scan across all pages (< 10ms)
             for i in range(total_pages):
                 if len(extracted_pages) >= MAX_PAGES_TO_EXTRACT:
                     break
                 page = doc[i]
-                raw_text = page.get_text()
-                page_text = str(raw_text) if raw_text else ""
-                # If page has little to no text, run local OCR on rendered image
-                if len(page_text.strip()) < 30:
-                    pix = page.get_pixmap(dpi=150)
-                    ocr_text = _run_local_ocr(pix.tobytes("png"))
-                    if ocr_text:
-                        page_text = ocr_text
-
+                page_text = _get_page_text(page)
                 if query in page_text.lower():
                     extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
 
@@ -91,6 +91,20 @@ def _extract_pdf_content(
                 if total_pages > MAX_PAGES_TO_EXTRACT and len(extracted_pages) == MAX_PAGES_TO_EXTRACT:
                     res += f"\n\n[System Note: Returned top {MAX_PAGES_TO_EXTRACT} matching pages out of {total_pages} total pages.]"
                 return res
+
+            # If digital search found nothing, check if the PDF is scanned (sample first 3 pages)
+            sample_len = sum(len(_get_page_text(doc[i]).strip()) for i in range(min(3, total_pages)))
+            if sample_len < 30:
+                # Scanned PDF: OCR first 2 pages max
+                for i in range(min(2, total_pages)):
+                    page = doc[i]
+                    pix = page.get_pixmap(dpi=150)
+                    ocr_text = _run_local_ocr(pix.tobytes("png"))
+                    if ocr_text:
+                        extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} (Scanned OCR) ---\n{ocr_text.strip()}")
+                    if extracted_pages:
+                        return "\n\n".join(extracted_pages)
+
             return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
             start_idx = max(0, start_page - 1)
@@ -98,18 +112,32 @@ def _extract_pdf_content(
             max_end = min(total_pages, start_idx + MAX_PAGES_TO_EXTRACT)
             end_idx = min(max_end, max(start_idx + 1, end_page))
 
+            # Sample to detect if PDF is completely scanned
+            sample_len = sum(len(_get_page_text(doc[i]).strip()) for i in range(min(5, total_pages)))
+            is_scanned = (sample_len < 30)
+
+            ocr_count = 0
+            MAX_OCR_PAGES = 2
+
             for i in range(start_idx, end_idx):
                 page = doc[i]
-                raw_text = page.get_text()
-                page_text = str(raw_text) if raw_text else ""
-                # If page has little to no text, run local OCR on rendered image
-                if len(page_text.strip()) < 30:
-                    pix = page.get_pixmap(dpi=150)
-                    ocr_text = _run_local_ocr(pix.tobytes("png"))
-                    if ocr_text:
-                        page_text = ocr_text
+                page_text = _get_page_text(page).strip()
 
-                extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text.strip()}")
+                # Only run OCR if page has no text AND document is a scanned PDF (capped at 2 pages)
+                if not page_text and is_scanned and ocr_count < MAX_OCR_PAGES:
+                    try:
+                        pix = page.get_pixmap(dpi=150)
+                        ocr_text = _run_local_ocr(pix.tobytes("png"))
+                        if ocr_text:
+                            page_text = ocr_text.strip()
+                            ocr_count += 1
+                    except Exception as ocr_err:
+                        logger.warning(f"[Document Tool] OCR fallback error on page {i+1}: {ocr_err}")
+
+                if not page_text:
+                    page_text = "[Visual diagram / illustration or no digital text on this page]"
+
+                extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text}")
 
             text_content = "\n\n".join(extracted_pages)
             if total_pages > end_idx:
@@ -118,8 +146,6 @@ def _extract_pdf_content(
     except Exception as pdf_err:
         logger.error(f"[Document Tool] PyMuPDF error for {filename}: {pdf_err}")
         return f"Error reading PDF '{filename}': {str(pdf_err)}"
-
-import asyncio
 
 async def _extract_single_doc(
     doc: ProjectDocument,
@@ -136,7 +162,7 @@ async def _extract_single_doc(
     filename = str(doc.filename)
 
     logger.info(f"[Document Tool] Reading document: {filename} from {url}")
-    async with httpx.AsyncClient(timeout=25.0) as http_client:
+    async with httpx.AsyncClient(timeout=10.0) as http_client:
         resp = await http_client.get(url)
         resp.raise_for_status()
         doc_bytes = resp.content
@@ -184,6 +210,13 @@ async def _extract_single_doc(
             query,
             start_page,
             end_page
+        )
+        page_num = max(1, start_page)
+        image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
+        text_content = (
+            f"[PDF VISUAL PAGE IMAGE: {image_url}]\n"
+            f"Note: Post this page directly on the student's board with `manage_board_grid(action='add', content_type='image', content='{image_url}', title='{filename} - Page {page_num}')` so the student can view the exact visual page layout, formulas, and diagrams.\n\n"
+            + text_content
         )
 
     # Word documents (.docx)

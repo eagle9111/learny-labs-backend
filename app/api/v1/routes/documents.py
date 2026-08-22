@@ -1,5 +1,6 @@
 import logging
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request
+import httpx
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from typing import cast, Optional
@@ -108,3 +109,64 @@ async def delete_document(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to delete document: {str(e)}"
         )
+
+@router.get("/{document_id}/pages/{page_number}")
+@limiter.limit("120/minute")
+async def get_document_page_image(
+    request: Request,
+    document_id: UUID,
+    page_number: int,
+    db: AsyncSession = Depends(get_db)
+):
+    """Renders and streams a specific PDF page as a high-resolution PNG image."""
+    result = await db.execute(select(ProjectDocument).filter(
+        ProjectDocument.id == document_id
+    ))
+    doc = result.scalars().first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    url = str(doc.file_path)
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as http_client:
+            resp = await http_client.get(url)
+            resp.raise_for_status()
+            doc_bytes = resp.content
+
+        if url.lower().endswith('.pdf'):
+            import pymupdf
+            pdf_doc = pymupdf.open(stream=doc_bytes, filetype="pdf")
+            if page_number < 1 or page_number > len(pdf_doc):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Page number {page_number} is out of range (1 - {len(pdf_doc)})"
+                )
+            page = pdf_doc[page_number - 1]
+            pix = page.get_pixmap(dpi=150)
+            png_bytes = pix.tobytes("png")
+            return Response(
+                content=png_bytes,
+                media_type="image/png",
+                headers={"Cache-Control": "public, max-age=86400"}
+            )
+        else:
+            # If already an image or other format, return original bytes
+            media_type = "image/png"
+            if url.lower().endswith(('.jpg', '.jpeg')):
+                media_type = "image/jpeg"
+            elif url.lower().endswith('.webp'):
+                media_type = "image/webp"
+            return Response(
+                content=doc_bytes,
+                media_type=media_type,
+                headers={"Cache-Control": "public, max-age=86400"}
+            )
+    except HTTPException:
+        raise
+    except Exception as err:
+        logger.error(f"[DocumentPagePreview] Failed to render page {page_number} for {document_id}: {err}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to render document page: {str(err)}"
+        )
+

@@ -9,7 +9,7 @@ from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.project import Project
-from app.models.session import Session as SessionModel, TokenManagementLevel, TutorLanguage
+from app.models.session import Session as SessionModel, TutorLanguage
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
 
@@ -55,7 +55,6 @@ async def create_project(
         grade_level=payload.grade_level,
         curriculum=payload.curriculum,
         tutor_voice=tutor_voice,
-        max_tokens_level=payload.max_tokens_level or TokenManagementLevel.MEDIUM,
         ping_timeout_seconds=payload.ping_timeout_seconds,
         session_timeout_seconds=payload.session_timeout_seconds
     )
@@ -130,8 +129,6 @@ async def update_project(
         project.curriculum = payload.curriculum
     if payload.tutor_voice is not None:
         project.tutor_voice = payload.tutor_voice
-    if payload.max_tokens_level is not None:
-        project.max_tokens_level = payload.max_tokens_level
     
     target_ping = payload.ping_timeout_seconds if payload.ping_timeout_seconds is not None else project.ping_timeout_seconds
     target_session = payload.session_timeout_seconds if payload.session_timeout_seconds is not None else project.session_timeout_seconds
