@@ -30,12 +30,11 @@ def get_r2_client():
         )
     )
 
-def upload_file_to_r2(file: UploadFile, folder_name: str) -> dict:
+def upload_file_to_r2(file: UploadFile, folder_name: str, prefix: str | None = None) -> dict:
     """
     Uploads a file to Cloudflare R2 bucket.
     If the file is an image, compresses it to WebP format to optimize storage and transfer.
-    Files are stored in a session-specific or category-specific folder structure:
-      learny_labs_sessions/{folder_name}/{subfolder}/{unique_filename}
+    Files are stored in a clean categorized folder structure.
     """
     r2_client = get_r2_client()
     if not r2_client:
@@ -102,7 +101,12 @@ def upload_file_to_r2(file: UploadFile, folder_name: str) -> dict:
 
     # Generate unique filename to avoid collision
     unique_id = uuid.uuid4().hex
-    object_key = f"learny_labs_sessions/{folder_name}/{subfolder}/{unique_id}_{filename}"
+    if prefix is not None:
+        object_key = f"{prefix}/{folder_name}/{subfolder}/{unique_id}_{filename}" if prefix else f"{folder_name}/{subfolder}/{unique_id}_{filename}"
+    elif folder_name in ["logos", "avatars", "organizations", "organization_logos"]:
+        object_key = f"organizations/logos/{unique_id}_{filename}"
+    else:
+        object_key = f"learny_labs_sessions/{folder_name}/{subfolder}/{unique_id}_{filename}"
 
     # Upload to R2 S3 bucket
     try:

@@ -2,6 +2,7 @@ from enum import Enum
 
 class Provider(str, Enum):
     GOOGLE = "google"
+    JWT = "jwt"
 
 
 class DiagramContentType(str, Enum):

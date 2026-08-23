@@ -1,15 +1,37 @@
 import hashlib
-from fastapi import APIRouter, Depends, Response, Request, HTTPException
+from fastapi import APIRouter, Depends, Response, Request, HTTPException, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.db.connection import get_db
-from app.schemas.auth_schema import GoogleLoginRequest, LoginResponse, UserResponse
-from app.shared.services.auth_service import authenticate_google_user, refresh_user_token
+from app.schemas.auth_schema import (
+    GoogleLoginRequest,
+    LoginResponse,
+    UserResponse,
+    OrgRegistrationRequest,
+    JWTLoginRequest,
+    SendVerificationCodeRequest,
+    ForgotPasswordRequest,
+    ChangePasswordRequest,
+    UpdateOrganizationRequest,
+    DeleteAccountRequest
+)
+from app.shared.services.auth_service import (
+    authenticate_google_user,
+    refresh_user_token,
+    authenticate_jwt_user,
+    register_organization,
+    reset_organization_password,
+    change_user_password,
+    update_organization_profile,
+    delete_user_account
+)
+from app.shared.services.verification_service import send_verification_code
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.token_blocklist import TokenBlocklist
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
+from app.shared.services.cloudflare_service import upload_file_to_r2
 
 router = APIRouter()
 settings = get_settings()
@@ -82,6 +104,69 @@ async def google_login(request: Request, request_data: GoogleLoginRequest, respo
     return {"message": "Successfully logged in", "user": user}
 
 
+@router.post("/jwt/login", response_model=LoginResponse)
+@limiter.limit("10/minute")
+async def jwt_login(request: Request, request_data: JWTLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    user, access_token, refresh_token = await authenticate_jwt_user(request_data.email, request_data.password, db, request)
+    set_auth_cookies(request, response, access_token, refresh_token)
+    return {"message": "Successfully logged in", "user": user}
+
+
+@router.post("/forgot-password")
+@limiter.limit("5/minute")
+async def forgot_password(request: Request, request_data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
+    result = await reset_organization_password(request_data.email, db, request)
+    return result
+
+
+@router.post("/change-password")
+@limiter.limit("5/minute")
+async def change_password(
+    request: Request,
+    request_data: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await change_user_password(current_user, request_data.old_password, request_data.new_password, db, request)
+    return result
+
+
+@router.post("/send-verification-code")
+@limiter.limit("5/minute")
+async def send_email_code(request: Request, request_data: SendVerificationCodeRequest, db: AsyncSession = Depends(get_db)):
+    result = await send_verification_code(request_data.email, db)
+    return result
+
+
+@router.post("/jwt/register/organization", response_model=LoginResponse)
+@limiter.limit("5/minute")
+async def org_register(request: Request, request_data: OrgRegistrationRequest, response: Response, db: AsyncSession = Depends(get_db)):
+    user, access_token, refresh_token = await register_organization(request_data, db, request)
+    set_auth_cookies(request, response, access_token, refresh_token)
+    return {"message": "Successfully registered organization", "user": user}
+
+@router.post("/jwt/upload-logo")
+@limiter.limit("5/minute")
+async def upload_logo(request: Request, file: UploadFile = File(...)):
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="File must be an image")
+    
+    # Let the service compress and upload
+    result = upload_file_to_r2(file, folder_name="logos")
+    
+    return {"url": result["secure_url"]}
+
+@router.put("/organization", response_model=UserResponse)
+@limiter.limit("10/minute")
+async def update_org_profile(
+    request: Request,
+    request_data: UpdateOrganizationRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    updated_user = await update_organization_profile(current_user, request_data, db, request)
+    return updated_user
+
 @router.post("/refresh", response_model=LoginResponse)
 @limiter.limit("10/minute")
 async def refresh_token(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
@@ -132,6 +217,28 @@ async def logout(request: Request, response: Response, db: AsyncSession = Depend
     public_params["httponly"] = False
     response.delete_cookie(key="logged_in", **public_params)
     return {"message": "Successfully logged out"}
+
+
+@router.delete("/account")
+@limiter.limit("5/minute")
+async def delete_account(
+    request: Request,
+    response: Response,
+    request_data: DeleteAccountRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await delete_user_account(current_user, request_data, db, request)
+
+    # Clear auth cookies upon deletion
+    params = _cookie_params(request)
+    response.delete_cookie(key="access_token", **params)
+    response.delete_cookie(key="refresh_token", **params)
+    public_params = params.copy()
+    public_params["httponly"] = False
+    response.delete_cookie(key="logged_in", **public_params)
+
+    return result
 
 
 @router.get("/me", response_model=UserResponse)

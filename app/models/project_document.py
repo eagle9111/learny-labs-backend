@@ -21,5 +21,5 @@ class ProjectDocument(Base):
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
 
     project: Mapped[Optional["Project"]] = relationship("Project", back_populates="documents")
-    user: Mapped["User"] = relationship("User")
+    user: Mapped["User"] = relationship("User", back_populates="documents", passive_deletes=True)
 

@@ -48,7 +48,7 @@ class Project(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)
 
-    user: Mapped["User"] = relationship("User", back_populates="projects")
+    user: Mapped["User"] = relationship("User", back_populates="projects", passive_deletes=True)
     sessions: Mapped[List["Session"]] = relationship("Session", back_populates="project", cascade="all, delete-orphan")
     documents: Mapped[List["ProjectDocument"]] = relationship("ProjectDocument", back_populates="project", cascade="all, delete-orphan")
     quizzes: Mapped[List["ProjectQuiz"]] = relationship("ProjectQuiz", back_populates="project", passive_deletes=True)

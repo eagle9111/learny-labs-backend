@@ -24,7 +24,7 @@ class UserLearningProfile(Base):
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
 
-    user = relationship("User", back_populates="learning_profile")
+    user = relationship("User", back_populates="learning_profile", passive_deletes=True)
 
     __table_args__ = (
         Index("idx_learning_profile_user_id", "user_id"),

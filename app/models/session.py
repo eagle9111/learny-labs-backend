@@ -50,7 +50,7 @@ class Session(Base):
     last_resumed_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
 
-    user = relationship("User", back_populates="sessions")
+    user = relationship("User", back_populates="sessions", passive_deletes=True)
     project = relationship("Project", back_populates="sessions")
     memory = relationship("SessionMemory", back_populates="session", uselist=False, cascade="all, delete-orphan")
     lesson_plan = relationship("SessionLessonPlan", back_populates="session", uselist=False, cascade="all, delete-orphan")

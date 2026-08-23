@@ -1,6 +1,7 @@
 from fastapi import Request, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.jwt_handler import verify_token
 from app.models.user import User
@@ -19,7 +20,9 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
         raise HTTPException(status_code=401, detail="Token expired or invalid")
         
     # 3. Fetch the user from the database
-    result = await db.execute(select(User).filter(User.id == user_id))
+    result = await db.execute(
+        select(User).options(selectinload(User.organization)).filter(User.id == user_id)
+    )
     user = result.scalars().first()
     if not user:
         raise HTTPException(status_code=401, detail="User not found")

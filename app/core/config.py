@@ -30,6 +30,13 @@ class Settings(BaseSettings):
     CONTACT_EMAIL: str = ""
     DAILY_TOKEN_BUDGET: int = 1500000
 
+    ZOHO_SERVER_NAME: str = "smtp.zoho.com"
+    ZOHO_DOMAIN: str = ""
+    ZOHO_USERNAME: str = ""
+    ZOHO_PASSWORD: str = ""
+    ZOHO_TLS_PORT: int = 587
+    ZOHO_SENDER_EMAIL: str = ""
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
