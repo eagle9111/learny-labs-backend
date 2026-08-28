@@ -195,7 +195,16 @@ async def get_session_transcripts(
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
         
-    query = select(SessionTranscript).filter(SessionTranscript.session_id == db_session.id)
+    query = select(SessionTranscript).filter(
+        SessionTranscript.session_id == db_session.id,
+        ~SessionTranscript.text.like("[SESSION_%"),
+        ~SessionTranscript.text.like("[SYSTEM_%"),
+        ~SessionTranscript.text.like("[SYSTEM:%"),
+        ~SessionTranscript.text.like("[System:%"),
+        ~SessionTranscript.text.like("*[System:%"),
+        ~SessionTranscript.text.like("[IDLE_PING%"),
+        ~SessionTranscript.text.like("[USER_INTERRUPT%"),
+    )
     
     # 1. Filter by Sender
     if sender and sender != 'both':
@@ -276,47 +285,85 @@ async def export_session_transcripts(
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
         
-    result_transcripts = await db.execute(select(SessionTranscript).filter(SessionTranscript.session_id == db_session.id).order_by(SessionTranscript.created_at.asc()))
+    result_transcripts = await db.execute(
+        select(SessionTranscript)
+        .filter(
+            SessionTranscript.session_id == db_session.id,
+            ~SessionTranscript.text.like("[SESSION_%"),
+            ~SessionTranscript.text.like("[SYSTEM_%"),
+            ~SessionTranscript.text.like("[SYSTEM:%"),
+            ~SessionTranscript.text.like("[System:%"),
+            ~SessionTranscript.text.like("*[System:%"),
+            ~SessionTranscript.text.like("[IDLE_PING%"),
+            ~SessionTranscript.text.like("[USER_INTERRUPT%"),
+        )
+        .order_by(SessionTranscript.created_at.asc())
+    )
     transcripts = result_transcripts.scalars().all()
     
-    session_name_safe = db_session.name.replace(" ", "_").lower()
-    
+    import re
+    def clean_transcript_text(raw: str) -> str:
+        if not raw:
+            return ""
+        s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', '', raw, flags=re.IGNORECASE)
+        s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
+        s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
+        s = re.sub(r'\[BOARD(?: ADD)?\][\s\S]*?\[\/BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
+        s = re.sub(r'\[\/?BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
+        return re.sub(r'\s+', ' ', s).strip()
+
+    def strip_markdown(text: str) -> str:
+        s = re.sub(r'\*\*(.*?)\*\*', r'\1', text)
+        s = re.sub(r'\*(.*?)\*', r'\1', s)
+        s = re.sub(r'__(.*?)__', r'\1', s)
+        s = re.sub(r'_(.*?)_', r'\1', s)
+        s = re.sub(r'`{1,3}(.*?)`{1,3}', r'\1', s)
+        s = re.sub(r'^#+\s+', '', s, flags=re.MULTILINE)
+        return s.strip()
+
+    clean_transcripts = []
+    for t in transcripts:
+        c_text = clean_transcript_text(t.text)
+        if c_text:
+            clean_transcripts.append((t, c_text))
+
     if format == "json":
         import json
         data = [
             {
                 "id": str(t.id),
-                "sender": t.sender,
-                "text": t.text,
+                "speaker": "Student" if str(t.sender) == "user" else "AI Tutor",
+                "sender": str(t.sender),
+                "text": strip_markdown(c_text),
                 "created_at": t.created_at.isoformat()
             }
-            for t in transcripts
+            for t, c_text in clean_transcripts
         ]
         content = json.dumps(data, indent=2)
         filename = f"transcript_{session_name_safe}.json"
         media_type = "application/json"
     elif format == "md":
-        content = f"# Transcript for Session: {db_session.name}\n\n"
-        content += f"Generated on: {datetime.now(timezone.utc).date().isoformat()}\n\n"
+        content = f"# Transcript: {db_session.name}\n\n"
+        content += f"_Generated on: {datetime.now(timezone.utc).strftime('%B %d, %Y')}_\n\n"
         content += "---\n\n"
-        for t in transcripts:
-            sender_name = "You" if str(t.sender) == "user" else "AI Tutor"
-            time_str = t.created_at.strftime("%H:%M:%S")
-            content += f"### **{sender_name}** _({time_str})_\n"
-            content += f"{t.text}\n\n"
+        for t, c_text in clean_transcripts:
+            sender_name = "Student" if str(t.sender) == "user" else "AI Tutor"
+            time_str = t.created_at.strftime("%I:%M %p")
+            content += f"### **{sender_name}** _({time_str})_\n\n"
+            content += f"{c_text}\n\n"
         filename = f"transcript_{session_name_safe}.md"
         media_type = "text/markdown"
     else:
         content = f"Transcript for Session: {db_session.name}\n"
-        content += f"Generated on: {datetime.now(timezone.utc).date().isoformat()}\n"
+        content += f"Date: {datetime.now(timezone.utc).strftime('%B %d, %Y')}\n"
         content += "========================================\n\n"
-        for t in transcripts:
-            sender_name = "You" if str(t.sender) == "user" else "AI Tutor"
-            time_str = t.created_at.strftime("%H:%M:%S")
-            content += f"[{time_str}] {sender_name}:\n{t.text}\n\n"
+        for t, c_text in clean_transcripts:
+            sender_name = "Student" if str(t.sender) == "user" else "AI Tutor"
+            time_str = t.created_at.strftime("%I:%M %p")
+            content += f"[{time_str}] {sender_name}:\n{strip_markdown(c_text)}\n\n"
         filename = f"transcript_{session_name_safe}.txt"
         media_type = "text/plain"
-        
+
     headers = {
         "Content-Disposition": f"attachment; filename={filename}"
     }

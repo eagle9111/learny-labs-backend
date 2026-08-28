@@ -13,6 +13,24 @@ async def send_verification_code(email: str, db: AsyncSession) -> dict:
     normalized_email = email.strip().lower()
     now = datetime.now(timezone.utc)
 
+    # Check if verification email is already registered to an existing organization or user
+    from app.models.organization import Organization
+    from app.models.user import User
+
+    org_res = await db.execute(select(Organization).filter(Organization.verification_email == normalized_email))
+    if org_res.scalars().first():
+        raise HTTPException(
+            status_code=400,
+            detail="This email address is already registered to an existing organization."
+        )
+
+    user_res = await db.execute(select(User).filter(User.email == normalized_email))
+    if user_res.scalars().first():
+        raise HTTPException(
+            status_code=400,
+            detail="This email address is already registered to an existing user account."
+        )
+
     # Check for existing record to enforce 3-minute cooldown
     result = await db.execute(select(EmailVerification).filter(EmailVerification.email == normalized_email))
     record = result.scalars().first()

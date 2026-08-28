@@ -65,12 +65,12 @@ LOGGING_CONFIG = {
         },
         'uvicorn': {
             'handlers': ['console'],
-            'level': 'WARNING',
+            'level': 'INFO',
             'propagate': False,
         },
         'uvicorn.error': {
             'handlers': ['console'],
-            'level': 'WARNING',
+            'level': 'INFO',
             'propagate': False,
         },
         'uvicorn.access': {
@@ -105,11 +105,13 @@ logging.config.dictConfig(LOGGING_CONFIG)
 settings = get_settings()
 
 from contextlib import asynccontextmanager
-from app.db.connection import SessionLocal
+from app.db.connection import SessionLocal, engine, Base
 from app.shared.services.country_service import seed_curriculum_options
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
     # Seed curriculum options if table is empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
@@ -147,15 +149,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
-    allow_origin_regex=r"https?://(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
+    allow_origin_regex=r"https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
 )
 
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
+app.include_router(organization.router, prefix="/api/v1", tags=["organization"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(sessions.router, prefix="/api/v1/sessions", tags=["sessions"])
 app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])

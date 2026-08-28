@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     FALLBACK_LLM_PROVIDER: str = "gemini"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
+    SUPPORT_EMAIL: str = "help@learny-labs.com"
     DAILY_TOKEN_BUDGET: int = 1500000
 
     ZOHO_SERVER_NAME: str = "smtp.zoho.com"

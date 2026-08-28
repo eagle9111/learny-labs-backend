@@ -1,4 +1,5 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from typing import Any
 from uuid import UUID
 import re
 
@@ -13,6 +14,7 @@ class OrganizationResponse(BaseModel):
     logo_url: str | None = None
     website_url: str | None = None
     is_verified: bool
+    max_students: int = 50
 
     class Config:
         from_attributes = True
@@ -22,14 +24,38 @@ class UserResponse(BaseModel):
     email: str
     full_name: str | None = None
     pic: str | None = None
+    role: str = "student"
+    organization_id: UUID | None = None
     organization: OrganizationResponse | None = None
 
     class Config:
         from_attributes = True
 
+    @model_validator(mode='before')
+    @classmethod
+    def resolve_effective_org(cls, data: Any) -> Any:
+        if hasattr(data, 'organization') and hasattr(data, 'member_of_organization'):
+            org = getattr(data, 'organization', None) or getattr(data, 'member_of_organization', None)
+            if org and getattr(data, 'organization', None) is None:
+                return {
+                    "id": getattr(data, "id"),
+                    "email": getattr(data, "email"),
+                    "full_name": getattr(data, "full_name", None),
+                    "pic": getattr(data, "pic", None),
+                    "role": getattr(data, "role", "student"),
+                    "organization_id": getattr(data, "organization_id", None),
+                    "organization": org,
+                }
+        return data
+
 class LoginResponse(BaseModel):
     message: str = "Successfully logged in"
     user: UserResponse
+
+class OrgRegistrationResponse(BaseModel):
+    message: str = "Organization registered successfully. Your account is pending administrator review and approval."
+    org_name: str
+    verification_email: str
 
 class SendVerificationCodeRequest(BaseModel):
     email: str
@@ -90,4 +116,10 @@ class UpdateOrganizationRequest(BaseModel):
 class DeleteAccountRequest(BaseModel):
     password: str | None = None
     confirm_text: str | None = None
+
+class ContactSupportRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=255)
+    subject: str = Field(..., min_length=2, max_length=200)
+    message: str = Field(..., min_length=5, max_length=3000)
+
 

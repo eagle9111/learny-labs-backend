@@ -197,6 +197,8 @@ class ClassroomAgentService:
                     logger.info(f"[ClassroomAgentService] Turn {turn_id} for user {user_id} superseded by new request.")
                     break
                 yield chunk
+        except asyncio.CancelledError:
+            logger.info(f"[ClassroomAgentService] Client disconnected for session {session_id[:8]}... Stream cancelled cleanly.")
         finally:
             if user_id and self._active_users.get(user_id) == turn_id:
                 self._active_users.pop(user_id, None)
@@ -289,7 +291,18 @@ class ClassroomAgentService:
             except Exception as q_err:
                 logger.error(f"[ClassroomAgentService] Error updating quiz memory metrics: {q_err}")
 
-        if session_id and not is_system_event:
+        is_synthetic_prompt = (
+            prompt.startswith("[SESSION_START:")
+            or prompt.startswith("[SESSION_RESUME:")
+            or prompt.startswith("[SYSTEM_")
+            or prompt.startswith("[SYSTEM:")
+            or prompt.startswith("[System:")
+            or prompt.startswith("*[System:")
+            or prompt.startswith("[IDLE_PING")
+            or (prompt.startswith("[") and prompt.endswith("]"))
+        )
+
+        if session_id and not is_system_event and not is_synthetic_prompt:
             async with AsyncSessionLocal() as local_db:
                 await session_archive_service.save_classroom_transcript(local_db, session_id, "user", prompt)
 

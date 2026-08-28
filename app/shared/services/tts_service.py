@@ -130,7 +130,9 @@ class TTSService:
                         audio_data += chunk["data"]  # type: ignore
 
                 if not audio_data:
+                    logging.getLogger(__name__).warning(f"[TTSService] ⚠️ Edge-TTS returned no audio data. Triggering fallback to Web Speech API.")
                     return "FALLBACK_TO_WEB_TTS"
+                logging.getLogger(__name__).info(f"[TTSService] 🌐 Synthesized using Edge-TTS: voice={voice_id} ({len(text)} chars)")
                 return base64.b64encode(audio_data).decode("utf-8")
                 
             # Otherwise, use local Piper models
@@ -143,7 +145,7 @@ class TTSService:
                 onnx_path = os.path.abspath(os.path.join(os.path.dirname(__file__), f"../../../models/piper/{voice_id}.onnx"))
             
             if not os.path.exists(onnx_path):
-                logging.getLogger(__name__).warning(f"[TTSService] Model not found locally: {onnx_path}. Triggering fallback.")
+                logging.getLogger(__name__).warning(f"[TTSService] ⚠️ Piper model not found locally: {onnx_path}. Triggering fallback to Web Speech API.")
                 return "FALLBACK_TO_WEB_TTS"
                 
             def run_piper_sync():
@@ -163,6 +165,7 @@ class TTSService:
 
             # Run synchronous Piper inference in a thread to not block the async event loop
             b64_audio = await asyncio.to_thread(run_piper_sync)
+            logging.getLogger(__name__).info(f"[TTSService] 🎙️ Synthesized using local Piper model: voice={voice_id} ({len(text)} chars)")
             return b64_audio
             
         except Exception as err:

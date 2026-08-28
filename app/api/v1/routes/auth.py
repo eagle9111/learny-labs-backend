@@ -6,6 +6,7 @@ from app.db.connection import get_db
 from app.schemas.auth_schema import (
     GoogleLoginRequest,
     LoginResponse,
+    OrgRegistrationResponse,
     UserResponse,
     OrgRegistrationRequest,
     JWTLoginRequest,
@@ -13,7 +14,8 @@ from app.schemas.auth_schema import (
     ForgotPasswordRequest,
     ChangePasswordRequest,
     UpdateOrganizationRequest,
-    DeleteAccountRequest
+    DeleteAccountRequest,
+    ContactSupportRequest
 )
 from app.shared.services.auth_service import (
     authenticate_google_user,
@@ -37,35 +39,18 @@ router = APIRouter()
 settings = get_settings()
 
 
-def _cookie_params(request: Request | None = None) -> dict:
+def _cookie_params() -> dict:
     """Returns consistent cookie parameters for set and delete operations."""
-    is_prod = settings.ENVIRONMENT == "production"
-    
-    # Check if request is secure (HTTPS) either directly or via proxy headers
-    is_secure = False
-    if request:
-        if request.url.scheme == "https":
-            is_secure = True
-        elif request.headers.get("x-forwarded-proto") == "https":
-            is_secure = True
-
-    if is_prod or is_secure:
-        return {
-            "httponly": True,
-            "secure": True,
-            "samesite": "none",
-            "path": "/",
-        }
     return {
         "httponly": True,
-        "secure": False,
+        "secure": settings.ENVIRONMENT.lower() == "production",
         "samesite": "lax",
         "path": "/",
     }
 
 
 def set_auth_cookies(request: Request, response: Response, access_token: str, refresh_token: str):
-    params = _cookie_params(request)
+    params = _cookie_params()
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -138,12 +123,15 @@ async def send_email_code(request: Request, request_data: SendVerificationCodeRe
     return result
 
 
-@router.post("/jwt/register/organization", response_model=LoginResponse)
+@router.post("/jwt/register/organization", response_model=OrgRegistrationResponse)
 @limiter.limit("5/minute")
-async def org_register(request: Request, request_data: OrgRegistrationRequest, response: Response, db: AsyncSession = Depends(get_db)):
-    user, access_token, refresh_token = await register_organization(request_data, db, request)
-    set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Successfully registered organization", "user": user}
+async def org_register(request: Request, request_data: OrgRegistrationRequest, db: AsyncSession = Depends(get_db)):
+    await register_organization(request_data, db, request)
+    return OrgRegistrationResponse(
+        message="Organization registered successfully. Your account is pending administrator review and approval.",
+        org_name=request_data.org_name,
+        verification_email=request_data.verification_email,
+    )
 
 @router.post("/jwt/upload-logo")
 @limiter.limit("5/minute")
@@ -209,7 +197,7 @@ async def logout(request: Request, response: Response, db: AsyncSession = Depend
             await db.commit()
 
     # Delete cookies with matching attributes
-    params = _cookie_params(request)
+    params = _cookie_params()
     response.delete_cookie(key="access_token", **params)
     response.delete_cookie(key="refresh_token", **params)
     
@@ -231,7 +219,7 @@ async def delete_account(
     result = await delete_user_account(current_user, request_data, db, request)
 
     # Clear auth cookies upon deletion
-    params = _cookie_params(request)
+    params = _cookie_params()
     response.delete_cookie(key="access_token", **params)
     response.delete_cookie(key="refresh_token", **params)
     public_params = params.copy()
@@ -260,3 +248,86 @@ async def get_token_budget(
         "percentage": percentage,
         "is_locked": not is_allowed
     }
+
+
+@router.post("/contact-support")
+@limiter.limit("5/minute")
+async def contact_support(
+    request: Request,
+    data: ContactSupportRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    from app.shared.services.email_service import send_support_inquiry_email
+    from app.shared.services.notification_service import create_notification
+    from app.common.enums import NotificationType
+    from app.models.user import User
+    from app.models.organization import Organization
+
+    user_email = data.email.strip().lower()
+    subject = data.subject.strip()
+    msg = data.message.strip()
+
+    # Look up user or organization if exists
+    user_res = await db.execute(select(User).filter(User.email == user_email))
+    user_obj = user_res.scalars().first()
+    
+    sender_user_id = user_obj.id if user_obj else None
+    org_id = user_obj.organization_id if user_obj and user_obj.organization_id else None
+    if not org_id:
+        org_res = await db.execute(select(Organization).filter(Organization.verification_email == user_email))
+        org_obj = org_res.scalars().first()
+        if org_obj:
+            org_id = org_obj.id
+
+    # Create notification record in database
+    await create_notification(
+        db=db,
+        type=NotificationType.SUPPORT_INQUIRY,
+        title=f"Support Inquiry: {subject}",
+        message=msg,
+        data={
+            "sender_email": user_email,
+            "subject": subject,
+            "from_user_email": user_email,
+        },
+        sender_user_id=sender_user_id,
+        organization_id=org_id,
+    )
+
+    try:
+        await send_support_inquiry_email(
+            from_user_email=user_email,
+            inquiry_subject=subject,
+            message=msg,
+        )
+    except Exception:
+        pass
+
+    return {"message": "Support request submitted successfully"}
+
+
+@router.get("/notifications")
+async def get_user_notifications(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get all received notifications for the current user."""
+    from app.shared.services.notification_service import get_user_inbox
+    return await get_user_inbox(db=db, user_id=current_user.id)
+
+
+@router.delete("/notifications/{notification_id}")
+async def delete_user_notification_endpoint(
+    notification_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Delete a notification from the user's inbox."""
+    import uuid as uuid_module
+    from app.shared.services.notification_service import delete_user_notification
+    try:
+        nid = uuid_module.UUID(notification_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid notification ID")
+    await delete_user_notification(db=db, user_id=current_user.id, notification_id=nid)
+    return {"message": "Notification deleted"}

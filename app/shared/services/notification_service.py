@@ -1,0 +1,554 @@
+import uuid
+from datetime import datetime, timezone
+from typing import Optional, Dict, Any, List
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy import func, or_, desc
+from sqlalchemy.orm import selectinload
+
+from app.models.notification import Notification
+from app.models.organization import Organization
+from app.models.user import User
+from app.common.enums import (
+    NotificationType,
+    NotificationStatus,
+    AdminNotificationStatusFilter,
+    AdminNotificationTypeFilter,
+)
+from app.schemas.notification_schema import (
+    UserInboxItem,
+    UserInboxResponse,
+    AdminInboxItem,
+    AdminInboxResponse,
+    NotificationListItem,
+    NotificationListResponse,
+    OrgNotificationListItem,
+    OrgNotificationListResponse,
+)
+
+
+# ── Generic create ──
+
+async def create_notification(
+    db: AsyncSession,
+    type: NotificationType,
+    title: str,
+    message: str,
+    data: Optional[Dict[str, Any]] = None,
+    sender_user_id: Optional[uuid.UUID] = None,
+    organization_id: Optional[uuid.UUID] = None,
+    recipient_user_id: Optional[uuid.UUID] = None,
+    is_from_admin: bool = False,
+    is_broadcast: bool = False,
+) -> Notification:
+    notification = Notification(
+        type=type,
+        status=NotificationStatus.PENDING,
+        title=title,
+        message=message,
+        data=data or {},
+        sender_user_id=sender_user_id,
+        organization_id=organization_id,
+        recipient_user_id=recipient_user_id,
+        is_from_admin=is_from_admin,
+        is_broadcast=is_broadcast,
+        is_read_by_admin=is_from_admin,
+        is_read_by_user=not is_from_admin,
+    )
+    db.add(notification)
+    await db.commit()
+    await db.refresh(notification)
+    return notification
+
+
+# ── User inbox: received notifications only ──
+
+async def get_user_inbox(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+) -> UserInboxResponse:
+    """Get all notifications received by this user (admin replies, system messages, broadcasts)."""
+    result = await db.execute(
+        select(Notification)
+        .filter(
+            Notification.is_deleted_by_user == False,
+            or_(
+                Notification.recipient_user_id == user_id,
+                Notification.is_broadcast == True,
+            ),
+            Notification.is_from_admin == True,
+        )
+        .order_by(desc(Notification.created_at))
+    )
+    notifications = result.scalars().all()
+
+    items = [
+        UserInboxItem(
+            id=n.id,
+            title=n.title,
+            message=n.message,
+            is_from_admin=n.is_from_admin,
+            created_at=n.created_at,
+        )
+        for n in notifications
+    ]
+
+    return UserInboxResponse(items=items, total=len(items))
+
+
+async def delete_user_notification(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    notification_id: uuid.UUID,
+) -> None:
+    """Soft-delete a notification from user's inbox."""
+    result = await db.execute(
+        select(Notification).filter(
+            Notification.id == notification_id,
+            or_(
+                Notification.recipient_user_id == user_id,
+                Notification.is_broadcast == True,
+            ),
+        )
+    )
+    n = result.scalars().first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    n.is_deleted_by_user = True
+    await db.commit()
+
+
+# ── Admin inbox: received from users ──
+
+async def list_admin_notifications(
+    db: AsyncSession,
+    search: Optional[str] = None,
+    status_filter: AdminNotificationStatusFilter = AdminNotificationStatusFilter.ALL,
+    type_filter: AdminNotificationTypeFilter = AdminNotificationTypeFilter.ALL,
+    page: int = 1,
+    page_size: int = 15,
+) -> NotificationListResponse:
+    page = max(1, page)
+    page_size = max(1, min(100, page_size))
+    offset = (page - 1) * page_size
+
+    # Unread count
+    unread_res = await db.execute(
+        select(func.count(Notification.id)).filter(
+            Notification.is_read_by_admin == False,
+            Notification.is_from_admin == False,
+            Notification.is_deleted_by_admin == False,
+        )
+    )
+    unread_count = unread_res.scalar() or 0
+
+    # Base query: only user-sent notifications that have not yet been replied to and not deleted
+    query = (
+        select(Notification)
+        .options(
+            selectinload(Notification.organization),
+            selectinload(Notification.sender_user),
+        )
+        .filter(
+            Notification.is_from_admin == False,
+            Notification.is_deleted_by_admin == False,
+            Notification.admin_reply == None,
+        )
+        .order_by(desc(Notification.created_at))
+    )
+
+    if status_filter != AdminNotificationStatusFilter.ALL:
+        query = query.filter(Notification.status == status_filter.value)
+
+    if type_filter != AdminNotificationTypeFilter.ALL:
+        query = query.filter(Notification.type == type_filter.value)
+
+    if search:
+        search_pattern = f"%{search.strip().lower()}%"
+        query = query.outerjoin(Organization, Notification.organization_id == Organization.id)
+        query = query.outerjoin(User, Notification.sender_user_id == User.id)
+        query = query.filter(
+            or_(
+                func.lower(Notification.title).ilike(search_pattern),
+                func.lower(Notification.message).ilike(search_pattern),
+                func.lower(Organization.org_name).ilike(search_pattern),
+                func.lower(User.email).ilike(search_pattern),
+                func.lower(User.full_name).ilike(search_pattern),
+            )
+        )
+
+    # Count
+    count_query = select(func.count(Notification.id)).filter(
+        Notification.is_from_admin == False,
+        Notification.is_deleted_by_admin == False,
+        Notification.admin_reply == None,
+    )
+    if status_filter != AdminNotificationStatusFilter.ALL:
+        count_query = count_query.filter(Notification.status == status_filter.value)
+    if type_filter != AdminNotificationTypeFilter.ALL:
+        count_query = count_query.filter(Notification.type == type_filter.value)
+    if search:
+        search_pattern = f"%{search.strip().lower()}%"
+        count_query = count_query.outerjoin(Organization, Notification.organization_id == Organization.id)
+        count_query = count_query.outerjoin(User, Notification.sender_user_id == User.id)
+        count_query = count_query.filter(
+            or_(
+                func.lower(Notification.title).ilike(search_pattern),
+                func.lower(Notification.message).ilike(search_pattern),
+                func.lower(Organization.org_name).ilike(search_pattern),
+                func.lower(User.email).ilike(search_pattern),
+                func.lower(User.full_name).ilike(search_pattern),
+            )
+        )
+
+    total_res = await db.execute(count_query)
+    total = total_res.scalar() or 0
+    total_pages = max(1, (total + page_size - 1) // page_size)
+
+    result = await db.execute(query.offset(offset).limit(page_size))
+    notifications = result.scalars().all()
+
+    # Org student counts
+    org_ids = [n.organization_id for n in notifications if n.organization_id]
+    org_student_counts: Dict[uuid.UUID, int] = {}
+    if org_ids:
+        counts_res = await db.execute(
+            select(User.organization_id, func.count(User.id))
+            .filter(User.organization_id.in_(org_ids))
+            .group_by(User.organization_id)
+        )
+        for org_id, cnt in counts_res.all():
+            if org_id:
+                org_student_counts[org_id] = cnt
+
+    items: List[NotificationListItem] = []
+    for n in notifications:
+        sender_email = n.sender_user.email if n.sender_user else None
+        sender_name = n.sender_user.full_name if n.sender_user else None
+        if not sender_email and n.data and "sender_email" in n.data:
+            sender_email = str(n.data["sender_email"])
+        if not sender_email and n.data and "from_user_email" in n.data:
+            sender_email = str(n.data["from_user_email"])
+
+        org_name = n.organization.org_name if n.organization else None
+        org_email_slug = n.organization.org_email_slug if n.organization else None
+        current_org_limit = n.organization.max_students if n.organization else None
+        current_org_students_count = org_student_counts.get(n.organization_id, 0) if n.organization_id else None
+
+        items.append(
+            NotificationListItem(
+                id=n.id,
+                type=n.type,
+                status=n.status,
+                title=n.title,
+                message=n.message,
+                data=n.data,
+                sender_user_id=n.sender_user_id,
+                organization_id=n.organization_id,
+                admin_reply=n.admin_reply,
+                replied_at=n.replied_at,
+                replied_by_admin_id=n.replied_by_admin_id,
+                is_read_by_admin=n.is_read_by_admin,
+                is_read_by_user=n.is_read_by_user,
+                created_at=n.created_at,
+                updated_at=n.updated_at,
+                sender_email=sender_email,
+                sender_name=sender_name,
+                org_name=org_name,
+                org_email_slug=org_email_slug,
+                current_org_limit=current_org_limit,
+                current_org_students_count=current_org_students_count,
+            )
+        )
+
+    return NotificationListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        unread_count=unread_count,
+        pending_limit_requests_count=0,
+    )
+
+
+async def get_admin_notification_detail(
+    db: AsyncSession,
+    notification_id: uuid.UUID,
+) -> NotificationListItem:
+    result = await db.execute(
+        select(Notification)
+        .options(
+            selectinload(Notification.organization),
+            selectinload(Notification.sender_user),
+        )
+        .filter(Notification.id == notification_id)
+    )
+    n = result.scalars().first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    if not n.is_read_by_admin:
+        n.is_read_by_admin = True
+        await db.commit()
+        await db.refresh(n)
+
+    current_org_students_count = None
+    if n.organization_id:
+        cnt_res = await db.execute(
+            select(func.count(User.id)).filter(User.organization_id == n.organization_id)
+        )
+        current_org_students_count = cnt_res.scalar() or 0
+
+    sender_email = n.sender_user.email if n.sender_user else None
+    sender_name = n.sender_user.full_name if n.sender_user else None
+    if not sender_email and n.data and "sender_email" in n.data:
+        sender_email = str(n.data["sender_email"])
+    if not sender_email and n.data and "from_user_email" in n.data:
+        sender_email = str(n.data["from_user_email"])
+
+    org_name = n.organization.org_name if n.organization else None
+    org_email_slug = n.organization.org_email_slug if n.organization else None
+    current_org_limit = n.organization.max_students if n.organization else None
+
+    return NotificationListItem(
+        id=n.id,
+        type=n.type,
+        status=n.status,
+        title=n.title,
+        message=n.message,
+        data=n.data,
+        sender_user_id=n.sender_user_id,
+        organization_id=n.organization_id,
+        admin_reply=n.admin_reply,
+        replied_at=n.replied_at,
+        replied_by_admin_id=n.replied_by_admin_id,
+        is_read_by_admin=n.is_read_by_admin,
+        is_read_by_user=n.is_read_by_user,
+        created_at=n.created_at,
+        updated_at=n.updated_at,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        org_name=org_name,
+        org_email_slug=org_email_slug,
+        current_org_limit=current_org_limit,
+        current_org_students_count=current_org_students_count,
+    )
+
+
+async def reply_admin_notification(
+    db: AsyncSession,
+    notification_id: uuid.UUID,
+    reply_text: str,
+    current_admin_id: uuid.UUID,
+    new_status: Optional[NotificationStatus] = None,
+    update_org_limit: Optional[int] = None,
+) -> NotificationListItem:
+    result = await db.execute(
+        select(Notification)
+        .options(
+            selectinload(Notification.organization),
+            selectinload(Notification.sender_user),
+        )
+        .filter(Notification.id == notification_id)
+    )
+    n = result.scalars().first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    # Update the original notification
+    n.admin_reply = reply_text.strip()
+    n.replied_at = datetime.now(timezone.utc)
+    n.replied_by_admin_id = current_admin_id
+    n.is_read_by_admin = True
+    n.is_read_by_user = False
+
+    if new_status:
+        n.status = new_status
+    else:
+        n.status = NotificationStatus.REPLIED
+
+    if update_org_limit is not None and n.organization_id:
+        org_res = await db.execute(
+            select(Organization).filter(Organization.id == n.organization_id)
+        )
+        org = org_res.scalars().first()
+        if org:
+            org.max_students = update_org_limit
+            n.status = NotificationStatus.RESOLVED
+
+    # Create a notification for the user so they see the reply in their inbox
+    if n.sender_user_id:
+        reply_notification = Notification(
+            type=NotificationType.GENERAL,
+            status=NotificationStatus.RESOLVED,
+            title=f"Re: {n.title}",
+            message=reply_text.strip(),
+            data={"original_notification_id": str(notification_id)},
+            sender_user_id=current_admin_id,
+            recipient_user_id=n.sender_user_id,
+            organization_id=n.organization_id,
+            parent_id=notification_id,
+            is_from_admin=True,
+            is_broadcast=False,
+            is_read_by_admin=True,
+            is_read_by_user=False,
+        )
+        db.add(reply_notification)
+
+    await db.commit()
+    await db.refresh(n)
+    return await get_admin_notification_detail(db, notification_id)
+
+
+async def delete_admin_notification(
+    db: AsyncSession,
+    notification_id: uuid.UUID,
+) -> None:
+    result = await db.execute(
+        select(Notification).filter(Notification.id == notification_id)
+    )
+    n = result.scalars().first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    n.is_deleted_by_admin = True
+    await db.commit()
+
+
+async def admin_send_message(
+    db: AsyncSession,
+    admin_user_id: uuid.UUID,
+    title: str,
+    message: str,
+    recipient_email: Optional[str] = None,
+    recipient_user_id: Optional[uuid.UUID] = None,
+) -> Notification:
+    """Admin sends a message to a specific user (via email or ID) or broadcasts to all users."""
+    if recipient_email and recipient_email.strip():
+        clean_email = recipient_email.strip().lower()
+        res = await db.execute(select(User).filter(User.email == clean_email))
+        target_user = res.scalars().first()
+        if not target_user:
+            raise HTTPException(
+                status_code=404,
+                detail=f"No account found with email '{recipient_email.strip()}'"
+            )
+        recipient_user_id = target_user.id
+
+    is_broadcast = recipient_user_id is None
+
+    notification = Notification(
+        type=NotificationType.GENERAL,
+        status=NotificationStatus.RESOLVED,
+        title=title,
+        message=message,
+        data={"target_email": recipient_email} if recipient_email else {},
+        sender_user_id=admin_user_id,
+        recipient_user_id=recipient_user_id,
+        is_from_admin=True,
+        is_broadcast=is_broadcast,
+        is_read_by_admin=True,
+        is_read_by_user=False,
+    )
+    db.add(notification)
+    await db.commit()
+    await db.refresh(notification)
+    return notification
+
+
+async def update_notification_status(
+    db: AsyncSession,
+    notification_id: uuid.UUID,
+    new_status: NotificationStatus,
+) -> NotificationListItem:
+    result = await db.execute(
+        select(Notification).filter(Notification.id == notification_id)
+    )
+    n = result.scalars().first()
+    if not n:
+        raise HTTPException(status_code=404, detail="Notification not found")
+
+    n.status = new_status
+    await db.commit()
+    await db.refresh(n)
+    return await get_admin_notification_detail(db, notification_id)
+
+
+# ── Org-specific: limit request and org notifications ──
+
+async def create_org_limit_request(
+    db: AsyncSession,
+    org: Organization,
+    user: User,
+    requested_limit: int,
+    message: str,
+) -> Notification:
+    cnt_res = await db.execute(
+        select(func.count(User.id)).filter(User.organization_id == org.id)
+    )
+    current_students_count = cnt_res.scalar() or 0
+
+    title = f"Seat Limit Increase Request ({org.max_students} → {requested_limit}) - {org.org_name}"
+
+    notification_data = {
+        "requested_limit": requested_limit,
+        "current_limit": org.max_students,
+        "current_students_count": current_students_count,
+        "org_name": org.org_name,
+        "org_slug": org.org_email_slug,
+        "sender_email": user.email,
+        "sender_name": user.full_name or org.org_name,
+    }
+
+    notification = Notification(
+        type=NotificationType.LIMIT_INCREASE_REQUEST,
+        status=NotificationStatus.PENDING,
+        title=title,
+        message=message.strip(),
+        data=notification_data,
+        sender_user_id=user.id,
+        organization_id=org.id,
+        is_from_admin=False,
+        is_broadcast=False,
+        is_read_by_admin=False,
+        is_read_by_user=True,
+    )
+    db.add(notification)
+    await db.commit()
+    await db.refresh(notification)
+    return notification
+
+
+async def get_org_notifications(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+) -> OrgNotificationListResponse:
+    result = await db.execute(
+        select(Notification)
+        .filter(
+            Notification.organization_id == org_id,
+            Notification.is_from_admin == False,
+        )
+        .order_by(desc(Notification.created_at))
+    )
+    notifications = result.scalars().all()
+
+    items = [
+        OrgNotificationListItem(
+            id=n.id,
+            type=n.type,
+            status=n.status,
+            title=n.title,
+            message=n.message,
+            data=n.data,
+            admin_reply=n.admin_reply,
+            replied_at=n.replied_at,
+            created_at=n.created_at,
+        )
+        for n in notifications
+    ]
+
+    return OrgNotificationListResponse(items=items, total=len(items))

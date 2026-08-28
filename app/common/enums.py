@@ -5,6 +5,37 @@ class Provider(str, Enum):
     JWT = "jwt"
 
 
+class OrgUserRole(str, Enum):
+    SUPER_ADMIN = "super_admin"
+    ORG_OWNER = "org_owner"
+    STUDENT = "student"
+
+
+class OrgUserStatus(str, Enum):
+    ACTIVE = "active"
+    DISABLED = "disabled"
+
+
+class AdminUserStatusFilter(str, Enum):
+    ALL = "all"
+    ACTIVE = "active"
+    BLOCKED = "blocked"
+
+
+class AdminUserAccountTypeFilter(str, Enum):
+    ALL = "all"
+    PERSONAL = "personal"
+    ORG_OWNER = "org_owner"
+    ORG_MEMBER = "org_member"
+    SUPER_ADMIN = "super_admin"
+
+
+class AdminOrgStatusFilter(str, Enum):
+    ALL = "all"
+    ACTIVE = "active"
+    NOT_ACTIVATED = "not_activated"
+
+
 class DiagramContentType(str, Enum):
     """Content types that represent visual/diagram board items."""
     JSON_TABLE = "json_table"
@@ -79,4 +110,32 @@ class QuizStatus(str, Enum):
     GENERATING = "generating"
     READY = "ready"
     FAILED = "failed"
+
+
+class NotificationType(str, Enum):
+    LIMIT_INCREASE_REQUEST = "limit_increase_request"
+    SUPPORT_INQUIRY = "support_inquiry"
+    GENERAL = "general"
+
+
+class NotificationStatus(str, Enum):
+    PENDING = "pending"
+    REPLIED = "replied"
+    RESOLVED = "resolved"
+    REJECTED = "rejected"
+
+
+class AdminNotificationStatusFilter(str, Enum):
+    ALL = "all"
+    PENDING = "pending"
+    REPLIED = "replied"
+    RESOLVED = "resolved"
+    REJECTED = "rejected"
+
+
+class AdminNotificationTypeFilter(str, Enum):
+    ALL = "all"
+    LIMIT_INCREASE_REQUEST = "limit_increase_request"
+    SUPPORT_INQUIRY = "support_inquiry"
+    GENERAL = "general"
 

@@ -8,7 +8,7 @@ from app.core.config import get_settings
 from app.security.jwt_handler import create_access_token, create_refresh_token, verify_token
 from app.models.user import User
 from app.models.user_connector import UserConnector
-from app.common.enums import Provider
+from app.common.enums import Provider, OrgUserRole
 import bcrypt
 from app.models.organization import Organization
 from app.models.security_audit import SecurityAuditLog
@@ -98,6 +98,15 @@ async def authenticate_google_user(token: str, db: AsyncSession):
         if not user:
             raise HTTPException(status_code=404, detail="User not found")
 
+        if not user.is_active:
+            if user.role == OrgUserRole.STUDENT:
+                detail_msg = "Your student account has been disabled. Please contact your organization administrator."
+            elif user.role == OrgUserRole.ORG_OWNER:
+                detail_msg = f"Your organization account is disabled. Please contact support at {settings.SUPPORT_EMAIL}."
+            else:
+                detail_msg = f"Your account has been deactivated. Please contact support at {settings.SUPPORT_EMAIL}."
+            raise HTTPException(status_code=403, detail=detail_msg)
+
         # Generate JWT tokens
         access_token = create_access_token(subject=str(user.id))
         refresh_token = create_refresh_token(subject=str(user.id))
@@ -120,6 +129,15 @@ async def refresh_user_token(refresh_token: str, db: AsyncSession):
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    if not user.is_active:
+        if user.role == OrgUserRole.STUDENT:
+            detail_msg = "Your student account has been disabled. Please contact your organization administrator."
+        elif user.role == OrgUserRole.ORG_OWNER:
+            detail_msg = f"Your organization account is disabled. Please contact support at {settings.SUPPORT_EMAIL}."
+        else:
+            detail_msg = f"Your account has been deactivated. Please contact support at {settings.SUPPORT_EMAIL}."
+        raise HTTPException(status_code=403, detail=detail_msg)
+
     access_token = create_access_token(subject=str(user.id))
     new_refresh_token = create_refresh_token(subject=str(user.id))
 
@@ -139,12 +157,45 @@ async def authenticate_jwt_user(email: str, password: str, db: AsyncSession, req
         await db.commit()
 
     result = await db.execute(
-        select(User).options(selectinload(User.organization)).filter(User.email == email)
+        select(User).options(
+            selectinload(User.organization),
+            selectinload(User.member_of_organization)
+        ).filter(User.email == email)
     )
     user = result.scalars().first()
     if not user:
         await log_audit("LOGIN_FAILED")
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    
+    if not user.is_active:
+        await log_audit("LOGIN_DISABLED_ACCOUNT")
+        if user.role == OrgUserRole.STUDENT:
+            detail_msg = "Your student account has been disabled. Please contact your organization administrator."
+        elif user.role == OrgUserRole.ORG_OWNER:
+            detail_msg = f"Your organization account has been disabled. Please contact support at {settings.SUPPORT_EMAIL}."
+        else:
+            detail_msg = f"Your account has been deactivated. Please contact support at {settings.SUPPORT_EMAIL}."
+        raise HTTPException(status_code=403, detail=detail_msg)
+
+    # Check unverified / pending / rejected organization status
+    if user.role == OrgUserRole.ORG_OWNER and user.organization:
+        if user.organization.is_rejected:
+            await log_audit("LOGIN_REJECTED_ORGANIZATION")
+            detail_msg = "Your organization registration was not approved. Please contact support if you wish to submit an appeal."
+            raise HTTPException(status_code=403, detail=detail_msg)
+        elif not user.organization.is_verified:
+            await log_audit("LOGIN_UNVERIFIED_ORGANIZATION")
+            raise HTTPException(
+                status_code=403,
+                detail="Your organization registration is currently pending administrator approval."
+            )
+
+    if user.role == OrgUserRole.STUDENT and user.member_of_organization and not user.member_of_organization.is_verified:
+        await log_audit("LOGIN_UNVERIFIED_ORGANIZATION")
+        raise HTTPException(
+            status_code=403,
+            detail="Your organization has been deactivated. Please contact your organization administrator."
+        )
     
     result = await db.execute(
         select(UserConnector).filter(
@@ -170,29 +221,44 @@ async def authenticate_jwt_user(email: str, password: str, db: AsyncSession, req
 
 
 async def register_organization(data: OrgRegistrationRequest, db: AsyncSession, request: Request | None = None):
-    # Verify the email verification code before inserting any data
+    from app.common.enums import OrgUserRole
     from app.shared.services.verification_service import verify_email_code
-    await verify_email_code(data.verification_email, data.verification_code, db)
 
-    # Check if user email exists
-    full_email = f"{data.org_email_slug}@learny-labs.com"
-    ip_address = request.client.host if request and request.client else None
-    user_agent = request.headers.get("user-agent") if request else None
-
-    result = await db.execute(select(User).filter(User.email == full_email))
-    if result.scalars().first():
-        raise HTTPException(status_code=400, detail="Organization email already exists")
+    normalized_slug = data.org_email_slug.strip().lower()
+    normalized_verification_email = data.verification_email.strip().lower()
+    full_email = f"{normalized_slug}@learny-labs.com"
 
     # Check if slug exists in orgs
-    result = await db.execute(select(Organization).filter(Organization.org_email_slug == data.org_email_slug))
+    result = await db.execute(select(Organization).filter(Organization.org_email_slug == normalized_slug))
     if result.scalars().first():
-        raise HTTPException(status_code=400, detail="Organization slug already taken")
+        raise HTTPException(status_code=400, detail="Organization domain/slug already taken")
+
+    # Check if verification email is already registered to another organization or user account
+    result = await db.execute(select(Organization).filter(Organization.verification_email == normalized_verification_email))
+    if result.scalars().first():
+        raise HTTPException(status_code=400, detail="This verification email is already registered to an existing organization")
+
+    user_ver_result = await db.execute(select(User).filter(User.email == normalized_verification_email))
+    if user_ver_result.scalars().first():
+        raise HTTPException(status_code=400, detail="This verification email is already registered to an existing user account")
+
+    # Check if user email exists
+    result = await db.execute(select(User).filter(User.email == full_email))
+    if result.scalars().first():
+        raise HTTPException(status_code=400, detail="Organization login email already exists")
+
+    # Verify the email verification code before inserting any data
+    await verify_email_code(normalized_verification_email, data.verification_code, db)
+
+    ip_address = request.client.host if request and request.client else None
+    user_agent = request.headers.get("user-agent") if request else None
 
     # Create User
     user = User(
         email=full_email,
         full_name=data.personal_name,
-        pic=data.logo_url
+        pic=data.logo_url,
+        role=OrgUserRole.ORG_OWNER
     )
     db.add(user)
     await db.commit()
@@ -207,7 +273,7 @@ async def register_organization(data: OrgRegistrationRequest, db: AsyncSession, 
     )
     db.add(connector)
 
-    # Create Organization with verified status
+    # Create Organization with unverified (pending review) status
     org = Organization(
         user_id=user.id,
         org_name=data.org_name,
@@ -215,9 +281,14 @@ async def register_organization(data: OrgRegistrationRequest, db: AsyncSession, 
         verification_email=data.verification_email,
         logo_url=data.logo_url,
         website_url=data.website_url,
-        is_verified=True
+        is_verified=False,
+        max_students=50
     )
     db.add(org)
+    await db.commit()
+    await db.refresh(org)
+
+    user.organization_id = org.id
     
     # Audit log
     db.add(SecurityAuditLog(
@@ -236,10 +307,7 @@ async def register_organization(data: OrgRegistrationRequest, db: AsyncSession, 
     if not user:
         raise HTTPException(status_code=404, detail="User creation failed")
 
-    access_token = create_access_token(subject=str(user.id))
-    refresh_token = create_refresh_token(subject=str(user.id))
-    
-    return user, access_token, refresh_token
+    return user
 
 
 def _generate_temporary_password(length: int = 12) -> str:
@@ -415,6 +483,13 @@ async def delete_user_account(
     db: AsyncSession,
     request: Request | None = None
 ) -> dict:
+    from app.common.enums import OrgUserRole
+    if user.role == OrgUserRole.STUDENT and user.organization_id is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="Student accounts are managed by your organization administrator and cannot be deleted directly."
+        )
+
     ip_address = request.client.host if request and request.client else None
     user_agent = request.headers.get("user-agent") if request else None
 
