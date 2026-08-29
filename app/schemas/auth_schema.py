@@ -51,6 +51,11 @@ class UserResponse(BaseModel):
 class LoginResponse(BaseModel):
     message: str = "Successfully logged in"
     user: UserResponse
+    access_token: str | None = None
+    refresh_token: str | None = None
+
+class RefreshTokenRequest(BaseModel):
+    refresh_token: str | None = None
 
 class OrgRegistrationResponse(BaseModel):
     message: str = "Organization registered successfully. Your account is pending administrator review and approval."

@@ -8,8 +8,10 @@ def clean_text_for_tts(text: str) -> str:
     """Strips markdown and LaTeX formatting to make speech natural and fluent."""
     if not text:
         return ""
+    # Strip markdown links e.g. [text](url) -> text
+    t = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
     # Strip markdown bold/italic/code
-    t = re.sub(r'(\*\*|\*|__|_|`|~)', '', text)
+    t = re.sub(r'(\*\*|\*|__|_|`|~)', '', t)
     # Strip headers
     t = re.sub(r'^#+\s+', '', t, flags=re.MULTILINE)
     # Heal common OCR word fragmentation artifacts

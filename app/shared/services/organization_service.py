@@ -17,7 +17,7 @@ from app.models.quiz import ProjectQuiz
 from app.models.user_learning_profile import UserLearningProfile
 from app.models.user_persona_profile import UserPersonaProfile
 from app.common.enums import Provider, OrgUserRole, OrgUserStatus
-from app.shared.services.auth_service import get_password_hash
+from app.shared.services.auth_service import get_password_hash, check_global_user_limit
 from app.schemas.org_schema import (
     CreateOrgUserRequest,
     UpdateOrgUserRequest,
@@ -170,7 +170,10 @@ async def create_org_user(
             detail=f"The email '{student_email}' is already registered as an organization email."
         )
 
-    # 4. Create User entity
+    # 4. Enforce platform-wide user limit
+    await check_global_user_limit(db)
+
+    # 5. Create User entity
     new_user = User(
         email=student_email,
         full_name=data.full_name.strip(),

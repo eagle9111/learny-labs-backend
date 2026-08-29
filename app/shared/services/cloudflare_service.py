@@ -1,3 +1,4 @@
+import asyncio
 import io
 import uuid
 import boto3
@@ -30,18 +31,10 @@ def get_r2_client():
         )
     )
 
-def upload_file_to_r2(file: UploadFile, folder_name: str, prefix: str | None = None) -> dict:
-    """
-    Uploads a file to Cloudflare R2 bucket.
-    If the file is an image, compresses it to WebP format to optimize storage and transfer.
-    Files are stored in a clean categorized folder structure.
-    """
+def _sync_upload_bytes_to_r2(file_bytes: bytes, filename: str, content_type: str, folder_name: str, prefix: str | None = None) -> dict:
     r2_client = get_r2_client()
     if not r2_client:
         raise ValueError("[CloudflareService] Cloudflare R2 client is not configured/available.")
-
-    content_type = file.content_type or ""
-    filename = file.filename or "unnamed_file"
 
     # Identify target subfolder
     if content_type.startswith("image/"):
@@ -56,48 +49,33 @@ def upload_file_to_r2(file: UploadFile, folder_name: str, prefix: str | None = N
     # Optimization: Compress images to WebP
     optimize_formats = ["image/jpeg", "image/jpg", "image/png", "image/webp"]
     
-    file_data = file.file
-    size_bytes = 0
+    file_data: io.BytesIO = io.BytesIO(file_bytes)
+    size_bytes = len(file_bytes)
 
     if content_type in optimize_formats:
         try:
             logger.info(f"[CloudflareService] Optimizing image upload for {filename} ({content_type})")
-            img = Image.open(file.file)
+            img = Image.open(io.BytesIO(file_bytes))
             
             # Compress and convert to WEBP
             webp_io = io.BytesIO()
-            # WEBP supports transparency, so we don't need to force RGB conversion.
-            # quality=80 provides excellent compression with visually lossless results.
             img.save(webp_io, format="WEBP", quality=80, optimize=True)
             webp_io.seek(0)
             
-            # Update variables to use the optimized WebP image
             file_data = webp_io
             content_type = "image/webp"
             
-            # Change filename extension to .webp
             base_name = filename.rsplit(".", 1)[0]
             filename = f"{base_name}.webp"
             
-            # Calculate optimized size
             webp_io.seek(0, 2)
             size_bytes = webp_io.tell()
             webp_io.seek(0)
             logger.info(f"[CloudflareService] Image optimized successfully. New size: {size_bytes} bytes")
         except Exception as img_err:
             logger.error(f"[CloudflareService] Failed to optimize image, falling back to original upload: {img_err}")
-            # Fallback to original
-            file.file.seek(0)
-            file_data = file.file
-            # Get size of original file
-            file.file.seek(0, 2)
-            size_bytes = file.file.tell()
-            file.file.seek(0)
-    else:
-        # For non-image files, calculate size of the stream
-        file.file.seek(0, 2)
-        size_bytes = file.file.tell()
-        file.file.seek(0)
+            file_data = io.BytesIO(file_bytes)
+            size_bytes = len(file_bytes)
 
     # Generate unique filename to avoid collision
     unique_id = uuid.uuid4().hex
@@ -130,17 +108,23 @@ def upload_file_to_r2(file: UploadFile, folder_name: str, prefix: str | None = N
         "filename": filename
     }
 
-def delete_file_from_r2(secure_url: str) -> None:
+async def upload_file_to_r2(file: UploadFile, folder_name: str, prefix: str | None = None) -> dict:
     """
-    Deletes a file from Cloudflare R2 bucket given its secure_url.
+    Asynchronously uploads a file to Cloudflare R2 bucket without blocking the event loop.
     """
+    file_bytes = await file.read()
+    await file.seek(0)
+    content_type = file.content_type or ""
+    filename = file.filename or "unnamed_file"
+    return await asyncio.to_thread(_sync_upload_bytes_to_r2, file_bytes, filename, content_type, folder_name, prefix)
+
+def _sync_delete_file_from_r2(secure_url: str) -> None:
     r2_client = get_r2_client()
     if not r2_client:
         logger.warning("[CloudflareService] R2 client not initialized. Cannot delete file.")
         return
 
     try:
-        # Extract the object key relative to the bucket root
         public_url_base = settings.CLOUDFLARE_R2_PUBLIC_URL.rstrip("/")
         if secure_url.startswith(public_url_base):
             object_key = secure_url[len(public_url_base):].lstrip("/")
@@ -148,7 +132,6 @@ def delete_file_from_r2(secure_url: str) -> None:
             parsed = urllib.parse.urlparse(secure_url)
             object_key = parsed.path.lstrip("/")
         
-        # URL decode the key in case it was encoded
         object_key = urllib.parse.unquote(object_key)
         
         logger.info(f"[CloudflareService] Deleting object from R2: {object_key}")
@@ -158,3 +141,9 @@ def delete_file_from_r2(secure_url: str) -> None:
         )
     except Exception as e:
         logger.error(f"[CloudflareService] Failed to delete object from R2: {e}")
+
+async def delete_file_from_r2(secure_url: str) -> None:
+    """
+    Asynchronously deletes a file from Cloudflare R2 bucket without blocking the event loop.
+    """
+    await asyncio.to_thread(_sync_delete_file_from_r2, secure_url)

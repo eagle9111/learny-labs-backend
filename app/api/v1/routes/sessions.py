@@ -1,3 +1,5 @@
+import logging
+import re
 from typing import List, Optional, Union, cast
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +27,7 @@ from app.shared.services.country_service import get_db_curriculum_options
 from app.models.project import Project
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 @router.get("/options")
 async def get_session_options(
@@ -65,10 +68,17 @@ async def get_session_options(
 
 @router.get("/", response_model=List[SessionResponse], status_code=status.HTTP_200_OK)
 async def get_user_sessions(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(select(Session).filter(Session.user_id == current_user.id).order_by(Session.created_at.desc()))
+    query = select(Session).filter(Session.user_id == current_user.id).order_by(Session.created_at.desc())
+    if page is not None:
+        actual_page_size = page_size if page_size is not None else 20
+        offset = (page - 1) * actual_page_size
+        query = query.offset(offset).limit(actual_page_size)
+    result = await db.execute(query)
     sessions = result.scalars().all()
     return list(sessions)
 
@@ -302,7 +312,7 @@ async def export_session_transcripts(
     transcripts = result_transcripts.scalars().all()
     
     import re
-    def clean_transcript_text(raw: str) -> str:
+    def clean_transcript_text(raw: Optional[str]) -> str:
         if not raw:
             return ""
         s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', '', raw, flags=re.IGNORECASE)
@@ -326,6 +336,8 @@ async def export_session_transcripts(
         c_text = clean_transcript_text(t.text)
         if c_text:
             clean_transcripts.append((t, c_text))
+
+    session_name_safe = re.sub(r'[^a-zA-Z0-9_-]', '_', db_session.name or "session").strip('_') or 'session'
 
     if format == "json":
         import json
@@ -492,9 +504,9 @@ async def delete_session_media_image(
         raise HTTPException(status_code=404, detail="Image not found")
 
     try:
-        delete_file_from_r2(cast(str, img.image_url))
+        await delete_file_from_r2(cast(str, img.image_url))
     except Exception as e:
-        print(f"Failed to delete image from R2: {e}")
+        logger.error(f"Failed to delete image from R2: {e}")
 
     await db.delete(img)
     await db.commit()
@@ -531,7 +543,7 @@ async def delete_batch_session_media_images(
 
     for img in images_to_delete:
         try:
-            delete_file_from_r2(cast(str, img.image_url))
+            await delete_file_from_r2(cast(str, img.image_url))
         except Exception:
             pass
         await db.delete(img)

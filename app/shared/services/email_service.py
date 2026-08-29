@@ -1,3 +1,4 @@
+import logging
 import smtplib
 import asyncio
 from datetime import datetime
@@ -5,6 +6,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from app.core.config import get_settings
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
 
 def _get_sender_email() -> str:
@@ -323,7 +325,7 @@ The Learny Labs Team
     try:
         await asyncio.to_thread(_send_sync_email, to_email, subject, html_content, text_content)
     except Exception as e:
-        print(f"[EMAIL WARNING] Failed to send organization approval email to {to_email}: {e}")
+        logger.warning(f"[EMAIL WARNING] Failed to send organization approval email to {to_email}: {e}")
 
 
 async def send_organization_rejection_email(to_email: str, org_name: str, reason: str | None = None) -> None:
@@ -406,7 +408,7 @@ The Learny Labs Team
     try:
         await asyncio.to_thread(_send_sync_email, to_email, subject, html_content, text_content)
     except Exception as e:
-        print(f"[EMAIL WARNING] Failed to send organization rejection email to {to_email}: {e}")
+        logger.warning(f"[EMAIL WARNING] Failed to send organization rejection email to {to_email}: {e}")
 
 
 async def send_support_inquiry_email(from_user_email: str, inquiry_subject: str, message: str) -> None:
@@ -448,6 +450,6 @@ Message:
     try:
         await asyncio.to_thread(_send_sync_email, to_email, subject, html_content, text_content)
     except Exception as e:
-        print(f"[EMAIL WARNING] Failed to send support inquiry email to {to_email}: {e}")
+        logger.warning(f"[EMAIL WARNING] Failed to send support inquiry email to {to_email}: {e}")
 
 

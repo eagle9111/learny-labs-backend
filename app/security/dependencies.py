@@ -1,3 +1,4 @@
+import hashlib
 from fastapi import Request, HTTPException, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -5,6 +6,7 @@ from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.jwt_handler import verify_token
 from app.models.user import User
+from app.models.token_blocklist import TokenBlocklist
 from app.common.enums import OrgUserRole
 
 
@@ -32,20 +34,26 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     if query_token:
         candidate_tokens.append(query_token)
 
+    origin = request.headers.get("origin") or request.headers.get("referer") or "unknown"
+
     if not candidate_tokens:
         raise HTTPException(status_code=401, detail="Not authenticated")
     
-    # 2. Verify candidate tokens until a valid user_id is found
+    # 2. Verify candidate tokens and verify they are not blocklisted
     user_id: str | None = None
     for token in candidate_tokens:
         if token:
             uid = verify_token(token, is_refresh=False)
             if uid:
+                token_hash = hashlib.sha256(token.encode()).hexdigest()
+                block_res = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
+                if block_res.scalars().first():
+                    continue
                 user_id = uid
                 break
 
     if not user_id:
-        raise HTTPException(status_code=401, detail="Token expired or invalid")
+        raise HTTPException(status_code=401, detail="Token expired, revoked, or invalid")
         
     # 3. Fetch the user from the database
     result = await db.execute(

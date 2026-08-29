@@ -20,4 +20,5 @@ class AdminLoginResponse(BaseModel):
     message: str = "Successfully logged in as administrator"
     user: AdminUserResponse
     access_token: str
+    refresh_token: Optional[str] = None
     token_type: str = "bearer"

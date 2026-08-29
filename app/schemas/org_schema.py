@@ -111,3 +111,24 @@ class StudentDetailAnalyticsResponse(BaseModel):
     learning_style: str | None = None
     preferred_pace: str | None = None
     teaching_approach: str | None = None
+
+
+class PublicInstitutionItem(BaseModel):
+    id: uuid.UUID
+    name: str
+    slug: str
+    logo_url: str | None = None
+    website_url: str | None = None
+    students_count: int = 0
+    created_at: datetime | None = None
+
+
+class PublicInstitutionsResponse(BaseModel):
+    institutions: list[PublicInstitutionItem]
+    total: int = 0
+    page: int = 1
+    page_size: int = 50
+    total_pages: int = 1
+
+
+

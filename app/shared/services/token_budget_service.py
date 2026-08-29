@@ -9,8 +9,8 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Default daily token budget per user (configurable via env)
-DEFAULT_DAILY_TOKEN_BUDGET = 20_000
+# Default daily token budget per user (1.5 Million tokens / day, configurable via env)
+DEFAULT_DAILY_TOKEN_BUDGET = 1_500_000
 
 # Max auto pings (idle_ping calls) allowed per session in Auto mode
 MAX_AUTO_PINGS_PER_SESSION = 600
@@ -43,10 +43,31 @@ class TokenBudgetService:
     @classmethod
     async def get_or_create_today_usage(cls, db: AsyncSession, user_id) -> UserDailyTokenUsage:
         """
-        Gets or creates the UserDailyTokenUsage record for (user_id, today_utc_date).
-        Automatic reset happens when a new date starts (no background cron job needed).
+        Gets or creates the UserDailyTokenUsage record for (user_id, today_utc_date) atomically.
+        Uses PostgreSQL ON CONFLICT DO NOTHING to eliminate race conditions.
         """
         today_date = datetime.now(timezone.utc).date()
+        budget = cls.get_daily_budget()
+
+        # Atomic PostgreSQL INSERT ON CONFLICT DO NOTHING
+        from sqlalchemy.dialects.postgresql import insert as pg_insert
+        stmt = (
+            pg_insert(UserDailyTokenUsage)
+            .values(
+                user_id=user_id,
+                date=today_date,
+                used_tokens=0,
+                input_tokens=0,
+                output_tokens=0,
+                daily_budget=budget,
+            )
+            .on_conflict_do_nothing(
+                index_elements=["user_id", "date"]
+            )
+        )
+        await db.execute(stmt)
+        await db.commit()
+
         result = await db.execute(
             select(UserDailyTokenUsage).filter(
                 UserDailyTokenUsage.user_id == user_id,
@@ -54,37 +75,12 @@ class TokenBudgetService:
             )
         )
         usage = result.scalars().first()
-        if not usage:
-            budget = cls.get_daily_budget()
-            usage = UserDailyTokenUsage(
-                user_id=user_id,
-                date=today_date,
-                used_tokens=0,
-                input_tokens=0,
-                output_tokens=0,
-                daily_budget=budget
-            )
-            db.add(usage)
-            try:
-                await db.commit()
-                await db.refresh(usage)
-            except Exception as err:
-                await db.rollback()
-                logger.warning(f"[TokenBudgetService] Concurrent creation race condition resolved: {err}")
-                res = await db.execute(
-                    select(UserDailyTokenUsage).filter(
-                        UserDailyTokenUsage.user_id == user_id,
-                        UserDailyTokenUsage.date == today_date
-                    )
-                )
-                usage = res.scalars().first()
         if usage is None:
             raise RuntimeError("Failed to retrieve or create UserDailyTokenUsage record")
 
         # Dynamically sync budget if env budget is higher than DB stored budget
-        env_budget = cls.get_daily_budget()
-        if int(getattr(usage, "daily_budget", 0)) < env_budget:
-            usage.daily_budget = env_budget
+        if int(getattr(usage, "daily_budget", 0)) < budget:
+            usage.daily_budget = budget
             try:
                 await db.commit()
                 await db.refresh(usage)
@@ -95,15 +91,19 @@ class TokenBudgetService:
 
     @classmethod
     async def record_tokens(cls, db: AsyncSession, user_id, input_tokens: int, output_tokens: int) -> UserDailyTokenUsage:
-        """Records consumed input and output tokens into today's UserDailyTokenUsage table record."""
+        """Records consumed input and output tokens into today's UserDailyTokenUsage table record atomically."""
         usage = await cls.get_or_create_today_usage(db, user_id)
-        current_input = int(getattr(usage, "input_tokens", 0) or 0)
-        current_output = int(getattr(usage, "output_tokens", 0) or 0)
-        new_input = current_input + input_tokens
-        new_output = current_output + output_tokens
-        usage.input_tokens = new_input
-        usage.output_tokens = new_output
-        usage.used_tokens = new_input + new_output
+        
+        from sqlalchemy import update
+        await db.execute(
+            update(UserDailyTokenUsage)
+            .where(UserDailyTokenUsage.id == usage.id)
+            .values(
+                input_tokens=UserDailyTokenUsage.input_tokens + input_tokens,
+                output_tokens=UserDailyTokenUsage.output_tokens + output_tokens,
+                used_tokens=UserDailyTokenUsage.used_tokens + input_tokens + output_tokens
+            )
+        )
         await db.commit()
         await db.refresh(usage)
         return usage

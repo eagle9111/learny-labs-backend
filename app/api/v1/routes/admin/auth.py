@@ -1,12 +1,16 @@
-from fastapi import APIRouter, Depends, Response, Request
+from datetime import datetime, timezone
+from fastapi import APIRouter, Depends, Response, Request, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.schemas.admin_auth_schema import AdminLoginRequest, AdminLoginResponse, AdminUserResponse
 from app.shared.services.admin_auth_service import authenticate_admin_user
 from app.security.dependencies import get_current_admin_user
+from app.security.jwt_handler import create_access_token, create_refresh_token, verify_token
 from app.models.user import User
 from app.models.token_blocklist import TokenBlocklist
+from app.common.enums import OrgUserRole
 from app.api.v1.routes.auth import _cookie_params, _hash_token, set_auth_cookies
 from app.core.rate_limiter import limiter
 
@@ -54,7 +58,76 @@ async def admin_login(
     return {
         "message": "Admin login successful",
         "user": admin_user,
-        "access_token": access_token
+        "access_token": access_token,
+        "refresh_token": refresh_token
+    }
+
+
+@router.post("/refresh", response_model=AdminLoginResponse)
+@limiter.limit("10/minute")
+async def admin_refresh_token(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db)
+):
+    token = request.cookies.get("admin_refresh_token") or request.cookies.get("refresh_token")
+    if not token:
+        token = request.headers.get("X-Refresh-Token") or request.headers.get("x-refresh-token")
+    if not token:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                token = body.get("refresh_token")
+        except Exception:
+            pass
+
+    if not token:
+        raise HTTPException(status_code=401, detail="Admin refresh token missing")
+
+    token_hash = _hash_token(token)
+    result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
+    blocked = result.scalars().first()
+    if blocked:
+        now = datetime.now(timezone.utc)
+        blocked_at = blocked.blocked_at
+        if blocked_at and blocked_at.tzinfo is None:
+            blocked_at = blocked_at.replace(tzinfo=timezone.utc)
+        if blocked_at and (now - blocked_at).total_seconds() < 30:
+            user_id = verify_token(token, is_refresh=True)
+            if user_id:
+                result_user = await db.execute(
+                    select(User).options(selectinload(User.organization)).filter(User.id == user_id)
+                )
+                user = result_user.scalars().first()
+                if user and user.is_active and user.role == OrgUserRole.SUPER_ADMIN:
+                    new_access_token = create_access_token(subject=str(user.id))
+                    new_refresh_token = create_refresh_token(subject=str(user.id))
+                    set_admin_auth_cookies(request, response, new_access_token, new_refresh_token)
+                    return {
+                        "message": "Admin session refreshed successfully",
+                        "user": user,
+                        "access_token": new_access_token,
+                        "refresh_token": new_refresh_token
+                    }
+
+        raise HTTPException(status_code=401, detail="Token has been revoked")
+
+    from app.shared.services.auth_service import refresh_user_token
+
+    user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
+    if user.role != OrgUserRole.SUPER_ADMIN:
+        raise HTTPException(status_code=403, detail="Forbidden: Superadmin privileges required")
+
+    # Invalidate old refresh token
+    db.add(TokenBlocklist(jti=token_hash))
+    await db.commit()
+
+    set_admin_auth_cookies(request, response, new_access_token, new_refresh_token)
+    return {
+        "message": "Admin session refreshed successfully",
+        "user": user,
+        "access_token": new_access_token,
+        "refresh_token": new_refresh_token
     }
 
 

@@ -123,9 +123,10 @@ def _contents_to_chat_messages(
                     tr.tool_call_id = tool_calls[idx].id
                 messages.append(tr)
         elif tool_responses:
-            # Standalone tool responses (shouldn't happen normally, but be safe)
             for tr in tool_responses:
                 messages.append(tr)
+            if text_parts:
+                messages.append(ChatMessage(role=LLMRole.USER, content="".join(text_parts)))
         elif text_parts:
             msg = ChatMessage(
                 role=role,
@@ -483,13 +484,32 @@ class ClassroomAgentService:
                     if chunk.tool_calls:
                         has_tool_calls = True
                         for call in chunk.tool_calls:
-                            call_key = call.id or (call.name, call.function.arguments)
+                            fn_name = (
+                                getattr(call, "name", None)
+                                or (call.function.name if getattr(call, "function", None) else None)
+                                or ""
+                            )
+                            call_id = (
+                                getattr(call, "id", None)
+                                or fn_name
+                                or f"call_{len(function_calls_to_run)}"
+                            )
+                            raw_args = (
+                                getattr(call, "args", None)
+                                or (call.function.arguments if getattr(call, "function", None) else {})
+                            )
+                            call_key = f"{call_id}_{fn_name}_{str(raw_args)}"
                             if call_key not in seen_call_ids:
                                 seen_call_ids.add(call_key)
-                                try:
-                                    args_dict = json.loads(call.function.arguments) if isinstance(call.function.arguments, str) else call.function.arguments
-                                except Exception as parse_err:
-                                    logger.warning(f"[ClassroomAgentService] Tool args JSON parse error ({parse_err}). Length={len(str(call.function.arguments))}: {str(call.function.arguments)[:200]}")
+                                if isinstance(raw_args, str):
+                                    try:
+                                        args_dict = json.loads(raw_args)
+                                    except Exception as parse_err:
+                                        logger.warning(f"[ClassroomAgentService] Tool args JSON parse error ({parse_err}). Length={len(raw_args)}: {raw_args[:200]}")
+                                        args_dict = {}
+                                elif isinstance(raw_args, dict):
+                                    args_dict = raw_args
+                                else:
                                     args_dict = {}
                                 
                                 class _FC:
@@ -498,7 +518,7 @@ class ClassroomAgentService:
                                         self.args = args
                                         self.id = cid
                                         self.thought_signature = thought_sig
-                                function_calls_to_run.append(_FC(call.name, args_dict, call.id, getattr(call, "thought_signature", None)))
+                                function_calls_to_run.append(_FC(fn_name, args_dict, call_id, getattr(call, "thought_signature", None)))
 
                 if stream_text_buffer:
                     clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', '', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
@@ -637,13 +657,22 @@ class ClassroomAgentService:
         # Failsafe: If AI generated 0 text (e.g. model stopped prematurely or after tool call), emit a friendly response
         # NOTE: Fallback text is NOT added to ai_accumulated_text to avoid poisoning the transcript DB history,
         # which would cause the model to mirror the fallback in future turns.
+        # Failsafe: If AI generated 0 text (e.g. model stopped prematurely or after tool call), emit a friendly localized response
         full_ai_text = "".join(ai_accumulated_text).strip()
         if not full_ai_text and not encountered_stream_error:
-            if not tools_called_this_turn:
-                fallback_text = "I'm ready! What would you like to explore next?"
+            lang_code = (session_lang_code or "en").lower()
+            if lang_code.startswith("ar"):
+                fallback_text = "أنا جاهز ومستعد لمساعدتك! ما المفهوم أو المسألة التي تود أن نبدأ بها؟"
+            elif lang_code.startswith("fr"):
+                fallback_text = "Je suis prêt ! Quel sujet souhaitez-vous explorer aujourd'hui ?"
+            elif lang_code.startswith("es"):
+                fallback_text = "¡Estoy listo! ¿Qué concepto te gustaría explorar ahora?"
+            elif lang_code.startswith("de"):
+                fallback_text = "Ich bin bereit! Welches Thema möchtest du heute besprechen?"
             else:
-                fallback_text = "I've updated the workspace for you! What shall we tackle next?"
-            logger.warning(f"[ClassroomAgentService] AI generated 0 text for session {session_id[:8]}... — emitting fallback (not saved to DB)")
+                fallback_text = "I'm ready! What concept or problem would you like to explore next?"
+
+            logger.warning(f"[ClassroomAgentService] AI generated 0 text for session {session_id[:8]}... — emitting localized fallback: '{fallback_text}'")
             yield format_sse('transcript', sender='ai', text=fallback_text)
             tts_buffer += fallback_text
 
@@ -688,7 +717,8 @@ class ClassroomAgentService:
         except Exception as e:
             logger.error(f"[Agent Pipeline] Observability error: {e}")
 
-        # Signal turn complete
+        # Signal pipeline end and turn complete
+        yield format_sse('agent_pipeline_log', step='pipeline_end')
         yield format_sse('turn_complete')
 
 classroom_agent_service = ClassroomAgentService()

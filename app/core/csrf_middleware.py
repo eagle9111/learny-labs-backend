@@ -5,6 +5,7 @@ from starlette.responses import JSONResponse
 # Endpoints that are exempt from CSRF checks (public/read-only)
 _CSRF_EXEMPT_PREFIXES = (
     "/health",
+    "/api/v1/health",
     "/api/v1/auth/google",
     "/api/v1/auth/refresh",
     "/docs",

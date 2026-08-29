@@ -1,3 +1,5 @@
+import logging
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -18,7 +20,24 @@ from app.schemas.auth_schema import (
     DeleteAccountRequest,
 )
 
+logger = logging.getLogger(__name__)
 settings = get_settings()
+
+async def check_global_user_limit(db: AsyncSession) -> None:
+    """
+    Ensures the total count of registered users across all roles (personal, org owners, students)
+    does not exceed the configured MAX_GLOBAL_USERS limit.
+    """
+    if getattr(settings, "MAX_GLOBAL_USERS", 0) <= 0:
+        return
+
+    count_result = await db.execute(select(func.count(User.id)))
+    current_count = count_result.scalar() or 0
+    if current_count >= settings.MAX_GLOBAL_USERS:
+        raise HTTPException(
+            status_code=403,
+            detail=f"We have reached our early access capacity for this launch phase ({settings.MAX_GLOBAL_USERS:,} users)! We are scaling infrastructure quickly — contact our team to request priority access or join the upcoming wave."
+        )
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     try:
@@ -71,6 +90,7 @@ async def authenticate_google_user(token: str, db: AsyncSession):
             )
             user = result.scalars().first()
             if not user:
+                await check_global_user_limit(db)
                 # Create new user
                 user = User(
                     email=email,
@@ -114,7 +134,7 @@ async def authenticate_google_user(token: str, db: AsyncSession):
         return user, access_token, refresh_token
 
     except ValueError as e:
-        print(f"[AUTH ERROR] Google token verification failed: {e}")
+        logger.error(f"[AUTH ERROR] Google token verification failed: {e}")
         raise HTTPException(status_code=401, detail=f"Invalid token: {str(e)}")
 
 async def refresh_user_token(refresh_token: str, db: AsyncSession):
@@ -250,6 +270,8 @@ async def register_organization(data: OrgRegistrationRequest, db: AsyncSession, 
     # Verify the email verification code before inserting any data
     await verify_email_code(normalized_verification_email, data.verification_code, db)
 
+    await check_global_user_limit(db)
+
     ip_address = request.client.host if request and request.client else None
     user_agent = request.headers.get("user-agent") if request else None
 
@@ -383,7 +405,7 @@ async def reset_organization_password(email: str, db: AsyncSession, request: Req
     try:
         await send_password_reset_email(recipient_email, temp_password, org_name)
     except Exception as e:
-        print(f"[EMAIL ERROR] Failed to send password reset email to {recipient_email}: {e}")
+        logger.error(f"[EMAIL ERROR] Failed to send password reset email to {recipient_email}: {e}")
         raise HTTPException(
             status_code=500,
             detail="Failed to send password reset email. Please try again later."

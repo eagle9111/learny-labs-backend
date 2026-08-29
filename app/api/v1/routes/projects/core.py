@@ -1,6 +1,7 @@
-from typing import List
+import logging
+from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import update, delete
@@ -12,20 +13,30 @@ from app.models.project import Project
 from app.models.session import Session as SessionModel, TutorLanguage
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
+from app.shared.services.cloudflare_service import delete_file_from_r2
+from typing import cast
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 @router.get("/", response_model=List[ProjectResponse])
 async def get_user_projects(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: Optional[int] = Query(None, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(
+    query = (
         select(Project)
         .options(selectinload(Project.sessions))
         .filter(Project.user_id == current_user.id)
         .order_by(Project.created_at.desc())
     )
+    if page is not None:
+        actual_page_size = page_size or 20
+        offset = (page - 1) * actual_page_size
+        query = query.offset(offset).limit(actual_page_size)
+    result = await db.execute(query)
     return list(result.scalars().all())
 
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
@@ -168,10 +179,20 @@ async def delete_project(
             detail="Cannot delete this project because it still has active sessions. Please delete all sessions first."
         )
         
-    # 2. Delete the project documents (if any)
+    # 2. Delete the project documents from Cloudflare R2
+    result_docs = await db.execute(select(ProjectDocument).where(ProjectDocument.project_id == project_id))
+    docs = result_docs.scalars().all()
+    for doc in docs:
+        if doc.file_path:
+            try:
+                await delete_file_from_r2(cast(str, doc.file_path))
+            except Exception as e:
+                logger.error(f"[ProjectDelete] Failed to delete document {doc.id} from R2: {e}")
+
+    # 3. Delete the project documents from DB
     await db.execute(delete(ProjectDocument).where(ProjectDocument.project_id == project_id))
 
-    # 3. Delete the project
+    # 4. Delete the project
     await db.delete(project)
     await db.commit()
     return

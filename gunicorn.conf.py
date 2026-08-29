@@ -53,8 +53,9 @@ access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s"
 # ---------------------------------------------------------------------------
 # Process Management
 # ---------------------------------------------------------------------------
-# Preload app before forking workers - shares memory for imports (saves RAM).
-preload_app = True
+# Preload app is set to False to ensure SQLAlchemy async engine and event loops
+# are cleanly isolated per worker process without shared socket descriptors.
+preload_app = False
 
 # PID file location.
 pidfile = "/tmp/gunicorn_learnylabs.pid"

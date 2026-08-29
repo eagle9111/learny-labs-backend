@@ -1,7 +1,9 @@
 import hashlib
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Response, Request, HTTPException, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.schemas.auth_schema import (
     GoogleLoginRequest,
@@ -15,7 +17,8 @@ from app.schemas.auth_schema import (
     ChangePasswordRequest,
     UpdateOrganizationRequest,
     DeleteAccountRequest,
-    ContactSupportRequest
+    ContactSupportRequest,
+    RefreshTokenRequest
 )
 from app.shared.services.auth_service import (
     authenticate_google_user,
@@ -28,6 +31,7 @@ from app.shared.services.auth_service import (
     delete_user_account
 )
 from app.shared.services.verification_service import send_verification_code
+from app.security.jwt_handler import create_access_token, create_refresh_token, verify_token
 from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.token_blocklist import TokenBlocklist
@@ -41,12 +45,16 @@ settings = get_settings()
 
 def _cookie_params() -> dict:
     """Returns consistent cookie parameters for set and delete operations."""
-    return {
+    params: dict = {
         "httponly": True,
         "secure": settings.ENVIRONMENT.lower() == "production",
         "samesite": "lax",
         "path": "/",
     }
+    # Only set domain for real domain names (Chrome explicitly rejects Domain=localhost)
+    if settings.COOKIE_DOMAIN and settings.COOKIE_DOMAIN.lower() not in ("localhost", "127.0.0.1", ""):
+        params["domain"] = settings.COOKIE_DOMAIN
+    return params
 
 
 def set_auth_cookies(request: Request, response: Response, access_token: str, refresh_token: str):
@@ -86,7 +94,7 @@ def _hash_token(token: str) -> str:
 async def google_login(request: Request, request_data: GoogleLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_google_user(request_data.token, db)
     set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Successfully logged in", "user": user}
+    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": refresh_token}
 
 
 @router.post("/jwt/login", response_model=LoginResponse)
@@ -94,7 +102,7 @@ async def google_login(request: Request, request_data: GoogleLoginRequest, respo
 async def jwt_login(request: Request, request_data: JWTLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_jwt_user(request_data.email, request_data.password, db, request)
     set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Successfully logged in", "user": user}
+    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": refresh_token}
 
 
 @router.post("/forgot-password")
@@ -140,7 +148,7 @@ async def upload_logo(request: Request, file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="File must be an image")
     
     # Let the service compress and upload
-    result = upload_file_to_r2(file, folder_name="logos")
+    result = await upload_file_to_r2(file, folder_name="logos")
     
     return {"url": result["secure_url"]}
 
@@ -157,16 +165,44 @@ async def update_org_profile(
 
 @router.post("/refresh", response_model=LoginResponse)
 @limiter.limit("10/minute")
-async def refresh_token(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
-    token = request.cookies.get("refresh_token")
+async def refresh_token(
+    request: Request,
+    response: Response,
+    body: RefreshTokenRequest | None = None,
+    db: AsyncSession = Depends(get_db)
+):
+    token = (
+        (body.refresh_token if body and body.refresh_token else None)
+        or request.cookies.get("refresh_token")
+        or request.headers.get("X-Refresh-Token")
+        or request.headers.get("x-refresh-token")
+    )
     if not token:
         raise HTTPException(status_code=401, detail="Refresh token missing")
 
-    # Check if this token has been blocklisted (logged out)
+    # Check if this token has been blocklisted (logged out or rotated)
     token_hash = _hash_token(token)
     result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
     blocked = result.scalars().first()
     if blocked:
+        # Allow a 30-second concurrency grace window for token rotation race conditions (e.g. concurrent in-flight requests)
+        now = datetime.now(timezone.utc)
+        blocked_at = blocked.blocked_at
+        if blocked_at and blocked_at.tzinfo is None:
+            blocked_at = blocked_at.replace(tzinfo=timezone.utc)
+        if blocked_at and (now - blocked_at).total_seconds() < 30:
+            user_id = verify_token(token, is_refresh=True)
+            if user_id:
+                result_user = await db.execute(
+                    select(User).options(selectinload(User.organization)).filter(User.id == user_id)
+                )
+                user = result_user.scalars().first()
+                if user and user.is_active:
+                    new_access_token = create_access_token(subject=str(user.id))
+                    new_refresh_token = create_refresh_token(subject=str(user.id))
+                    set_auth_cookies(request, response, new_access_token, new_refresh_token)
+                    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": new_refresh_token}
+
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
     user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
@@ -180,7 +216,7 @@ async def refresh_token(request: Request, response: Response, db: AsyncSession =
     await maybe_cleanup_blocklist(db)
 
     set_auth_cookies(request, response, new_access_token, new_refresh_token)
-    return {"message": "Successfully refreshed token", "user": user}
+    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": new_refresh_token}
 
 
 @router.post("/logout")

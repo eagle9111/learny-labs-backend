@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import time
 import httpx
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request, Response
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +19,37 @@ from app.models.project import Project
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+# In-memory LRU document cache for PDF previews
+_pdf_cache: dict[str, tuple[float, bytes]] = {}
+PDF_CACHE_TTL_SECONDS = 300  # 5 minutes
+
+async def _fetch_cached_doc_bytes(url: str) -> bytes:
+    now = time.time()
+    if url in _pdf_cache:
+        cached_time, cached_bytes = _pdf_cache[url]
+        if now - cached_time < PDF_CACHE_TTL_SECONDS:
+            return cached_bytes
+
+    async with httpx.AsyncClient(timeout=15.0) as http_client:
+        resp = await http_client.get(url)
+        resp.raise_for_status()
+        doc_bytes = resp.content
+
+    if len(_pdf_cache) > 40:
+        oldest_url = min(_pdf_cache.keys(), key=lambda k: _pdf_cache[k][0])
+        _pdf_cache.pop(oldest_url, None)
+    _pdf_cache[url] = (now, doc_bytes)
+    return doc_bytes
+
+def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:
+    import pymupdf
+    pdf_doc = pymupdf.open(stream=doc_bytes, filetype="pdf")
+    if page_number < 1 or page_number > len(pdf_doc):
+        raise ValueError(f"Page number {page_number} is out of range (1 - {len(pdf_doc)})")
+    page = pdf_doc[page_number - 1]
+    pix = page.get_pixmap(dpi=150)
+    return pix.tobytes("png")
 
 @router.post("/", response_model=ProjectDocumentResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
@@ -56,7 +89,7 @@ async def upload_document(
 
     try:
         folder_name = str(project_id) if project_id else f"standalone/{current_user.id}"
-        r2_result = upload_file_to_r2(file, folder_name)
+        r2_result = await upload_file_to_r2(file, folder_name)
         
         doc = ProjectDocument(
             user_id=current_user.id,
@@ -98,16 +131,17 @@ async def delete_document(
         
     try:
         # Delete from Cloudflare R2
-        delete_file_from_r2(cast(str, doc.file_path))
+        await delete_file_from_r2(cast(str, doc.file_path))
         
         # Delete from DB
         await db.delete(doc)
         await db.commit()
     except Exception as e:
         await db.rollback()
+        logger.error(f"Failed to delete document {document_id}: {e}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete document: {str(e)}"
+            detail="Failed to delete document. Please try again later."
         )
 
 @router.get("/{document_id}/pages/{page_number}")
@@ -116,41 +150,34 @@ async def get_document_page_image(
     request: Request,
     document_id: UUID,
     page_number: int,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
     """Renders and streams a specific PDF page as a high-resolution PNG image."""
     result = await db.execute(select(ProjectDocument).filter(
-        ProjectDocument.id == document_id
+        ProjectDocument.id == document_id,
+        ProjectDocument.user_id == current_user.id
     ))
     doc = result.scalars().first()
     if not doc:
-        raise HTTPException(status_code=404, detail="Document not found")
+        raise HTTPException(status_code=404, detail="Document not found or unauthorized")
 
     url = str(doc.file_path)
     try:
-        async with httpx.AsyncClient(timeout=15.0) as http_client:
-            resp = await http_client.get(url)
-            resp.raise_for_status()
-            doc_bytes = resp.content
+        doc_bytes = await _fetch_cached_doc_bytes(url)
 
         if url.lower().endswith('.pdf'):
-            import pymupdf
-            pdf_doc = pymupdf.open(stream=doc_bytes, filetype="pdf")
-            if page_number < 1 or page_number > len(pdf_doc):
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Page number {page_number} is out of range (1 - {len(pdf_doc)})"
-                )
-            page = pdf_doc[page_number - 1]
-            pix = page.get_pixmap(dpi=150)
-            png_bytes = pix.tobytes("png")
+            try:
+                png_bytes = await asyncio.to_thread(_render_pdf_page_sync, doc_bytes, page_number)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+
             return Response(
                 content=png_bytes,
                 media_type="image/png",
                 headers={"Cache-Control": "public, max-age=86400"}
             )
         else:
-            # If already an image or other format, return original bytes
             media_type = "image/png"
             if url.lower().endswith(('.jpg', '.jpeg')):
                 media_type = "image/jpeg"
@@ -167,6 +194,6 @@ async def get_document_page_image(
         logger.error(f"[DocumentPagePreview] Failed to render page {page_number} for {document_id}: {err}")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to render document page: {str(err)}"
+            detail="Failed to render document page. Please try again later."
         )
 

@@ -1,6 +1,17 @@
 import httpx
 import re
+import asyncio
+import time
+import logging
+import io
+import base64
+import os
+import wave
+import hashlib
+from collections import defaultdict
 from app.core.config import get_settings
+
+logger = logging.getLogger("learny.tts")
 
 def clean_markdown_for_tts(text: str) -> str:
     if not text:
@@ -56,7 +67,7 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'\^2\b', ' squared', text)
     text = re.sub(r'\^3\b', ' cubed', text)
     text = re.sub(r'\^(\d+)\b', r' to the power of \1', text)
-    # 9. Remove all asterisks, hashes, backticks, underscores, tildes unconditionally
+    # 9. Remove markdown styling characters while strictly preserving Arabic diacritics (harakat / tanween)
     text = re.sub(r'[*_~`#\$\\]', '', text)
     text = re.sub(r'\{|\}', '', text)
     text = re.sub(r'\s+([,.:;!?])', r'\1', text)
@@ -64,117 +75,263 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 
+
 class TTSService:
     def __init__(self):
-        import os
         self.active_tasks = 0
-        # Scale local TTS concurrency with CPU cores to maximize throughput
         self.MAX_CONCURRENT_TASKS = max(4, (os.cpu_count() or 4) * 2)
-        self.voices = {} # Cache loaded PiperVoice instances
+        # Dedicated Edge-TTS semaphore to avoid connection flooding/rate-limits
+        self.edge_semaphore = asyncio.Semaphore(2)
+        self.voices = {}  # Cache loaded PiperVoice instances
+        self.audio_cache: dict[str, str] = {}  # In-memory cache: hash -> base64
+        # Per-client sliding window rate limiter: client_id -> list of timestamps
+        self.rate_limit_records: dict[str, list[float]] = defaultdict(list)
 
-    async def synthesize(self, text: str, language_code: str = "en-US", gender: str | None = None) -> str | None:
+    def check_rate_limit(self, client_id: str, max_requests: int = 30, window_seconds: float = 60.0) -> bool:
+        """
+        Sliding-window rate limiter per user/IP. Returns True if allowed, False if throttled.
+        """
+        now = time.time()
+        timestamps = self.rate_limit_records[client_id]
+        self.rate_limit_records[client_id] = [ts for ts in timestamps if now - ts < window_seconds]
+        if len(self.rate_limit_records[client_id]) >= max_requests:
+            print(f"[TTSService] ⛔ Rate limit exceeded for {client_id}")
+            return False
+        self.rate_limit_records[client_id].append(now)
+        return True
+
+    async def synthesize(
+        self,
+        text: str,
+        language_code: str = "en-US",
+        gender: str | None = None,
+        use_cache: bool = True,
+    ) -> str | None:
         text = clean_markdown_for_tts(text)
         if not text:
             return None
 
-        # Queue checking with retry logic (wait up to 2 seconds)
-        import asyncio
-        import time
-        import logging
-        import edge_tts
-        import io
-        import base64
-        import os
-        
+        lang = language_code.split("-")[0].lower()
+
+        # Default Female Voices for each supported language
+        lang_female_defaults = {
+            "ar": "ar-EG-SalmaNeural",          # Microsoft Edge TTS Female Arabic
+            "en": "en_US-lessac-medium",         # Piper Female English
+            "es": "es_ES-sharvard-medium",       # Piper Female Spanish
+            "fr": "fr_FR-upmc-medium",           # Piper Female French
+            "de": "de_DE-kerstin-low",           # Piper Female German
+        }
+
+        # Resolve target voice_id
+        if gender and gender not in ("MALE", "FEMALE", "en_us_male", "en_us_female", "default"):
+            voice_id = gender
+        else:
+            voice_id = lang_female_defaults.get(lang, "en_US-lessac-medium")
+
+        cache_key = hashlib.sha256(f"{text.strip()}:{lang}:{voice_id}".encode("utf-8")).hexdigest()
+        if use_cache and cache_key in self.audio_cache:
+            print(f"[TTSService] ⚡ Cache Hit for [{lang}:{voice_id}] ({len(text)} chars)")
+            return self.audio_cache[cache_key]
+
+        # Queue checking with max 2.5s wait
         start_time = time.time()
         while self.active_tasks >= self.MAX_CONCURRENT_TASKS:
-            if time.time() - start_time > 2.0:
-                logging.getLogger(__name__).warning("[TTSService] TTS Queue full for >2s, triggering fallback to Web TTS.")
+            if time.time() - start_time > 2.5:
+                print("[TTSService] ⚠️ TTS Queue saturated (>2.5s), triggering fallback to Web Speech API.")
                 return "FALLBACK_TO_WEB_TTS"
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.08)
 
         self.active_tasks += 1
         try:
-            lang = language_code.split("-")[0].lower()
-            
-            # Map index 0 default voice for each language
-            lang_default_voices = {
-                "en": "en_US-kusal-medium",
-                "es": "es_ES-carlfm-x_low",
-                "fr": "fr_FR-gilles-low",
-                "de": "de_DE-thorsten-medium",
-                "ar": "ar-SA-HamedNeural",
-            }
-            default_voice_id = lang_default_voices.get(lang, "en_US-kusal-medium")
+            # -------------------------------------------------------------
+            # 1. ARABIC OR NEURAL VOICES: TRY EDGE TTS FIRST
+            # -------------------------------------------------------------
+            is_arabic = (lang == "ar" or "ar-" in voice_id.lower())
+            is_edge_voice = ("Neural" in voice_id or is_arabic)
 
-            # Resolve voice_id: if gender is None or legacy ("MALE", "FEMALE", "en_us_male"), use default_voice_id
-            voice_id = gender if (gender and gender not in ("MALE", "FEMALE", "en_us_male")) else default_voice_id
-
-            # If it's an edge-tts voice (contains Neural), use Edge TTS
-            if "Neural" in voice_id:
-                tts_text = text
+            if is_edge_voice:
+                edge_voice_to_use = voice_id if "Neural" in voice_id else "ar-EG-SalmaNeural"
+                print(f"[TTSService] 🌐 ===> Synthesizing Arabic via Microsoft Edge-TTS [{edge_voice_to_use}] | Text: '{text[:60]}...'")
                 
-                # Apply Arabic Tashkeel for better Neural Voice pronunciation
-                if lang == "ar":
-                    try:
-                        import mishkal.tashkeel
-                        vocalizer = mishkal.tashkeel.TashkeelClass()
-                        tts_text = vocalizer.tashkeel(tts_text)
-                    except ImportError:
-                        pass
-                        
-                communicate = edge_tts.Communicate(str(tts_text), voice_id, rate="-4%")
-                audio_data = b""
-                async for chunk in communicate.stream():
-                    if chunk.get("type") == "audio" and "data" in chunk:
-                        audio_data += chunk["data"]  # type: ignore
+                edge_result = await self._synthesize_edge_tts(text, edge_voice_to_use, lang)
+                if edge_result and edge_result != "FALLBACK_TO_WEB_TTS":
+                    print(f"[TTSService] ✅ Microsoft Edge-TTS Success: [{edge_voice_to_use}]")
+                    if use_cache:
+                        self.audio_cache[cache_key] = edge_result
+                    return edge_result
 
-                if not audio_data:
-                    logging.getLogger(__name__).warning(f"[TTSService] ⚠️ Edge-TTS returned no audio data. Triggering fallback to Web Speech API.")
-                    return "FALLBACK_TO_WEB_TTS"
-                logging.getLogger(__name__).info(f"[TTSService] 🌐 Synthesized using Edge-TTS: voice={voice_id} ({len(text)} chars)")
-                return base64.b64encode(audio_data).decode("utf-8")
-                
-            # Otherwise, use local Piper models
-            import wave
-            
-            onnx_path = os.path.abspath(os.path.join(os.path.dirname(__file__), f"../../../models/piper/{voice_id}.onnx"))
-            
-            if not os.path.exists(onnx_path):
-                voice_id = default_voice_id
-                onnx_path = os.path.abspath(os.path.join(os.path.dirname(__file__), f"../../../models/piper/{voice_id}.onnx"))
-            
-            if not os.path.exists(onnx_path):
-                logging.getLogger(__name__).warning(f"[TTSService] ⚠️ Piper model not found locally: {onnx_path}. Triggering fallback to Web Speech API.")
+                # Fallback for Arabic: if Edge TTS fails, fallback to local Arabic Piper model
+                if is_arabic:
+                    print("[TTSService] ⚠️ Microsoft Edge-TTS unavailable for Arabic. Falling back to local Piper Arabic model...")
+                    piper_arabic = await self._synthesize_piper(text, "ar_JO-kareem-low")
+                    if piper_arabic and piper_arabic != "FALLBACK_TO_WEB_TTS":
+                        print("[TTSService] ✅ Local Piper Arabic Success: [ar_JO-kareem-low]")
+                        if use_cache:
+                            self.audio_cache[cache_key] = piper_arabic
+                        return piper_arabic
+
+                print("[TTSService] ⚠️ Both Edge-TTS and Piper failed for Arabic. Returning FALLBACK_TO_WEB_TTS.")
                 return "FALLBACK_TO_WEB_TTS"
-                
-            def run_piper_sync():
-                from piper import PiperVoice
-                
-                tts_text = text
-                
-                if onnx_path not in self.voices:
-                    self.voices[onnx_path] = PiperVoice.load(onnx_path)
-                
-                voice = self.voices[onnx_path]
-                
-                wav_io = io.BytesIO()
-                with wave.open(wav_io, "wb") as wav_file:
-                    voice.synthesize_wav(tts_text, wav_file)
-                return base64.b64encode(wav_io.getvalue()).decode("utf-8")
 
-            # Run synchronous Piper inference in a thread to not block the async event loop
-            b64_audio = await asyncio.to_thread(run_piper_sync)
-            logging.getLogger(__name__).info(f"[TTSService] 🎙️ Synthesized using local Piper model: voice={voice_id} ({len(text)} chars)")
-            return b64_audio
-            
+            # -------------------------------------------------------------
+            # 2. OTHER LANGUAGES: TRY LOCAL PIPER FEMALE MODELS
+            # -------------------------------------------------------------
+            print(f"[TTSService] 🎙️ ===> Synthesizing via Piper [{voice_id}] | Text: '{text[:60]}...'")
+            piper_result = await self._synthesize_piper(text, voice_id)
+            if piper_result and piper_result != "FALLBACK_TO_WEB_TTS":
+                print(f"[TTSService] ✅ Local Piper Success: [{voice_id}]")
+                if use_cache:
+                    self.audio_cache[cache_key] = piper_result
+                return piper_result
+
+            # 3. Fallback to Web Speech API
+            print(f"[TTSService] ⚠️ Piper model [{voice_id}] unavailable. Returning FALLBACK_TO_WEB_TTS.")
+            return "FALLBACK_TO_WEB_TTS"
+
         except Exception as err:
-            logging.getLogger(__name__).error(f"[TTSService] Exception during TTS synthesis: {err}")
+            print(f"[TTSService] ❌ Unexpected exception during TTS synthesis: {err}")
             return "FALLBACK_TO_WEB_TTS"
         finally:
             self.active_tasks -= 1
 
+    async def _synthesize_edge_tts(self, text: str, voice_id: str, lang: str) -> str | None:
+        """
+        Synthesize via Microsoft Edge TTS with strict concurrency semaphore and timeout.
+        Uses a calm, clear rate (-10%) optimized for students and language learners.
+        """
+        try:
+            import edge_tts
+        except ImportError:
+            print("[TTSService] ❌ edge_tts package not installed.")
+            return None
+
+        try:
+            # Guard Edge TTS with semaphore and 6-second timeout (-10% speaking rate for crystal clarity)
+            async with self.edge_semaphore:
+                communicate = edge_tts.Communicate(str(text), voice_id, rate="-10%")
+                audio_data = b""
+
+                async def fetch_stream():
+                    nonlocal audio_data
+                    async for chunk in communicate.stream():
+                        if chunk.get("type") == "audio" and "data" in chunk:
+                            audio_data += chunk["data"]  # type: ignore
+
+                await asyncio.wait_for(fetch_stream(), timeout=6.0)
+
+                if audio_data:
+                    return base64.b64encode(audio_data).decode("utf-8")
+                return None
+        except asyncio.TimeoutError:
+            print(f"[TTSService] ⚠️ Microsoft Edge-TTS timed out for voice {voice_id}.")
+            return None
+        except Exception as e:
+            print(f"[TTSService] ⚠️ Microsoft Edge-TTS error for voice {voice_id}: {e}")
+            return None
+
+    async def _synthesize_piper(self, text: str, voice_id: str) -> str | None:
+        """
+        Synthesize via local Piper ONNX model with length_scale=1.14 for calm, clear pacing.
+        """
+        onnx_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), f"../../../models/piper/{voice_id}.onnx")
+        )
+
+        if not os.path.exists(onnx_path):
+            print(f"[TTSService] ⚠️ Piper ONNX model not found: {onnx_path}")
+            return None
+
+        def run_piper_sync():
+            from piper import PiperVoice
+            from piper.config import SynthesisConfig
+
+            if onnx_path not in self.voices:
+                self.voices[onnx_path] = PiperVoice.load(onnx_path)
+
+            voice = self.voices[onnx_path]
+            wav_io = io.BytesIO()
+            # length_scale=1.14 produces ~14% slower, well-enunciated speech ideal for learners
+            syn_config = SynthesisConfig(length_scale=1.14)
+            with wave.open(wav_io, "wb") as wav_file:
+                voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+            return base64.b64encode(wav_io.getvalue()).decode("utf-8")
+
+        try:
+            b64_audio = await asyncio.to_thread(run_piper_sync)
+            return b64_audio
+        except Exception as e:
+            print(f"[TTSService] ❌ Error in Piper synthesis ({voice_id}): {e}")
+            return None
+
+    async def get_landing_samples(self) -> dict:
+        """
+        High-performance pre-synthesized female voice samples for Why Learny Labs showcase.
+        Includes fully diacritized (mushakkal) Arabic text.
+        """
+        LANDING_TTS_DEFINITIONS = {
+            "ar": {
+                "language": "ar",
+                "tutor_name": "Salma",
+                "voice_name": "Salma (Neural, Edge TTS)",
+                "voice_id": "ar-EG-SalmaNeural",
+                "transcript": "مَرْحَبًا بِكِ فِي لِيرْنِي لَابْسْ. أَنَا مُعَلِّمَتُكِ الذَّكِيَّةُ، وَمُسْتَعِدَّةٌ لِمُسَاعَدَتِكِ فِي فَهْمِ كُلِّ خَطْوَةٍ بِوُضُوحٍ.",
+                "tts_text": "مَرْحَبًا بِكِ فِي لِيرْنِي لَابْسْ. أَنَا مُعَلِّمَتُكِ الذَّكِيَّةُ، وَمُسْتَعِدَّةٌ لِمُسَاعَدَتِكِ فِي فَهْمِ كُلِّ خَطْوَةٍ بِوُضُوحٍ.",
+            },
+            "en": {
+                "language": "en",
+                "tutor_name": "Aria",
+                "voice_name": "Lessac (Female, Piper)",
+                "voice_id": "en_US-lessac-medium",
+                "transcript": "Welcome to Learny Labs. I'm your AI tutor, ready to explore any concept with you step by step.",
+                "tts_text": "Welcome to Learny Labs. I am your AI tutor, ready to explore any concept with you step by step.",
+            },
+            "es": {
+                "language": "es",
+                "tutor_name": "Sofia",
+                "voice_name": "Sharvard (Female, Piper)",
+                "voice_id": "es_ES-sharvard-medium",
+                "transcript": "Bienvenida a Learny Labs. Soy tu tutora personal, lista para explorar cualquier concepto paso a paso.",
+                "tts_text": "Bienvenida a Learny Labs. Soy tu tutora personal, lista para explorar cualquier concepto paso a paso.",
+            },
+            "fr": {
+                "language": "fr",
+                "tutor_name": "Claire",
+                "voice_name": "UPMC (Female, Piper)",
+                "voice_id": "fr_FR-upmc-medium",
+                "transcript": "Bienvenue sur Learny Labs. Je suis votre tutrice personnelle, prête à vous guider pas à pas.",
+                "tts_text": "Bienvenue sur Learny Labs. Je suis votre tutrice personnelle, prête à vous guider pas à pas.",
+            },
+            "de": {
+                "language": "de",
+                "tutor_name": "Hannah",
+                "voice_name": "Kerstin (Female, Piper)",
+                "voice_id": "de_DE-kerstin-low",
+                "transcript": "Willkommen bei Learny Labs. Ich bin deine persönliche Tutorin und begleite dich Schritt für Schritt.",
+                "tts_text": "Willkommen bei Learny Labs. Ich bin deine persönliche Tutorin und begleite dich Schritt für Schritt.",
+            },
+        }
+
+        results = {}
+        for lang, item in LANDING_TTS_DEFINITIONS.items():
+            b64_audio = await self.synthesize(
+                text=item["tts_text"],
+                language_code=item["language"],
+                gender=item["voice_id"],
+                use_cache=True,
+            )
+            results[lang] = {
+                "language": item["language"],
+                "tutor_name": item["tutor_name"],
+                "voice_name": item["voice_name"],
+                "transcript": item["transcript"],
+                "audio_base64": b64_audio or "",
+            }
+        return results
+
     async def close(self):
         self.voices.clear()
+        self.audio_cache.clear()
+        self.rate_limit_records.clear()
+
 
 tts_service = TTSService()

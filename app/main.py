@@ -57,11 +57,15 @@ LOGGING_CONFIG = {
             'filters': ['correlation_id'],
         },
     },
+    'root': {
+        'handlers': ['console'],
+        'level': 'INFO',
+    },
     'loggers': {
         'app': {
             'handlers': ['console'],
             'level': 'INFO',
-            'propagate': False,
+            'propagate': True,
         },
         'uvicorn': {
             'handlers': ['console'],
@@ -107,14 +111,17 @@ settings = get_settings()
 from contextlib import asynccontextmanager
 from app.db.connection import SessionLocal, engine, Base
 from app.shared.services.country_service import seed_curriculum_options
+from app.shared.services.pricing_service import seed_default_pricing_plans_if_empty
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Ensure all tables exist
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    # Seed curriculum options if table is empty on startup
+    # Seed curriculum options and default pricing plans if empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
+        await seed_default_pricing_plans_if_empty(db)
         
     yield
 
@@ -149,16 +156,17 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
-    allow_origin_regex=r"https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1)(:\d+)?" if settings.ENVIRONMENT != "production" else None,
+    allow_origin_regex=r"https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com)(:\d+)?",
 )
 
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
+app.include_router(pricing.router, prefix="/api/v1/pricing", tags=["pricing"])
 app.include_router(organization.router, prefix="/api/v1", tags=["organization"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(sessions.router, prefix="/api/v1/sessions", tags=["sessions"])

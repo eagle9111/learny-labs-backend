@@ -15,7 +15,7 @@ from app.models.user_daily_token_usage import UserDailyTokenUsage
 from app.models.user_learning_profile import UserLearningProfile
 from app.models.user_persona_profile import UserPersonaProfile
 from app.common.enums import OrgUserRole, AdminUserStatusFilter, AdminUserAccountTypeFilter, Provider
-from app.shared.services.auth_service import get_password_hash
+from app.shared.services.auth_service import get_password_hash, check_global_user_limit
 from app.schemas.admin_user_schema import (
     AdminUserListItem,
     AdminUserListResponse,
@@ -298,6 +298,9 @@ async def create_admin_user(
     existing_res = await db.execute(select(User).filter(User.email == normalized_email))
     if existing_res.scalars().first():
         raise HTTPException(status_code=400, detail="Email is already registered")
+
+    # Enforce platform-wide user limit
+    await check_global_user_limit(db)
 
     new_user = User(
         email=normalized_email,

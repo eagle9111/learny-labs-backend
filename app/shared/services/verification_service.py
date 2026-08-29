@@ -1,3 +1,4 @@
+import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from fastapi import HTTPException
@@ -5,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.email_verification import EmailVerification
 from app.shared.services.email_service import send_verification_email
+
+logger = logging.getLogger(__name__)
 
 RESEND_COOLDOWN_SECONDS = 180  # 3 minutes cooldown
 CODE_EXPIRATION_DAYS = 5       # 5 days validity
@@ -69,7 +72,7 @@ async def send_verification_code(email: str, db: AsyncSession) -> dict:
     try:
         await send_verification_email(normalized_email, code)
     except Exception as e:
-        print(f"[EMAIL ERROR] Failed to send verification email to {normalized_email}: {e}")
+        logger.error(f"[EMAIL ERROR] Failed to send verification email to {normalized_email}: {e}")
         raise HTTPException(
             status_code=500,
             detail="Failed to send verification email. Please check the email address or try again later."

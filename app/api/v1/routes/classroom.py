@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field
-from app.db.connection import get_db
+from app.db.connection import SessionLocal, get_db
 from app.models.session import Session as SessionModel
 from app.models.user import User
 from app.security.dependencies import get_current_user
@@ -33,9 +33,9 @@ async def stream_classroom_chat_interaction(
     session_id: str,
     chat_data: ChatRequest,
     request: Request,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    current_user: User = Depends(get_current_user)
 ):
+    logger.info(f"📨 [Classroom /chat] session={session_id[:8]}... user={current_user.id} prompt='{chat_data.message[:70]}'")
     settings = get_settings()
     if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
         raise HTTPException(
@@ -45,6 +45,12 @@ async def stream_classroom_chat_interaction(
 
     try:
         session_uuid = uuid.UUID(session_id)
+    except Exception as e:
+        logger.error(f"Invalid UUID for session_id {session_id}: {e}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id format")
+
+    # Perform pre-checks with a transient session that closes immediately before streaming begins
+    async with SessionLocal() as db:
         result = await db.execute(
             select(SessionModel)
             .options(
@@ -54,95 +60,92 @@ async def stream_classroom_chat_interaction(
             .filter(SessionModel.id == session_uuid)
         )
         db_session = result.scalars().first()
-    except Exception as e:
-        print(f"Invalid UUID or query error for session_id {session_id}: {e}")
-        db_session = None
 
-    if not db_session:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Session not found"
-        )
+        if not db_session:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Session not found"
+            )
 
-    if db_session.user_id != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to access this session"
-        )
+        if db_session.user_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to access this session"
+            )
 
-    if db_session.time_consumed_minutes >= db_session.max_time_minutes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Session completed"
-        )
+        if db_session.time_consumed_minutes >= db_session.max_time_minutes:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Session completed"
+            )
 
-    # Per-user daily token budget enforcement
-    is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
-    if not is_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
-        )
+        # Per-user daily token budget enforcement
+        is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
+        if not is_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
+            )
 
-    # Reset auto ping counter since user actively spoke
-    await token_budget_service.reset_auto_ping_db(db, db_session)
+        # Reset auto ping counter since user actively spoke
+        await token_budget_service.reset_auto_ping_db(db, db_session)
 
-    from app.models.session_memory import SessionMemory
+        from app.models.session_memory import SessionMemory
 
-    result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
-    session_memory = result_mem.scalars().first()
-    if not session_memory:
-        goal = db_session.learning_goal
+        result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == db_session.id))
+        session_memory = result_mem.scalars().first()
+        if not session_memory:
+            goal = db_session.learning_goal
 
-        session_memory = SessionMemory(
-            session_id=db_session.id,
-            topics_mastered="None",
-            topics_pending=goal or "Core principles",
-            summary="New session started."
-        )
-        db.add(session_memory)
-        await db.commit()
-        await db.refresh(session_memory)
+            session_memory = SessionMemory(
+                session_id=db_session.id,
+                topics_mastered="None",
+                topics_pending=goal or "Core principles",
+                summary="New session started."
+            )
+            db.add(session_memory)
+            await db.commit()
+            await db.refresh(session_memory)
 
-    # Use project-level tutor voice if available, fallback to request gender/voice
-    tutor_voice = None
-    if db_session.project and db_session.project.tutor_voice:
-        tutor_voice = db_session.project.tutor_voice
-    elif chat_data.gender:
-        tutor_voice = chat_data.gender
+        # Use project-level tutor voice if available, fallback to request gender/voice
+        tutor_voice = None
+        if db_session.project and db_session.project.tutor_voice:
+            tutor_voice = db_session.project.tutor_voice
+        elif chat_data.gender:
+            tutor_voice = chat_data.gender
 
-    documents = None
-    if db_session.project_id:
-        from app.models.project_document import ProjectDocument
-        result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
-        documents = result_docs.scalars().all()
+        documents = None
+        if db_session.project_id:
+            from app.models.project_document import ProjectDocument
+            result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
+            documents = result_docs.scalars().all()
 
-    # Generate lesson plan if it doesn't exist (runs in isolated session with race-safety)
-    from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
-    await lesson_plan_service.generate_lesson_plan(db, session_id)
+        # Generate lesson plan if it doesn't exist (runs in isolated session with race-safety)
+        from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
+        await lesson_plan_service.generate_lesson_plan(db, session_id)
 
-    system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
+        system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
 
-    has_board_items = False
-    try:
-        from app.models.active_board_item import ActiveBoardItem
-        res_b = await db.execute(select(ActiveBoardItem.id).filter(ActiveBoardItem.session_id == db_session.id).limit(1))
-        has_board_items = bool(res_b.scalars().first())
-    except Exception:
         has_board_items = False
+        try:
+            from app.models.active_board_item import ActiveBoardItem
+            res_b = await db.execute(select(ActiveBoardItem.id).filter(ActiveBoardItem.session_id == db_session.id).limit(1))
+            has_board_items = bool(res_b.scalars().first())
+        except Exception:
+            has_board_items = False
 
-    tools = get_tutor_agent_tools(
-        has_documents=bool(documents),
-        has_board_items=has_board_items
-    )
+        tools = get_tutor_agent_tools(
+            has_documents=bool(documents),
+            has_board_items=has_board_items
+        )
 
+    # DB connection is now returned to pool before SSE response streaming starts
     return StreamingResponse(
         classroom_agent_service.generate_classroom_stream_response(
-            session_id=str(db_session.id),
+            session_id=str(session_uuid),
             prompt=chat_data.message,
             system_instruction=system_instruction,
             tools=tools,
-            db=db,
             gender=tutor_voice,
             user_id=str(current_user.id)
         ),
@@ -154,8 +157,7 @@ async def stream_classroom_chat_interaction(
 async def trigger_proactive_idle_ping(
     session_id: str,
     request: Request,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
+    current_user: User = Depends(get_current_user)
 ):
     settings = get_settings()
     if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
@@ -166,57 +168,59 @@ async def trigger_proactive_idle_ping(
 
     try:
         session_uuid = uuid.UUID(session_id)
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id format")
 
-    result = await db.execute(
-        select(SessionModel)
-        .options(
-            selectinload(SessionModel.project),
-            selectinload(SessionModel.board_notes)
+    session_lang_str = "en"
+    tutor_voice_str = None
+
+    async with SessionLocal() as db:
+        result = await db.execute(
+            select(SessionModel)
+            .options(
+                selectinload(SessionModel.project),
+                selectinload(SessionModel.board_notes)
+            )
+            .filter(SessionModel.id == session_uuid)
         )
-        .filter(SessionModel.id == session_uuid)
-    )
-    db_session = result.scalars().first()
-    
-    if not db_session:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+        db_session = result.scalars().first()
+        
+        if not db_session:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
 
-    if db_session.user_id != current_user.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this session")
+        if db_session.user_id != current_user.id:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this session")
 
-    if db_session.time_consumed_minutes >= db_session.max_time_minutes:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session completed")
+        if db_session.time_consumed_minutes >= db_session.max_time_minutes:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session completed")
 
-    # Per-user daily token budget enforcement
-    is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
-    if not is_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
-        )
+        # Per-user daily token budget enforcement
+        is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
+        if not is_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
+            )
 
-    # Per-session auto ping cap (prevents Auto mode from infinite looping)
-    ping_allowed, ping_count = await token_budget_service.increment_auto_ping_db(db, db_session)
-    if not ping_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Auto mode ping limit reached for this session ({ping_count} pings). The student can still ask questions via chat."
-        )
+        # Per-session auto ping cap (prevents Auto mode from infinite looping)
+        ping_allowed, ping_count = await token_budget_service.increment_auto_ping_db(db, db_session)
+        if not ping_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Auto mode ping limit reached for this session ({ping_count} pings). The student can still ask questions via chat."
+            )
+
+        if db_session.project:
+            raw_lang = db_session.project.language or "en"
+            session_lang_str = str(getattr(raw_lang, "value", raw_lang))
+            raw_voice = db_session.project.tutor_voice
+            tutor_voice_str = str(getattr(raw_voice, "value", raw_voice)) if raw_voice else None
 
     async def generate_static_idle_stream():
         import random
         from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse
         from app.shared.services.tts_service import tts_service
         
-        session_lang_str = "en"
-        tutor_voice_str = None
-        if db_session.project:
-            raw_lang = db_session.project.language or "en"
-            session_lang_str = str(getattr(raw_lang, "value", raw_lang))
-            raw_voice = db_session.project.tutor_voice
-            tutor_voice_str = str(getattr(raw_voice, "value", raw_voice)) if raw_voice else None
-            
         if "ar" in session_lang_str.lower():
             phrases = [
                 "خذ وقتك! أخبرني عندما تكون جاهزًا للمتابعة.",

@@ -1,0 +1,88 @@
+from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
+from uuid import UUID
+from typing import Optional
+
+class PricingPlanCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    credits: int = Field(..., gt=0)
+    price_usd: float = Field(..., ge=0)
+    is_sale_active: bool = False
+    sale_price_usd: Optional[float] = Field(None, ge=0)
+    sale_duration_hours: Optional[float] = Field(None, gt=0)
+    sale_discount_percent: Optional[int] = Field(None, ge=0, le=100)
+    sale_start_date: Optional[datetime] = None
+    sale_end_date: Optional[datetime] = None
+    badge_text: Optional[str] = Field(None, max_length=50)
+    session_time_estimate: Optional[str] = None
+    mcq_estimate: Optional[str] = None
+    display_order: int = 0
+    is_active: bool = True
+
+class PricingPlanUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    credits: Optional[int] = Field(None, gt=0)
+    price_usd: Optional[float] = Field(None, ge=0)
+    is_sale_active: Optional[bool] = None
+    sale_price_usd: Optional[float] = Field(None, ge=0)
+    sale_duration_hours: Optional[float] = Field(None, gt=0)
+    sale_discount_percent: Optional[int] = Field(None, ge=0, le=100)
+    sale_start_date: Optional[datetime] = None
+    sale_end_date: Optional[datetime] = None
+    badge_text: Optional[str] = Field(None, max_length=50)
+    session_time_estimate: Optional[str] = None
+    mcq_estimate: Optional[str] = None
+    display_order: Optional[int] = None
+    is_active: Optional[bool] = None
+
+class PricingPlanPublicResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    credits: int
+    price: str
+    price_usd: float
+    is_sale_active: bool
+    sale_price: Optional[str] = None
+    sale_price_usd: Optional[float] = None
+    sale_discount_percent: Optional[int] = None
+    sale_end_date: Optional[datetime] = None
+    remaining_hours: Optional[float] = None
+    badge_text: Optional[str] = None
+    session_time: str
+    mcq_questions: str
+    display_order: int
+
+class AdminPricingPlanResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    credits: int
+    price_usd: float
+    is_sale_active: bool
+    sale_price_usd: Optional[float] = None
+    sale_discount_percent: Optional[int] = None
+    sale_start_date: Optional[datetime] = None
+    sale_end_date: Optional[datetime] = None
+    remaining_hours: Optional[float] = None
+    badge_text: Optional[str] = None
+    session_time_estimate: Optional[str] = None
+    mcq_estimate: Optional[str] = None
+    display_order: int
+    is_active: bool
+
+class CheckoutPriceValidationRequest(BaseModel):
+    plan_id: UUID
+    expected_price_usd: float = Field(..., ge=0)
+
+class CheckoutPriceValidationResponse(BaseModel):
+    is_valid: bool
+    is_price_changed: bool
+    plan_id: UUID
+    plan_name: str
+    credits: int
+    charged_price_usd: float
+    charged_price_formatted: str
+    message: Optional[str] = None

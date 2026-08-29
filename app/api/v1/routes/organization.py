@@ -1,5 +1,6 @@
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -18,6 +19,8 @@ from app.schemas.org_schema import (
     OrgUsersListResponse,
     OrgAnalyticsOverviewResponse,
     StudentDetailAnalyticsResponse,
+    PublicInstitutionItem,
+    PublicInstitutionsResponse,
 )
 from app.schemas.notification_schema import (
     OrgLimitIncreaseRequest,
@@ -39,6 +42,64 @@ from app.shared.services.notification_service import (
 )
 
 router = APIRouter(prefix="/organization", tags=["Organization Management"])
+
+
+@router.get("/public/active", response_model=PublicInstitutionsResponse)
+@limiter.limit("120/minute")
+async def get_public_active_organizations_endpoint(
+    request: Request,
+    page: int = Query(1, ge=1, description="Page number"),
+    page_size: int = Query(50, ge=1, le=100, description="Items per page"),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Public endpoint for landing page to display verified partner institutions with live student counts and pagination.
+    """
+    # Count total verified active organizations
+    total_res = await db.execute(
+        select(func.count(Organization.id)).filter(
+            Organization.is_verified == True, Organization.is_rejected == False
+        )
+    )
+    total_count = total_res.scalar() or 0
+    total_pages = max(1, (total_count + page_size - 1) // page_size)
+
+    offset = (page - 1) * page_size
+    result = await db.execute(
+        select(Organization)
+        .filter(Organization.is_verified == True, Organization.is_rejected == False)
+        .order_by(Organization.created_at.desc())
+        .offset(offset)
+        .limit(page_size)
+    )
+    orgs = result.scalars().all()
+    
+    institutions = []
+    for org in orgs:
+        count_res = await db.execute(
+            select(func.count(User.id)).filter(User.organization_id == org.id)
+        )
+        students_count = count_res.scalar() or 0
+
+        institutions.append(
+            PublicInstitutionItem(
+                id=org.id,
+                name=org.org_name,
+                slug=org.org_email_slug,
+                logo_url=org.logo_url,
+                website_url=org.website_url,
+                students_count=students_count,
+                created_at=org.created_at,
+            )
+        )
+    return PublicInstitutionsResponse(
+        institutions=institutions,
+        total=total_count,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
 
 
 async def get_current_org(

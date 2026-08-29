@@ -234,6 +234,7 @@ class DeepSeekProvider(BaseLLMProvider):
             "messages": self._format_messages_for_api(messages),
             "temperature": temperature,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if max_tokens:
             payload["max_tokens"] = max_tokens

@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     ENVIRONMENT: str = "development"
     CORS_ORIGINS: str = "http://localhost:3000"
+    COOKIE_DOMAIN: str = ""
     
     CLOUDFLARE_ACCOUNT_ID: str = ""
     CLOUDFLARE_R2_ACCESS_KEY_ID: str = ""
@@ -30,6 +31,7 @@ class Settings(BaseSettings):
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
     DAILY_TOKEN_BUDGET: int = 1500000
+    MAX_GLOBAL_USERS: int = 3000
 
     ZOHO_SERVER_NAME: str = "smtp.zoho.com"
     ZOHO_DOMAIN: str = ""
