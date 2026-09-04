@@ -49,6 +49,7 @@ class QuizService:
     get_quiz_details = staticmethod(QuizCrudService.get_quiz_details)
     delete_quiz = staticmethod(QuizCrudService.delete_quiz)
     retry_quiz = staticmethod(QuizCrudService.retry_quiz)
+    continue_quiz = staticmethod(QuizCrudService.continue_quiz)
 
     get_quiz_for_taking = staticmethod(QuizGradingService.get_quiz_for_taking)
     save_quiz_progress = staticmethod(QuizGradingService.save_quiz_progress)

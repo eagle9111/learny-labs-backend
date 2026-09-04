@@ -9,6 +9,8 @@ from app.models.pricing_plan import PricingPlan
 from app.schemas.pricing_schema import PricingPlanCreate, PricingPlanUpdate
 from app.shared.services.pricing_service import (
     calculate_estimates,
+    calculate_dynamic_price,
+    get_volume_discount_percent,
     is_sale_valid,
     create_pricing_plan,
     get_active_public_pricing_plans,
@@ -17,15 +19,47 @@ from app.shared.services.pricing_service import (
 )
 
 def test_calculate_estimates():
-    # 100 credits -> 1 hour 40 mins, 900 MCQs
-    s_time, mcq = calculate_estimates(100)
-    assert "1 Hour 40 Mins" in s_time
-    assert "900 MCQ" in mcq
+    # 90 credits ($0.90) -> 1 Hour Live Session, 540 MCQs
+    s_time, mcq = calculate_estimates(90)
+    assert "1 Hour" in s_time
+    assert "540 MCQ" in mcq
 
-    # 300 credits -> 5 hours, 2,700 MCQs
+    # 100 credits ($1.00) -> 1 Hour 7 Mins Live Session, 600 MCQs
+    s_time, mcq = calculate_estimates(100)
+    assert "1 Hour 7 Mins" in s_time
+    assert "600 MCQ" in mcq
+
+    # 25 credits ($0.25) -> 17 Mins Live Session, 150 MCQs
+    s_time, mcq = calculate_estimates(25)
+    assert "17 Mins" in s_time
+    assert "150 MCQ" in mcq
+
+    # 300 credits ($3.00) -> 3 Hours 20 Mins, 1,800 MCQs
     s_time, mcq = calculate_estimates(300)
-    assert "5 Hours" in s_time
-    assert "2,700 MCQ" in mcq
+    assert "3 Hours 20 Mins" in s_time
+    assert "1,800 MCQ" in mcq
+
+
+def test_calculate_dynamic_price():
+    # 100 credits: $0.01/credit -> $1.00 (0% discount)
+    assert calculate_dynamic_price(100) == 1.00
+    assert get_volume_discount_percent(100) == 0
+
+    # 300 credits: 3% volume discount -> $2.91
+    assert calculate_dynamic_price(300) == 2.91
+    assert get_volume_discount_percent(300) == 3
+
+    # 500 credits: 5% volume discount -> $4.75
+    assert calculate_dynamic_price(500) == 4.75
+    assert get_volume_discount_percent(500) == 5
+
+    # 1,000 credits: 8% volume discount -> $9.20
+    assert calculate_dynamic_price(1000) == 9.20
+    assert get_volume_discount_percent(1000) == 8
+
+    # 5,000 credits: 15% volume discount -> $42.50
+    assert calculate_dynamic_price(5000) == 42.50
+    assert get_volume_discount_percent(5000) == 15
 
 
 def test_is_sale_valid_with_duration():
@@ -168,3 +202,50 @@ async def test_validate_checkout_pricing_zero_silent_overcharging():
     assert exc_info.value.status_code == 409
     assert "This promotional sale has just ended. The updated price is $1.50." in exc_info.value.detail
     assert "Please confirm before completing your purchase." in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+async def test_pricing_plan_categories():
+    from app.common.enums import PricingPlanCategory
+    mock_db = AsyncMock()
+
+    # 1. Create ORG plan
+    org_dto = PricingPlanCreate(
+        name="Campus Enterprise",
+        credits=50000,
+        price_usd=399.00,
+        category=PricingPlanCategory.ORG,
+        is_active=True,
+    )
+    created = await create_pricing_plan(mock_db, org_dto)
+    assert created.category == "org"
+    assert created.name == "Campus Enterprise"
+
+    # 2. Public response maps category correctly
+    user_plan = PricingPlan(
+        id=uuid.uuid4(),
+        name="User Pack",
+        credits=100,
+        price_usd=1.50,
+        category="users",
+        is_active=True,
+        display_order=0,
+    )
+    org_plan = PricingPlan(
+        id=uuid.uuid4(),
+        name="Org Pack",
+        credits=5000,
+        price_usd=49.00,
+        category="org",
+        is_active=True,
+        display_order=1,
+    )
+    mock_result = MagicMock()
+    mock_result.scalars().all.return_value = [user_plan, org_plan]
+    mock_db.execute.return_value = mock_result
+
+    all_plans = await get_active_public_pricing_plans(mock_db)
+    assert len(all_plans) == 2
+    assert all_plans[0].category == PricingPlanCategory.USERS
+    assert all_plans[1].category == PricingPlanCategory.ORG
+

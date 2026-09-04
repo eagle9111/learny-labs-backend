@@ -45,6 +45,7 @@ MAGIC_BYTES = {
     "image/png": [(0, b"\x89PNG\r\n\x1a\n")],
     "image/jpeg": [(0, b"\xff\xd8\xff")],
     "image/jpg": [(0, b"\xff\xd8\xff")],
+    "image/webp": [(0, b"RIFF")],
     "application/pdf": [(0, b"%PDF")],
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": [(0, b"PK\x03\x04")],  # DOCX is a ZIP
     "application/msword": [(0, b"\xd0\xcf\x11\xe0")],  # Legacy .doc OLE format
@@ -55,14 +56,17 @@ SAFE_EXTENSIONS = {
     ".png": {"image/png"},
     ".jpg": {"image/jpeg", "image/jpg"},
     ".jpeg": {"image/jpeg", "image/jpg"},
+    ".webp": {"image/webp"},
     ".pdf": {"application/pdf"},
     ".json": {"application/json"},
     ".md": {"text/markdown"},
     ".csv": {"text/csv", "application/csv"},
     ".txt": {"text/plain"},
+    ".log": {"text/plain"},
     ".doc": {"application/msword"},
     ".docx": {"application/vnd.openxmlformats-officedocument.wordprocessingml.document"},
 }
+
 
 
 def validate_upload_file(content_type: str | None, file_size: int, filename: str | None, file_bytes: bytes | None = None):
@@ -275,3 +279,70 @@ def validate_document_length(file_bytes: bytes, content_type: str, filename: str
             raise
         except Exception:
             pass
+
+
+SUPPORT_ATTACHMENT_MAX_MB = 5
+SUPPORT_ATTACHMENT_MAX_BYTES = SUPPORT_ATTACHMENT_MAX_MB * 1024 * 1024
+
+SUPPORT_ALLOWED_CONTENT_TYPES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "application/pdf",
+    "text/plain",
+    "application/json",
+    "text/markdown",
+    "text/csv",
+    "application/csv",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+})
+
+
+def validate_support_attachment(
+    filename: str | None,
+    content_type: str | None,
+    file_size: int,
+    file_bytes: bytes | None = None,
+) -> None:
+    """
+    Validates an attachment submitted with a help or report inquiry.
+    Enforces a strict 5MB maximum size, safe extensions, mime type allowlist,
+    path traversal prevention, and magic byte verification.
+    """
+    if not filename:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Attachment filename is missing.",
+        )
+
+    if file_size > SUPPORT_ATTACHMENT_MAX_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"Attachment '{filename}' exceeds the maximum allowed size of {SUPPORT_ATTACHMENT_MAX_MB}MB.",
+        )
+
+    # 1. Filename Security (null bytes, path traversal, polyglots, dangerous extensions)
+    _validate_filename_security(filename)
+
+    # 2. Content-Type Allowlist
+    normalized_ct = (content_type or "application/octet-stream").split(";")[0].strip().lower()
+    if normalized_ct not in SUPPORT_ALLOWED_CONTENT_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported attachment type '{normalized_ct}'. Allowed types are images (PNG, JPG, WEBP) and documents (PDF, TXT, LOG, CSV, JSON, DOCX).",
+        )
+
+    # 3. Extension matches content type
+    _validate_extension_matches_content_type(filename, normalized_ct)
+
+    # 4. Magic Byte signature verification
+    if file_bytes is not None:
+        if len(file_bytes) > SUPPORT_ATTACHMENT_MAX_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Attachment '{filename}' exceeds the maximum allowed size of {SUPPORT_ATTACHMENT_MAX_MB}MB.",
+            )
+        _validate_magic_bytes(file_bytes, normalized_ct, filename)
+

@@ -159,11 +159,12 @@ async def _extract_single_doc(
     """
     url = str(doc.file_path)
     lower_url = url.lower()
-    filename = str(doc.filename)
+    from app.core.url_validator import validate_safe_storage_url
+    safe_url = validate_safe_storage_url(url)
 
-    logger.info(f"[Document Tool] Reading document: {filename} from {url}")
+    logger.info(f"[Document Tool] Reading document: {filename} from {safe_url}")
     async with httpx.AsyncClient(timeout=10.0) as http_client:
-        resp = await http_client.get(url)
+        resp = await http_client.get(safe_url)
         resp.raise_for_status()
         doc_bytes = resp.content
         doc_text = resp.text

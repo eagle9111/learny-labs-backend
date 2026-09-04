@@ -168,7 +168,7 @@ class DeepSeekProvider(BaseLLMProvider):
         if response_format:
             payload["response_format"] = response_format
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
                 error_body = resp.text
@@ -243,12 +243,14 @@ class DeepSeekProvider(BaseLLMProvider):
             if formatted_tools:
                 payload["tools"] = formatted_tools
 
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={max_tokens}")
+
+        async with httpx.AsyncClient(timeout=120.0) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()
                     error_msg = body.decode("utf-8", errors="replace")
-                    logger.warning(f"[DeepSeek] Stream HTTP {resp.status_code}: {error_msg}")
+                    logger.error(f"❌ [DeepSeek] Stream HTTP {resp.status_code}: {error_msg}")
                     raise RuntimeError(f"DeepSeek Stream HTTP {resp.status_code}: {error_msg}")
 
                 # Accumulate partial tool calls if streaming in chunks
@@ -320,26 +322,60 @@ class DeepSeekProvider(BaseLLMProvider):
                                     partial_tool_calls[idx]["arguments"] += dt["function"]["arguments"]
 
                     if finish_reason == "tool_calls" or (finish_reason and partial_tool_calls):
-                        for _, tc_accum in sorted(partial_tool_calls.items()):
-                            streamed_tool_calls.append(
+                        for idx_k, tc_accum in sorted(partial_tool_calls.items()):
+                            if tc_accum.get("name"):
+                                streamed_tool_calls.append(
+                                    ToolCall(
+                                        id=tc_accum["id"] or f"call_{idx_k}",
+                                        function=ToolCallFunction(
+                                            name=tc_accum["name"],
+                                            arguments=tc_accum["arguments"],
+                                        ),
+                                    )
+                                )
+                        partial_tool_calls.clear()
+
+                    usage_obj = None
+                    usage_raw = data.get("usage")
+                    if usage_raw:
+                        usage_obj = TokenUsage(
+                            prompt_tokens=usage_raw.get("prompt_tokens", 0),
+                            completion_tokens=usage_raw.get("completion_tokens", 0),
+                            total_tokens=usage_raw.get("total_tokens", 0),
+                        )
+
+                    yield LLMStreamChunk(
+                        text=delta_text,
+                        tool_calls=streamed_tool_calls,
+                        usage=usage_obj,
+                        finish_reason=finish_reason,
+                        reasoning_content=delta_reasoning,
+                        provider=self.provider_name.value,
+                        model=target_model,
+                    )
+
+                if partial_tool_calls:
+                    remaining_calls = []
+                    for idx_k, tc_accum in sorted(partial_tool_calls.items()):
+                        if tc_accum.get("name"):
+                            remaining_calls.append(
                                 ToolCall(
-                                    id=tc_accum["id"],
+                                    id=tc_accum["id"] or f"call_{idx_k}",
                                     function=ToolCallFunction(
                                         name=tc_accum["name"],
                                         arguments=tc_accum["arguments"],
                                     ),
                                 )
                             )
-                        partial_tool_calls.clear()
-
-                    yield LLMStreamChunk(
-                        text=delta_text,
-                        tool_calls=streamed_tool_calls,
-                        finish_reason=finish_reason,
-                        reasoning_content=delta_reasoning,
-                        provider=self.provider_name.value,
-                        model=target_model,
-                    )
+                    partial_tool_calls.clear()
+                    if remaining_calls:
+                        yield LLMStreamChunk(
+                            text="",
+                            tool_calls=remaining_calls,
+                            finish_reason="tool_calls",
+                            provider=self.provider_name.value,
+                            model=target_model,
+                        )
 
     async def generate_json(
         self,
@@ -356,11 +392,19 @@ class DeepSeekProvider(BaseLLMProvider):
             response_format={"type": "json_object"},
         )
         text = resp.text.strip()
-        # Clean markdown wrappers if any
-        if text.startswith("```json"):
-            text = text[7:]
-        if text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        return json.loads(text.strip())
+        clean_text = text
+        if clean_text.startswith("```"):
+            lines = clean_text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            clean_text = "\n".join(lines).strip()
+        try:
+            return json.loads(clean_text, strict=False)
+        except Exception:
+            first_brace = clean_text.find("{")
+            last_brace = clean_text.rfind("}")
+            if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+                return json.loads(clean_text[first_brace:last_brace + 1], strict=False)
+            raise

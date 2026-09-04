@@ -241,6 +241,8 @@ class GeminiProvider(BaseLLMProvider):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
+        logger.info(f"🌐 [Gemini API Stream Request] model={target_model} | contents_count={len(contents)} | tools={len(gemini_tools or [])} | max_tokens={max_tokens}")
+
         seen_call_keys = set()
         max_attempts = 2
         for attempt in range(max_attempts):
@@ -329,10 +331,19 @@ class GeminiProvider(BaseLLMProvider):
             response_format={"type": "json_object"},
         )
         text = resp.text.strip()
-        if text.startswith("```json"):
-            text = text[7:]
-        if text.startswith("```"):
-            text = text[3:]
-        if text.endswith("```"):
-            text = text[:-3]
-        return json.loads(text.strip())
+        clean_text = text
+        if clean_text.startswith("```"):
+            lines = clean_text.splitlines()
+            if lines and lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            clean_text = "\n".join(lines).strip()
+        try:
+            return json.loads(clean_text, strict=False)
+        except Exception:
+            first_brace = clean_text.find("{")
+            last_brace = clean_text.rfind("}")
+            if first_brace != -1 and last_brace != -1 and last_brace > first_brace:
+                return json.loads(clean_text[first_brace:last_brace + 1], strict=False)
+            raise

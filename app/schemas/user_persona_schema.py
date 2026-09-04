@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 import uuid
 from app.common.enums import (
@@ -20,14 +20,13 @@ class UserPersonaProfileResponse(BaseModel):
     communication_style: CommunicationStyle
     custom_observations: Optional[str] = ""
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class UserPersonaProfileUpdate(BaseModel):
-    understanding_confidence: Optional[int] = None
+    understanding_confidence: Optional[int] = Field(None, ge=0, le=100)
     frustration_tolerance: Optional[FrustrationTolerance] = None
     attention_span: Optional[AttentionSpan] = None
     motivation_level: Optional[MotivationLevel] = None
     preferred_feedback_style: Optional[FeedbackStyle] = None
     communication_style: Optional[CommunicationStyle] = None
-    custom_observations: Optional[str] = None
+    custom_observations: Optional[str] = Field(None, max_length=2000)

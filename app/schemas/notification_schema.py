@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from app.common.enums import NotificationType, NotificationStatus
 
 
@@ -14,8 +14,7 @@ class UserInboxItem(BaseModel):
     is_from_admin: bool
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class UserInboxResponse(BaseModel):
@@ -47,8 +46,7 @@ class AdminInboxItem(BaseModel):
     current_org_limit: Optional[int] = None
     current_org_students_count: Optional[int] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminInboxResponse(BaseModel):
@@ -63,7 +61,7 @@ class AdminInboxResponse(BaseModel):
 class AdminSendMessageRequest(BaseModel):
     title: str = Field(..., min_length=1, max_length=300)
     message: str = Field(..., min_length=1, max_length=5000)
-    recipient_email: Optional[str] = Field(None, description="Specific user email address, or null for broadcast to all")
+    recipient_email: Optional[str] = Field(None, max_length=255, description="Specific user email address, or null for broadcast to all")
     recipient_user_id: Optional[uuid.UUID] = Field(None, description="Optional specific user ID fallback")
 
 
@@ -107,8 +105,7 @@ class OrgNotificationListItem(BaseModel):
     replied_at: Optional[datetime] = None
     created_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class OrgNotificationListResponse(BaseModel):

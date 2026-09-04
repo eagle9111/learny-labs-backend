@@ -1,10 +1,11 @@
 import uuid
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, Request, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.connection import get_db
 from app.security.dependencies import get_current_admin_user
 from app.models.user import User
+from app.common.enums import PricingPlanCategory
 from app.schemas.pricing_schema import (
     PricingPlanCreate,
     PricingPlanUpdate,
@@ -25,13 +26,14 @@ router = APIRouter()
 @limiter.limit("60/minute")
 async def list_admin_pricing_plans(
     request: Request,
+    category: Optional[PricingPlanCategory] = None,
     db: AsyncSession = Depends(get_db),
     admin_user: User = Depends(get_current_admin_user)
 ):
     """
-    List all pricing plans for the Admin Portal.
+    List all pricing plans for the Admin Portal, optionally filtered by category.
     """
-    return await get_all_admin_pricing_plans(db)
+    return await get_all_admin_pricing_plans(db, category=category)
 
 @router.post("", response_model=AdminPricingPlanResponse, status_code=status.HTTP_201_CREATED)
 @limiter.limit("30/minute")

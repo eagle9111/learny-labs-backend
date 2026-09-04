@@ -4,8 +4,10 @@ from datetime import datetime, timezone, timedelta
 from typing import List, Optional
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy import text
 from fastapi import HTTPException, status
 from app.models.pricing_plan import PricingPlan
+from app.common.enums import PricingPlanCategory
 from app.schemas.pricing_schema import (
     PricingPlanCreate,
     PricingPlanUpdate,
@@ -19,9 +21,11 @@ logger = logging.getLogger(__name__)
 def calculate_estimates(credits: int) -> tuple[str, str]:
     """
     Computes human-friendly estimates for session time and MCQ questions based on credit count.
-    1 credit = 1 minute of live classroom time OR 9 MCQ questions.
+    1 credit = 1 cent ($0.01).
+    $0.90 (90 credits) = 1 hour (60 minutes) live session.
+    $0.25 (25 credits) = 150 MCQ questions (6 MCQs per credit).
     """
-    total_minutes = credits
+    total_minutes = int(round((credits * 60) / 90))
     hours = total_minutes // 60
     mins = total_minutes % 60
     
@@ -32,10 +36,47 @@ def calculate_estimates(credits: int) -> tuple[str, str]:
     else:
         session_time = f"~{hours} {'Hour' if hours == 1 else 'Hours'} {mins} Mins Live Session"
         
-    total_mcqs = credits * 9
+    total_mcqs = credits * 6
     mcq_questions = f"~{total_mcqs:,} MCQ Questions"
     
     return session_time, mcq_questions
+
+def get_volume_discount_percent(credits: int) -> int:
+    """
+    Computes a gentle volume discount percentage that decreases price slightly
+    as credit amounts increase.
+    """
+    if credits < 200:
+        return 0
+    elif credits < 300:
+        return 2
+    elif credits < 500:
+        return 3
+    elif credits < 750:
+        return 5
+    elif credits < 1000:
+        return 7
+    elif credits < 2000:
+        return 8
+    elif credits < 3000:
+        return 10
+    elif credits < 5000:
+        return 12
+    elif credits < 10000:
+        return 15
+    return 18
+
+def calculate_dynamic_price(credits: int) -> float:
+    """
+    Calculates dynamic price with subtle volume discount based on credit count.
+    Base rate: $0.01 per credit (100 credits = $1.00).
+    """
+    if not credits or credits <= 0:
+        return 0.0
+    discount_pct = get_volume_discount_percent(credits)
+    base_price = credits * 0.01
+    discounted = base_price * (1.0 - (discount_pct / 100.0))
+    return round(discounted, 2)
 
 def format_price(amount_usd: float) -> str:
     """Formats float price to clean string (e.g., $1.50, $12, $3.50)."""
@@ -65,12 +106,12 @@ def is_sale_valid(plan: PricingPlan) -> bool:
 
 def is_sale_valid_with_grace(plan: PricingPlan, grace_minutes: int = 5) -> bool:
     """
-    Checks if a plan's sale is active, with a grace period (default 5 minutes)
-    for in-flight checkout requests to protect users near the cutoff boundary.
+    Evaluates promotional sale validity with a built-in grace period (default 5 minutes).
+    Rule B: Honors checkout within grace window if the promotional price expired while user was in checkout.
     """
     if not plan.is_sale_active:
         return False
-    
+        
     now = datetime.now(timezone.utc)
     if plan.sale_start_date:
         start_tz = plan.sale_start_date if plan.sale_start_date.tzinfo else plan.sale_start_date.replace(tzinfo=timezone.utc)
@@ -79,14 +120,15 @@ def is_sale_valid_with_grace(plan: PricingPlan, grace_minutes: int = 5) -> bool:
             
     if plan.sale_end_date:
         end_tz = plan.sale_end_date if plan.sale_end_date.tzinfo else plan.sale_end_date.replace(tzinfo=timezone.utc)
-        if now > (end_tz + timedelta(minutes=grace_minutes)):
+        grace_end = end_tz + timedelta(minutes=grace_minutes)
+        if now > grace_end:
             return False
             
     return True
 
 def calculate_remaining_hours(plan: PricingPlan) -> Optional[float]:
     """
-    Computes remaining sale hours if sale is active and has an end date.
+    Computes remaining sale hours if an end date is configured.
     """
     if not is_sale_valid(plan) or not plan.sale_end_date:
         return None
@@ -98,15 +140,20 @@ def calculate_remaining_hours(plan: PricingPlan) -> Optional[float]:
         return 0.0
     return round(diff_seconds / 3600.0, 1)
 
-async def get_active_public_pricing_plans(db: AsyncSession) -> List[PricingPlanPublicResponse]:
+async def get_active_public_pricing_plans(
+    db: AsyncSession,
+    category: Optional[PricingPlanCategory] = None
+) -> List[PricingPlanPublicResponse]:
     """
-    Retrieves all active pricing plans formatted for the public landing page.
+    Retrieves all active pricing plans formatted for the public landing page, optionally filtered by category.
     """
-    result = await db.execute(
-        select(PricingPlan)
-        .filter(PricingPlan.is_active == True)
-        .order_by(PricingPlan.display_order.asc(), PricingPlan.credits.asc())
-    )
+    query = select(PricingPlan).filter(PricingPlan.is_active == True)
+    if category is not None:
+        cat_val = category.value if hasattr(category, "value") else str(category)
+        query = query.filter(PricingPlan.category == cat_val)
+        
+    query = query.order_by(PricingPlan.price_usd.asc(), PricingPlan.credits.asc())
+    result = await db.execute(query)
     plans = result.scalars().all()
     
     public_responses: List[PricingPlanPublicResponse] = []
@@ -127,6 +174,8 @@ async def get_active_public_pricing_plans(db: AsyncSession) -> List[PricingPlanP
         if sale_valid and not badge and discount_percent:
             badge = f"{discount_percent}% OFF"
             
+        cat_enum = PricingPlanCategory.ORG if p.category == PricingPlanCategory.ORG.value else PricingPlanCategory.USERS
+            
         public_responses.append(
             PricingPlanPublicResponse(
                 id=p.id,
@@ -134,6 +183,7 @@ async def get_active_public_pricing_plans(db: AsyncSession) -> List[PricingPlanP
                 credits=p.credits,
                 price=format_price(p.price_usd),
                 price_usd=p.price_usd,
+                category=cat_enum,
                 is_sale_active=sale_valid,
                 sale_price=effective_sale_price,
                 sale_price_usd=effective_sale_price_usd,
@@ -149,25 +199,34 @@ async def get_active_public_pricing_plans(db: AsyncSession) -> List[PricingPlanP
         
     return public_responses
 
-async def get_all_admin_pricing_plans(db: AsyncSession) -> List[AdminPricingPlanResponse]:
+async def get_all_admin_pricing_plans(
+    db: AsyncSession,
+    category: Optional[PricingPlanCategory] = None
+) -> List[AdminPricingPlanResponse]:
     """
-    Retrieves all pricing plans for the admin portal with computed remaining hours.
+    Retrieves all pricing plans for the admin portal with computed remaining hours, optionally filtered by category.
     """
-    result = await db.execute(
-        select(PricingPlan).order_by(PricingPlan.display_order.asc(), PricingPlan.credits.asc())
-    )
+    query = select(PricingPlan)
+    if category is not None:
+        cat_val = category.value if hasattr(category, "value") else str(category)
+        query = query.filter(PricingPlan.category == cat_val)
+        
+    query = query.order_by(PricingPlan.price_usd.asc(), PricingPlan.credits.asc())
+    result = await db.execute(query)
     plans = result.scalars().all()
     
     admin_responses: List[AdminPricingPlanResponse] = []
     for p in plans:
         sale_valid = is_sale_valid(p)
         remaining_hours = calculate_remaining_hours(p)
+        cat_enum = PricingPlanCategory.ORG if p.category == PricingPlanCategory.ORG.value else PricingPlanCategory.USERS
         admin_responses.append(
             AdminPricingPlanResponse(
                 id=p.id,
                 name=p.name,
                 credits=p.credits,
                 price_usd=p.price_usd,
+                category=cat_enum,
                 is_sale_active=p.is_sale_active,
                 sale_price_usd=p.sale_price_usd,
                 sale_discount_percent=p.sale_discount_percent,
@@ -209,11 +268,16 @@ async def create_pricing_plan(db: AsyncSession, data: PricingPlanCreate) -> Pric
     if data.is_sale_active and not badge and discount_pct:
         badge = f"{discount_pct}% OFF"
             
+    cat_val = data.category.value if hasattr(data.category, "value") else str(data.category or "users")
+    plan_name = data.name.strip() if data.name and data.name.strip() else f"{data.credits:,} Credits"
+    disp_order = data.display_order if (data.display_order is not None and data.display_order > 0) else int(round(data.price_usd * 100))
+
     plan = PricingPlan(
         id=uuid.uuid4(),
-        name=data.name,
+        name=plan_name,
         credits=data.credits,
         price_usd=data.price_usd,
+        category=cat_val,
         is_sale_active=data.is_sale_active,
         sale_price_usd=sale_price,
         sale_discount_percent=discount_pct,
@@ -222,18 +286,18 @@ async def create_pricing_plan(db: AsyncSession, data: PricingPlanCreate) -> Pric
         badge_text=badge,
         session_time_estimate=data.session_time_estimate or default_session_time,
         mcq_estimate=data.mcq_estimate or default_mcq,
-        display_order=data.display_order,
+        display_order=disp_order,
         is_active=data.is_active,
     )
     db.add(plan)
     await db.commit()
     await db.refresh(plan)
-    logger.info(f"[Pricing] Created new plan {plan.id} '{plan.name}' ({plan.credits} credits, ${plan.price_usd})")
+    logger.info(f"[Pricing] Created new plan {plan.id} '{plan.name}' [{cat_val}] ({plan.credits} credits, ${plan.price_usd})")
     return plan
 
 async def update_pricing_plan(db: AsyncSession, plan_id: uuid.UUID, data: PricingPlanUpdate) -> Optional[PricingPlan]:
     """
-    Updates an existing pricing plan with automated sale duration and discount calculations.
+    Updates an existing pricing plan with automated sale duration, category, and discount calculations.
     """
     result = await db.execute(select(PricingPlan).filter(PricingPlan.id == plan_id))
     plan = result.scalars().first()
@@ -241,6 +305,10 @@ async def update_pricing_plan(db: AsyncSession, plan_id: uuid.UUID, data: Pricin
         return None
         
     update_dict = data.model_dump(exclude_unset=True)
+
+    if "category" in update_dict and update_dict["category"] is not None:
+        cat_obj = update_dict["category"]
+        update_dict["category"] = cat_obj.value if hasattr(cat_obj, "value") else str(cat_obj)
     
     # Auto recompute estimates if credits changed
     if "credits" in update_dict and update_dict["credits"] is not None:
@@ -338,55 +406,14 @@ async def validate_checkout_pricing(
 
 async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
     """
-    Seeds initial default 4 packs if the pricing_plans table is empty.
+    Ensures the category column is migrated if needed without inserting default pricing plans.
     """
-    result = await db.execute(select(PricingPlan).limit(1))
-    existing = result.scalars().first()
-    if existing:
-        return
-        
-    default_packs = [
-        PricingPlan(
-            id=uuid.uuid4(),
-            name="Starter Pack",
-            credits=100,
-            price_usd=1.50,
-            session_time_estimate="~1 Hour 40 Mins Live Session",
-            mcq_estimate="~900 MCQ Questions",
-            display_order=0,
-            is_active=True,
-        ),
-        PricingPlan(
-            id=uuid.uuid4(),
-            name="Popular Pack",
-            credits=300,
-            price_usd=3.50,
-            session_time_estimate="~5 Hours Live Session",
-            mcq_estimate="~2,700 MCQ Questions",
-            display_order=1,
-            is_active=True,
-        ),
-        PricingPlan(
-            id=uuid.uuid4(),
-            name="Pro Pack",
-            credits=750,
-            price_usd=7.50,
-            session_time_estimate="~12.5 Hours Live Session",
-            mcq_estimate="~6,750 MCQ Questions",
-            display_order=2,
-            is_active=True,
-        ),
-        PricingPlan(
-            id=uuid.uuid4(),
-            name="Master Pack",
-            credits=1250,
-            price_usd=12.00,
-            session_time_estimate="~20 Hours Live Session",
-            mcq_estimate="~11,250 MCQ Questions",
-            display_order=3,
-            is_active=True,
-        ),
-    ]
-    db.add_all(default_packs)
-    await db.commit()
-    logger.info("[Pricing] Seeded 4 default pricing plans into database")
+    # Safe auto-migration for existing SQLite/PostgreSQL instances
+    try:
+        await db.execute(text("ALTER TABLE pricing_plans ADD COLUMN IF NOT EXISTS category VARCHAR DEFAULT 'users' NOT NULL;"))
+        await db.commit()
+    except Exception as e:
+        logger.debug(f"[Pricing] Migration column check: {e}")
+        await db.rollback()
+
+

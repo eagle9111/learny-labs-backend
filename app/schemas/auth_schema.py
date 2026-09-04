@@ -4,7 +4,7 @@ from uuid import UUID
 import re
 
 class GoogleLoginRequest(BaseModel):
-    token: str
+    token: str = Field(..., min_length=1, max_length=4096)
 
 class OrganizationResponse(BaseModel):
     id: UUID
@@ -16,8 +16,7 @@ class OrganizationResponse(BaseModel):
     is_verified: bool
     max_students: int = 50
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class UserResponse(BaseModel):
     id: UUID
@@ -28,8 +27,7 @@ class UserResponse(BaseModel):
     organization_id: UUID | None = None
     organization: OrganizationResponse | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
     @model_validator(mode='before')
     @classmethod
@@ -55,7 +53,7 @@ class LoginResponse(BaseModel):
     refresh_token: str | None = None
 
 class RefreshTokenRequest(BaseModel):
-    refresh_token: str | None = None
+    refresh_token: str | None = Field(None, max_length=4096)
 
 class OrgRegistrationResponse(BaseModel):
     message: str = "Organization registered successfully. Your account is pending administrator review and approval."
@@ -63,17 +61,17 @@ class OrgRegistrationResponse(BaseModel):
     verification_email: str
 
 class SendVerificationCodeRequest(BaseModel):
-    email: str
+    email: str = Field(..., min_length=3, max_length=255)
 
 class OrgRegistrationRequest(BaseModel):
-    org_name: str
-    personal_name: str
-    org_email_slug: str
-    verification_email: str
+    org_name: str = Field(..., min_length=1, max_length=150)
+    personal_name: str = Field(..., min_length=1, max_length=100)
+    org_email_slug: str = Field(..., min_length=1, max_length=100)
+    verification_email: str = Field(..., min_length=3, max_length=255)
     verification_code: str = Field(..., min_length=6, max_length=6)
-    password: str = Field(..., min_length=8)
-    logo_url: str = Field(..., min_length=1)
-    website_url: str | None = None
+    password: str = Field(..., min_length=8, max_length=128)
+    logo_url: str = Field(..., min_length=1, max_length=2048)
+    website_url: str | None = Field(None, max_length=2048)
 
     @field_validator('password')
     @classmethod
@@ -89,15 +87,15 @@ class OrgRegistrationRequest(BaseModel):
         return v
 
 class JWTLoginRequest(BaseModel):
-    email: str
-    password: str
+    email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
 
 class ForgotPasswordRequest(BaseModel):
-    email: str
+    email: str = Field(..., min_length=3, max_length=255)
 
 class ChangePasswordRequest(BaseModel):
-    old_password: str
-    new_password: str = Field(..., min_length=8)
+    old_password: str = Field(..., min_length=1, max_length=128)
+    new_password: str = Field(..., min_length=8, max_length=128)
 
     @field_validator('new_password')
     @classmethod
@@ -113,18 +111,19 @@ class ChangePasswordRequest(BaseModel):
         return v
 
 class UpdateOrganizationRequest(BaseModel):
-    org_name: str | None = None
-    personal_name: str | None = None
-    logo_url: str | None = None
-    website_url: str | None = None
+    org_name: str | None = Field(None, min_length=1, max_length=150)
+    personal_name: str | None = Field(None, min_length=1, max_length=100)
+    logo_url: str | None = Field(None, max_length=2048)
+    website_url: str | None = Field(None, max_length=2048)
 
 class DeleteAccountRequest(BaseModel):
-    password: str | None = None
-    confirm_text: str | None = None
+    password: str | None = Field(None, max_length=128)
+    confirm_text: str | None = Field(None, max_length=100)
 
 class ContactSupportRequest(BaseModel):
     email: str = Field(..., min_length=3, max_length=255)
     subject: str = Field(..., min_length=2, max_length=200)
-    message: str = Field(..., min_length=5, max_length=3000)
+    message: str = Field(..., min_length=10, max_length=3000)
+    honeypot: str | None = Field(None, max_length=255)
 
 

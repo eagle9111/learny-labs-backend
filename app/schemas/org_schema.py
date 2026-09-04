@@ -1,13 +1,13 @@
 import uuid
 from datetime import datetime
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator
 import re
 from app.common.enums import OrgUserRole, OrgUserStatus
 
 class CreateOrgUserRequest(BaseModel):
     full_name: str = Field(..., min_length=1, max_length=100)
     username: str = Field(..., min_length=2, max_length=30)
-    password: str = Field(..., min_length=8)
+    password: str = Field(..., min_length=8, max_length=128)
     role: OrgUserRole = OrgUserRole.STUDENT
 
     @field_validator('username')
@@ -23,13 +23,15 @@ class CreateOrgUserRequest(BaseModel):
     def validate_password(cls, v: str) -> str:
         if len(v) < 8:
             raise ValueError('Password must be at least 8 characters')
+        if len(v) > 128:
+            raise ValueError('Password cannot exceed 128 characters')
         return v
 
 
 class UpdateOrgUserRequest(BaseModel):
     full_name: str | None = Field(None, min_length=1, max_length=100)
     role: OrgUserRole | None = None
-    password: str | None = Field(None, min_length=8)
+    password: str | None = Field(None, min_length=8, max_length=128)
 
 
 class ToggleUserStatusRequest(BaseModel):
@@ -49,8 +51,7 @@ class OrgUserResponse(BaseModel):
     projects_count: int = 0
     created_at: datetime | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class OrgUsersListResponse(BaseModel):

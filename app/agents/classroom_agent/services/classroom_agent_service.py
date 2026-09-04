@@ -71,6 +71,15 @@ def _extract_system_instruction_text(system_instruction: types.ContentUnion | No
         return "\n".join(parts_text)
     return str(system_instruction)
 
+def _calculate_token_cost(provider: str, input_tokens: int, output_tokens: int) -> float:
+    p = (provider or "").lower()
+    if "deepseek" in p:
+        # DeepSeek pricing: $0.14/1M input ($0.00000014), $0.28/1M output ($0.00000028)
+        return (input_tokens * 0.00000014) + (output_tokens * 0.00000028)
+    else:
+        # Gemini Flash pricing: ~$0.075/1M input ($0.000000075), $0.30/1M output ($0.00000030)
+        return (input_tokens * 0.000000075) + (output_tokens * 0.00000030)
+
 def _contents_to_chat_messages(
     system_instruction: types.ContentUnion | None,
     contents: list[types.Content]
@@ -346,11 +355,14 @@ class ClassroomAgentService:
         ai_accumulated_text = []
         tts_buffer = ""
         tts_tasks: list[asyncio.Task] = []
+        turn_start_time = asyncio.get_event_loop().time()
+        first_token_time = None
 
         short_prompt = prompt[:70] + "..." if len(prompt) > 70 else prompt
         short_sess = session_id[:8] if session_id else "unknown"
         tool_count = sum(len(t.function_declarations or []) for t in (tools or [])) if tools else 0
-        logger.info(f"▶ [Turn Start] session={short_sess} | prompt=\"{short_prompt}\" | provider={settings.PRIMARY_LLM_PROVIDER} | max_tokens={max_output_tokens} | tools={tool_count}")
+        prompt_type = "SESSION_START" if prompt.startswith("[SESSION_START") else "IDLE_PING" if prompt.startswith("[IDLE_PING") else "QUIZ" if prompt.startswith("[QUIZ") else "USER_CHAT"
+        logger.info(f"▶ [AI 🧠 Turn Start] session={short_sess} | type={prompt_type} | prompt=\"{short_prompt}\" | provider={settings.PRIMARY_LLM_PROVIDER} | max_tokens={max_output_tokens} | tools={tool_count}")
 
         yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
 
@@ -378,13 +390,14 @@ class ClassroomAgentService:
             turn_text_chunks = []
             stream_finish_reason = None
 
-
             intent_extracted = False
             stream_text_buffer = ""
 
             try:
                 chat_messages = _contents_to_chat_messages(config.system_instruction, contents)
                 tool_defs = _tools_to_definitions(config.tools)
+
+                logger.info(f"🚀 [AI ⚡ LLM Invoked] iteration={tool_iterations} | messages_count={len(chat_messages)} | tools={len(tool_defs or [])} | provider={settings.PRIMARY_LLM_PROVIDER}")
 
                 stream = llm_service.stream_chat(
                     messages=chat_messages,
@@ -408,10 +421,15 @@ class ClassroomAgentService:
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
-                        logger.error(f"[ClassroomAgentService] LLM stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
+                        logger.error(f"[ClassroomAgentService] ❌ LLM stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
                         yield format_sse('error', message="The AI took too long to respond. Please try again.")
                         has_tool_calls = False
                         break
+
+                    if first_token_time is None and (chunk.text or chunk.tool_calls):
+                        first_token_time = asyncio.get_event_loop().time()
+                        ttft_ms = int((first_token_time - turn_start_time) * 1000)
+                        logger.info(f"⚡ [AI 💬 TTFT] session={short_sess} | Time to first token: {ttft_ms}ms")
 
                     if chunk.usage:
                         if chunk.usage.prompt_tokens:
@@ -433,6 +451,7 @@ class ClassroomAgentService:
                                 intent_str = match.group(1).strip()
                                 try:
                                     intent_data = json.loads(intent_str)
+                                    logger.info(f"💭 [AI 💡 Intent] session={short_sess} | action={intent_data.get('action', 'none')} | reason='{intent_data.get('reason', '')}'")
                                     yield format_sse('agent_pipeline_log', step='analyzing_intent', intent=intent_data)
                                     from app.agents.classroom_agent.tools.intent_tool import handle_intent_json
 
@@ -624,9 +643,15 @@ class ClassroomAgentService:
 
                 yield format_sse('agent_pipeline_log', step='tool_exec', tool_name=fn_name, args=fn_args, label=tool_label)
 
+                logger.info(f"🛠️ [AI 🔧 Tool #{tool_iterations}] session={short_sess} | invoking tool='{fn_name}' | args={json.dumps(fn_args)[:150]}")
+                tool_t0 = asyncio.get_event_loop().time()
+
                 # Route tool execution
                 async with AsyncSessionLocal() as local_db:
                     result_payload, sse_chunks = await route_tool_call(fn_name, fn_args, local_db, session_id)
+
+                tool_dur_ms = int((asyncio.get_event_loop().time() - tool_t0) * 1000)
+                logger.info(f"✅ [AI 🔧 Tool Completed] tool='{fn_name}' | duration={tool_dur_ms}ms")
 
                 for chunk in sse_chunks:
                     yield chunk
@@ -716,6 +741,11 @@ class ClassroomAgentService:
             )
         except Exception as e:
             logger.error(f"[Agent Pipeline] Observability error: {e}")
+
+        turn_duration = asyncio.get_event_loop().time() - turn_start_time
+        total_toks = total_input_tokens + total_output_tokens
+        cost_usd = _calculate_token_cost(settings.PRIMARY_LLM_PROVIDER, total_input_tokens, total_output_tokens)
+        logger.info(f"📊 [AI 📈 Turn Complete] session={short_sess} | prompt_type={prompt_type} | input_tokens={total_input_tokens:,} | output_tokens={total_output_tokens:,} | total_tokens={total_toks:,} | est_cost=${cost_usd:.6f} | duration={turn_duration:.2f}s | tools_called={tools_called_this_turn}")
 
         # Signal pipeline end and turn complete
         yield format_sse('agent_pipeline_log', step='pipeline_end')

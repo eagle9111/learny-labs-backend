@@ -54,12 +54,8 @@ class ImageSearchService:
                 "source": "Wikipedia"
             }
 
-        from app.core.config import get_settings
-        settings = get_settings()
-        contact_email = settings.CONTACT_EMAIL 
-
         headers = {
-            "User-Agent": f"LearnyLabsEducationalApp/1.0 (contact: {contact_email})"
+            "User-Agent": "LearnyLabsEducationalApp/1.0 (https://learny-labs.com; help@learny-labs.com)"
         }
 
         # Map tutor language to Wikipedia subdomain

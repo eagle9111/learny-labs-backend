@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 from uuid import UUID
 from typing import Optional, List
 from datetime import datetime
@@ -18,8 +18,7 @@ class AdminUserListItem(BaseModel):
     sessions_count: int = 0
     quizzes_count: int = 0
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminUserListResponse(BaseModel):
@@ -52,8 +51,7 @@ class AdminUserDetailsResponse(BaseModel):
     teaching_approach: Optional[str] = None
     providers: List[str] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class AdminUserStatusUpdateRequest(BaseModel):
@@ -61,16 +59,16 @@ class AdminUserStatusUpdateRequest(BaseModel):
 
 
 class AdminUserUpdateRequest(BaseModel):
-    full_name: Optional[str] = Field(None, description="Full name of user")
+    full_name: Optional[str] = Field(None, min_length=1, max_length=100, description="Full name of user")
     role: Optional[OrgUserRole] = Field(None, description="Role of user")
     is_active: Optional[bool] = Field(None, description="Active status")
     organization_id: Optional[UUID] = Field(None, description="Organization ID or null for standalone")
 
 
 class AdminUserCreateRequest(BaseModel):
-    email: str = Field(..., description="User email address")
-    password: str = Field(..., description="Initial password")
-    full_name: Optional[str] = Field(None, description="Full name")
+    email: str = Field(..., min_length=3, max_length=255, description="User email address")
+    password: str = Field(..., min_length=8, max_length=128, description="Initial password")
+    full_name: Optional[str] = Field(None, min_length=1, max_length=100, description="Full name")
     role: OrgUserRole = Field(OrgUserRole.STUDENT, description="User role")
     organization_id: Optional[UUID] = Field(None, description="Organization ID if applicable")
     is_active: bool = Field(True, description="Account active status")

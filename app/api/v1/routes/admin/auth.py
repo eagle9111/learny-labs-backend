@@ -18,7 +18,7 @@ router = APIRouter()
 
 
 def set_admin_auth_cookies(request: Request, response: Response, access_token: str, refresh_token: str):
-    params = _cookie_params()
+    params = _cookie_params(request)
     response.set_cookie(
         key="admin_access_token",
         value=access_token,
@@ -148,7 +148,7 @@ async def admin_logout(request: Request, response: Response, db: AsyncSession = 
             db.add(TokenBlocklist(jti=token_hash))
             await db.commit()
 
-    params = _cookie_params()
+    params = _cookie_params(request)
     response.delete_cookie(key="admin_access_token", **params)
     response.delete_cookie(key="admin_refresh_token", **params)
 

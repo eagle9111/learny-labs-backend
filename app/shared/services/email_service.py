@@ -4,6 +4,7 @@ import asyncio
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.mime.application import MIMEApplication
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
@@ -17,17 +18,53 @@ def _get_sender_email() -> str:
     domain = settings.ZOHO_DOMAIN or "learny-labs.com"
     return f"auth@{domain}"
 
-def _send_sync_email(to_email: str, subject: str, html_content: str, text_content: str | None = None) -> None:
-    sender_email = _get_sender_email()
+def _send_sync_email(
+    to_email: str,
+    subject: str,
+    html_content: str,
+    text_content: str | None = None,
+    attachment_bytes: bytes | None = None,
+    attachment_filename: str | None = None,
+    attachment_content_type: str | None = None,
+    reply_to: str | None = None,
+    from_name: str | None = None,
+    sender_email: str | None = None,
+) -> None:
+    actual_sender = sender_email or _get_sender_email()
+    display_from = f"{from_name} <{actual_sender}>" if from_name else f"Learny Labs <{actual_sender}>"
     
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = f"Learny Labs <{sender_email}>"
-    msg["To"] = to_email
+    if attachment_bytes and attachment_filename:
+        msg = MIMEMultipart("mixed")
+        msg["Subject"] = subject
+        msg["From"] = display_from
+        msg["To"] = to_email
+        if reply_to:
+            msg["Reply-To"] = reply_to
 
-    if text_content:
-        msg.attach(MIMEText(text_content, "plain"))
-    msg.attach(MIMEText(html_content, "html"))
+        body_part = MIMEMultipart("alternative")
+        if text_content:
+            body_part.attach(MIMEText(text_content, "plain"))
+        body_part.attach(MIMEText(html_content, "html"))
+        msg.attach(body_part)
+
+        part = MIMEApplication(attachment_bytes)
+        part.add_header("Content-Disposition", "attachment", filename=attachment_filename)
+        if attachment_content_type:
+            part.add_header("Content-Type", attachment_content_type)
+        msg.attach(part)
+    else:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = display_from
+        msg["To"] = to_email
+        if reply_to:
+            msg["Reply-To"] = reply_to
+
+        if text_content:
+            msg.attach(MIMEText(text_content, "plain"))
+        msg.attach(MIMEText(html_content, "html"))
+
+
 
     server_name = settings.ZOHO_SERVER_NAME or "smtp.zoho.com"
     port = int(settings.ZOHO_TLS_PORT or 587)
@@ -40,14 +77,14 @@ def _send_sync_email(to_email: str, subject: str, html_content: str, text_conten
     if port == 465:
         with smtplib.SMTP_SSL(server_name, port, timeout=15) as server:
             server.login(username, password)
-            server.sendmail(sender_email, to_email, msg.as_string())
+            server.sendmail(actual_sender, to_email, msg.as_string())
     else:
         with smtplib.SMTP(server_name, port, timeout=15) as server:
             server.ehlo()
             server.starttls()
             server.ehlo()
             server.login(username, password)
-            server.sendmail(sender_email, to_email, msg.as_string())
+            server.sendmail(actual_sender, to_email, msg.as_string())
 
 
 async def send_verification_email(to_email: str, code: str) -> None:
@@ -411,33 +448,118 @@ The Learny Labs Team
         logger.warning(f"[EMAIL WARNING] Failed to send organization rejection email to {to_email}: {e}")
 
 
-async def send_support_inquiry_email(from_user_email: str, inquiry_subject: str, message: str) -> None:
+async def send_support_inquiry_email(
+    from_user_email: str,
+    inquiry_subject: str,
+    message: str,
+    category: str | None = None,
+    attachment_bytes: bytes | None = None,
+    attachment_filename: str | None = None,
+    attachment_content_type: str | None = None,
+    attachment_url: str | None = None,
+) -> None:
     to_email = settings.SUPPORT_EMAIL or settings.CONTACT_EMAIL or "help@learny-labs.com"
-    subject = f"[Support Inquiry] {inquiry_subject} from {from_user_email}"
+    category_name = category.replace("_", " ").title() if category else "General Support"
+    subject = f"[{category_name}] {inquiry_subject}"
     
-    text_content = f"""New Support Inquiry:
-From: {from_user_email}
-Subject: {inquiry_subject}
-Date: {datetime.now().strftime('%Y-%m-%d %H:%M:%S UTC')}
-
-Message:
-{message}
-"""
     html_content = f"""<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background-color: #f8fafc; padding: 24px;">
-  <table width="100%" cellpadding="0" cellspacing="0">
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{subject}</title>
+  <style>
+    body {{
+      margin: 0;
+      padding: 0;
+      background-color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      -webkit-text-size-adjust: 100%;
+      -ms-text-size-adjust: 100%;
+    }}
+    table {{
+      border-collapse: collapse;
+      mso-table-lspace: 0pt;
+      mso-table-rspace: 0pt;
+    }}
+    @media only screen and (max-width: 600px) {{
+      .email-wrapper {{
+        padding: 12px 8px !important;
+      }}
+      .card-table {{
+        width: 100% !important;
+        max-width: 100% !important;
+        border-radius: 8px !important;
+      }}
+      .card-header {{
+        padding: 16px 18px !important;
+      }}
+      .card-header h2 {{
+        font-size: 16px !important;
+      }}
+      .card-body {{
+        padding: 16px !important;
+      }}
+      .meta-cell-label {{
+        width: 64px !important;
+        font-size: 12px !important;
+      }}
+      .meta-cell-value {{
+        font-size: 13px !important;
+      }}
+      .message-box {{
+        padding: 14px !important;
+        font-size: 13px !important;
+      }}
+    }}
+  </style>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a;">
+  <table width="100%" border="0" cellpadding="0" cellspacing="0" role="presentation" style="background-color: #f8fafc;">
     <tr>
-      <td align="center">
-        <table width="560" style="background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 24px;">
+      <td class="email-wrapper" align="center" style="padding: 24px 12px;">
+        <table class="card-table" width="100%" border="0" cellpadding="0" cellspacing="0" role="presentation" style="max-width: 580px; width: 100%; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);">
+          <!-- Header -->
           <tr>
-            <td>
-              <h2 style="margin: 0 0 16px 0; color: #0f172a; font-size: 18px;">New Support Inquiry</h2>
-              <p style="margin: 4px 0; font-size: 14px; color: #475569;"><strong>From:</strong> {from_user_email}</p>
-              <p style="margin: 4px 0; font-size: 14px; color: #475569;"><strong>Subject:</strong> {inquiry_subject}</p>
+            <td class="card-header" style="background-color: #0f172a; padding: 20px 28px; color: #ffffff;">
+              <h2 style="margin: 0; font-size: 18px; font-weight: 600; letter-spacing: -0.01em; color: #ffffff;">Learny Labs Help &amp; Reports</h2>
+              <span style="display: inline-block; margin-top: 6px; background-color: rgba(255,255,255,0.15); padding: 3px 10px; border-radius: 9999px; font-size: 12px; font-weight: 500; color: #ffffff;">
+                {category_name}
+              </span>
+            </td>
+          </tr>
+
+          <!-- Content Details -->
+          <tr>
+            <td class="card-body" style="padding: 24px 28px;">
+              <table width="100%" border="0" cellpadding="4" cellspacing="0" role="presentation" style="font-size: 14px; color: #334155; margin-bottom: 16px;">
+                <tr>
+                  <td class="meta-cell-label" width="90" style="font-weight: 600; color: #64748b; vertical-align: top;">From:</td>
+                  <td class="meta-cell-value"><a href="mailto:{from_user_email}" style="color: #0f172a; text-decoration: none; font-weight: 500; word-break: break-all;">{from_user_email}</a></td>
+                </tr>
+                <tr>
+                  <td class="meta-cell-label" style="font-weight: 600; color: #64748b; vertical-align: top;">Subject:</td>
+                  <td class="meta-cell-value" style="color: #0f172a; font-weight: 600; word-break: break-word;">{inquiry_subject}</td>
+                </tr>
+                <tr>
+                  <td class="meta-cell-label" style="font-weight: 600; color: #64748b; vertical-align: top;">Date:</td>
+                  <td class="meta-cell-value" style="color: #475569;">{datetime.now().strftime('%b %d, %Y - %H:%M UTC')}</td>
+                </tr>
+                {f'''<tr>
+                  <td class="meta-cell-label" style="font-weight: 600; color: #64748b; vertical-align: top;">Attachment:</td>
+                  <td class="meta-cell-value">
+                    <span style="word-break: break-all;">📎 {attachment_filename}</span>
+                    {f' — <a href="{attachment_url}" target="_blank" style="color: #0284c7; text-decoration: underline;">View in Storage</a>' if attachment_url else ''}
+                  </td>
+                </tr>''' if attachment_filename else ''}
+              </table>
+
               <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
-              <div style="background-color: #f8fafc; padding: 16px; border-radius: 6px; font-size: 14px; line-height: 1.6; color: #1e293b; white-space: pre-wrap;">{message}</div>
+
+              <div style="font-size: 12px; font-weight: 600; color: #64748b; text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 8px;">
+                Message:
+              </div>
+              <div class="message-box" style="background-color: #f8fafc; border: 1px solid #e2e8f0; padding: 18px; border-radius: 8px; font-size: 14px; line-height: 1.6; color: #1e293b; white-space: pre-wrap; word-break: break-word; overflow-wrap: break-word;">{message}</div>
             </td>
           </tr>
         </table>
@@ -447,9 +569,23 @@ Message:
 </body>
 </html>
 """
+    support_sender = settings.SUPPORT_EMAIL or f"help@{settings.ZOHO_DOMAIN or 'learny-labs.com'}"
     try:
-        await asyncio.to_thread(_send_sync_email, to_email, subject, html_content, text_content)
+        await asyncio.to_thread(
+            _send_sync_email,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=None,
+            attachment_bytes=attachment_bytes,
+            attachment_filename=attachment_filename,
+            attachment_content_type=attachment_content_type,
+            reply_to=from_user_email,
+            from_name="Learny Labs Support",
+            sender_email=support_sender,
+        )
     except Exception as e:
         logger.warning(f"[EMAIL WARNING] Failed to send support inquiry email to {to_email}: {e}")
+
 
 

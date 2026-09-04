@@ -17,6 +17,8 @@ from app.core.file_validation import validate_upload_file, validate_document_len
 from app.core.rate_limiter import limiter
 from app.models.project import Project
 
+from app.core.url_validator import validate_safe_storage_url
+
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
@@ -25,21 +27,22 @@ _pdf_cache: dict[str, tuple[float, bytes]] = {}
 PDF_CACHE_TTL_SECONDS = 300  # 5 minutes
 
 async def _fetch_cached_doc_bytes(url: str) -> bytes:
+    safe_url = validate_safe_storage_url(url)
     now = time.time()
-    if url in _pdf_cache:
-        cached_time, cached_bytes = _pdf_cache[url]
+    if safe_url in _pdf_cache:
+        cached_time, cached_bytes = _pdf_cache[safe_url]
         if now - cached_time < PDF_CACHE_TTL_SECONDS:
             return cached_bytes
 
     async with httpx.AsyncClient(timeout=15.0) as http_client:
-        resp = await http_client.get(url)
+        resp = await http_client.get(safe_url)
         resp.raise_for_status()
         doc_bytes = resp.content
 
     if len(_pdf_cache) > 40:
         oldest_url = min(_pdf_cache.keys(), key=lambda k: _pdf_cache[k][0])
         _pdf_cache.pop(oldest_url, None)
-    _pdf_cache[url] = (now, doc_bytes)
+    _pdf_cache[safe_url] = (now, doc_bytes)
     return doc_bytes
 
 def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:

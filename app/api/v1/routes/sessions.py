@@ -144,12 +144,6 @@ async def update_session(
         
     if session_data.name is not None:
         db_session.name = session_data.name
-    if session_data.time_consumed_minutes is not None:
-        db_session.time_consumed_minutes = session_data.time_consumed_minutes
-    if session_data.max_time_minutes is not None:
-        db_session.max_time_minutes = session_data.max_time_minutes
-    if session_data.learning_goal is not None:
-        db_session.learning_goal = session_data.learning_goal
         
     await db.commit()
     await db.refresh(db_session)

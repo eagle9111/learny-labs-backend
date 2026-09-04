@@ -58,6 +58,48 @@ class QuizGradingService:
                     estimated_seconds=getattr(q, "estimated_seconds", 60) or 60,
                 )
             )
+        # If quiz is marked completed and has saved answers, restore the graded submission results
+        submission_result: Optional[QuizSubmissionResultResponse] = None
+        if quiz.is_completed and isinstance(quiz.saved_answers, dict) and quiz.saved_answers:
+            user_answers = cast(Dict[str, str], quiz.saved_answers)
+            correct_count = 0
+            grading_results: List[QuestionGradingResult] = []
+
+            for q in sorted_questions:
+                q_id_str = str(q.id)
+                selected_opt = user_answers.get(q_id_str)
+                if selected_opt:
+                    selected_opt = selected_opt.strip().upper()
+
+                expected_opt = q.correct_option_id.strip().upper() if q.correct_option_id else ""
+                is_correct = bool(selected_opt and selected_opt == expected_opt)
+                if is_correct:
+                    correct_count += 1
+
+                grading_results.append(
+                    QuestionGradingResult(
+                        question_id=cast(UUID, q.id),
+                        question_order=cast(int, q.question_order),
+                        question_text=str(q.question_text),
+                        options=cast(List[Dict[str, Any]], q.options),
+                        selected_option_id=selected_opt,
+                        correct_option_id=str(q.correct_option_id),
+                        is_correct=is_correct,
+                        explanation=str(q.explanation),
+                        topic=getattr(q, "topic", None),
+                        estimated_seconds=getattr(q, "estimated_seconds", 60) or 60,
+                    )
+                )
+
+            total_q = len(sorted_questions)
+            pct = round((correct_count / total_q) * 100, 1) if total_q > 0 else 0.0
+            submission_result = QuizSubmissionResultResponse(
+                quiz_id=cast(UUID, quiz.id),
+                score=quiz.score if quiz.score is not None else correct_count,
+                total_questions=total_q,
+                percentage=quiz.percentage if quiz.percentage is not None else pct,
+                results=grading_results,
+            )
 
         return QuizTakeResponse(
             id=cast(UUID, quiz.id),
@@ -74,9 +116,12 @@ class QuizGradingService:
             status=cast(QuizStatus, quiz.status),
             is_completed=bool(quiz.is_completed),
             has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+            score=quiz.score,
+            percentage=quiz.percentage,
             saved_answers=cast(Dict[str, str], quiz.saved_answers) if isinstance(quiz.saved_answers, dict) else {},
             seconds_elapsed=cast(int, quiz.seconds_elapsed or 0),
             questions=student_questions,
+            submission_result=submission_result,
             created_at=cast(Optional[datetime], quiz.created_at),
         )
 

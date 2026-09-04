@@ -59,6 +59,6 @@ class Session(Base):
     board_notes = relationship("SessionBoardNote", back_populates="session", cascade="all, delete-orphan", order_by="SessionBoardNote.note_index")
 
     __table_args__ = (
-
         Index("idx_sessions_user_created", "user_id", "created_at"),
+        Index("idx_sessions_project_created", "project_id", "created_at"),
     )

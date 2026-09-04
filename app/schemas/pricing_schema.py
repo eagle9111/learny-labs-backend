@@ -2,11 +2,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from datetime import datetime
 from uuid import UUID
 from typing import Optional
+from app.common.enums import PricingPlanCategory
 
 class PricingPlanCreate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
+    name: Optional[str] = Field(None, max_length=100)
     credits: int = Field(..., gt=0)
     price_usd: float = Field(..., ge=0)
+    category: PricingPlanCategory = PricingPlanCategory.USERS
     is_sale_active: bool = False
     sale_price_usd: Optional[float] = Field(None, ge=0)
     sale_duration_hours: Optional[float] = Field(None, gt=0)
@@ -14,8 +16,8 @@ class PricingPlanCreate(BaseModel):
     sale_start_date: Optional[datetime] = None
     sale_end_date: Optional[datetime] = None
     badge_text: Optional[str] = Field(None, max_length=50)
-    session_time_estimate: Optional[str] = None
-    mcq_estimate: Optional[str] = None
+    session_time_estimate: Optional[str] = Field(None, max_length=100)
+    mcq_estimate: Optional[str] = Field(None, max_length=100)
     display_order: int = 0
     is_active: bool = True
 
@@ -23,6 +25,7 @@ class PricingPlanUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     credits: Optional[int] = Field(None, gt=0)
     price_usd: Optional[float] = Field(None, ge=0)
+    category: Optional[PricingPlanCategory] = None
     is_sale_active: Optional[bool] = None
     sale_price_usd: Optional[float] = Field(None, ge=0)
     sale_duration_hours: Optional[float] = Field(None, gt=0)
@@ -30,8 +33,8 @@ class PricingPlanUpdate(BaseModel):
     sale_start_date: Optional[datetime] = None
     sale_end_date: Optional[datetime] = None
     badge_text: Optional[str] = Field(None, max_length=50)
-    session_time_estimate: Optional[str] = None
-    mcq_estimate: Optional[str] = None
+    session_time_estimate: Optional[str] = Field(None, max_length=100)
+    mcq_estimate: Optional[str] = Field(None, max_length=100)
     display_order: Optional[int] = None
     is_active: Optional[bool] = None
 
@@ -43,6 +46,7 @@ class PricingPlanPublicResponse(BaseModel):
     credits: int
     price: str
     price_usd: float
+    category: PricingPlanCategory = PricingPlanCategory.USERS
     is_sale_active: bool
     sale_price: Optional[str] = None
     sale_price_usd: Optional[float] = None
@@ -61,6 +65,7 @@ class AdminPricingPlanResponse(BaseModel):
     name: str
     credits: int
     price_usd: float
+    category: PricingPlanCategory = PricingPlanCategory.USERS
     is_sale_active: bool
     sale_price_usd: Optional[float] = None
     sale_discount_percent: Optional[int] = None

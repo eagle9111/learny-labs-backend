@@ -24,8 +24,8 @@ router = APIRouter()
 
 from typing import Optional
 class ChatRequest(BaseModel):
-    message: str = Field(..., max_length=2000, description="The user prompt with length limit for cost control")
-    gender: Optional[str] = None
+    message: str = Field(..., min_length=1, max_length=2000, description="The user prompt with length limit for cost control")
+    gender: Optional[str] = Field(None, max_length=50)
 
 @router.post("/{session_id}/chat")
 @limiter.limit("300/minute")
@@ -38,6 +38,7 @@ async def stream_classroom_chat_interaction(
     logger.info(f"📨 [Classroom /chat] session={session_id[:8]}... user={current_user.id} prompt='{chat_data.message[:70]}'")
     settings = get_settings()
     if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
+        logger.error(f"[Classroom /chat] ❌ Missing LLM API keys: Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY configured.")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY is configured in backend .env file"
@@ -46,8 +47,18 @@ async def stream_classroom_chat_interaction(
     try:
         session_uuid = uuid.UUID(session_id)
     except Exception as e:
-        logger.error(f"Invalid UUID for session_id {session_id}: {e}")
+        logger.error(f"[Classroom /chat] ❌ Invalid UUID for session_id {session_id}: {e}")
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid session_id format")
+
+    msg_type = (
+        "SESSION_START" if chat_data.message.startswith("[SESSION_START")
+        else "SESSION_RESUME" if chat_data.message.startswith("[SESSION_RESUME")
+        else "IDLE_PING" if chat_data.message.startswith("[IDLE_PING")
+        else "QUIZ_RESPONSE" if chat_data.message.startswith("[QUIZ RESPONSE")
+        else "USER_CHAT"
+    )
+    msg_preview = chat_data.message[:80] + "..." if len(chat_data.message) > 80 else chat_data.message
+    logger.info(f"📨 [Classroom /chat Received] type={msg_type} | session={session_id[:8]} | user={current_user.email} | len={len(chat_data.message)} | prompt='{msg_preview}'")
 
     # Perform pre-checks with a transient session that closes immediately before streaming begins
     async with SessionLocal() as db:

@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 import uuid
 from app.common.enums import LearningStyle, PreferredPace
@@ -13,13 +13,12 @@ class UserLearningProfileResponse(BaseModel):
     weaknesses: Optional[str] = ""
     goals: Optional[str] = ""
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class UserLearningProfileUpdate(BaseModel):
     learning_style: Optional[LearningStyle] = None
     preferred_pace: Optional[PreferredPace] = None
-    interests: Optional[str] = None
-    strengths: Optional[str] = None
-    weaknesses: Optional[str] = None
-    goals: Optional[str] = None
+    interests: Optional[str] = Field(None, max_length=1000)
+    strengths: Optional[str] = Field(None, max_length=1000)
+    weaknesses: Optional[str] = Field(None, max_length=1000)
+    goals: Optional[str] = Field(None, max_length=1000)

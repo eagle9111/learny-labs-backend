@@ -4,6 +4,9 @@ from .quiz_grading_service import QuizGradingService
 from .hardcore_quiz_service import HardcoreQuizService
 from .quiz_generator_service import QuizGeneratorService
 from .quiz_service import QuizService
+from .quiz_context_service import QuizContextService
+from .quiz_prompt_builder import QuizPromptBuilder
+from .quiz_deduplicator import QuizDeduplicator
 
 __all__ = [
     "QuizAccessService",
@@ -12,4 +15,7 @@ __all__ = [
     "HardcoreQuizService",
     "QuizGeneratorService",
     "QuizService",
+    "QuizContextService",
+    "QuizPromptBuilder",
+    "QuizDeduplicator",
 ]

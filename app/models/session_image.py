@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, ForeignKey, DateTime
+from sqlalchemy import Column, String, ForeignKey, DateTime, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -21,3 +21,7 @@ class SessionImage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     session = relationship("Session")
+
+    __table_args__ = (
+        Index("idx_session_images_session_created", "session_id", "created_at"),
+    )

@@ -83,9 +83,20 @@ class TTSService:
         # Dedicated Edge-TTS semaphore to avoid connection flooding/rate-limits
         self.edge_semaphore = asyncio.Semaphore(2)
         self.voices = {}  # Cache loaded PiperVoice instances
-        self.audio_cache: dict[str, str] = {}  # In-memory cache: hash -> base64
+        self.audio_cache: dict[str, str] = {}  # In-memory bounded cache: hash -> base64
+        self.MAX_AUDIO_CACHE_SIZE = 500
         # Per-client sliding window rate limiter: client_id -> list of timestamps
         self.rate_limit_records: dict[str, list[float]] = defaultdict(list)
+
+    def _store_cache(self, key: str, value: str) -> None:
+        """Stores audio in memory cache while bounding total items to avoid memory leaks."""
+        if len(self.audio_cache) >= self.MAX_AUDIO_CACHE_SIZE:
+            try:
+                oldest_key = next(iter(self.audio_cache))
+                self.audio_cache.pop(oldest_key, None)
+            except Exception:
+                pass
+        self.audio_cache[key] = value
 
     def check_rate_limit(self, client_id: str, max_requests: int = 30, window_seconds: float = 60.0) -> bool:
         """
@@ -157,7 +168,7 @@ class TTSService:
                 if edge_result and edge_result != "FALLBACK_TO_WEB_TTS":
                     print(f"[TTSService] ✅ Microsoft Edge-TTS Success: [{edge_voice_to_use}]")
                     if use_cache:
-                        self.audio_cache[cache_key] = edge_result
+                        self._store_cache(cache_key, edge_result)
                     return edge_result
 
                 # Fallback for Arabic: if Edge TTS fails, fallback to local Arabic Piper model
@@ -167,7 +178,7 @@ class TTSService:
                     if piper_arabic and piper_arabic != "FALLBACK_TO_WEB_TTS":
                         print("[TTSService] ✅ Local Piper Arabic Success: [ar_JO-kareem-low]")
                         if use_cache:
-                            self.audio_cache[cache_key] = piper_arabic
+                            self._store_cache(cache_key, piper_arabic)
                         return piper_arabic
 
                 print("[TTSService] ⚠️ Both Edge-TTS and Piper failed for Arabic. Returning FALLBACK_TO_WEB_TTS.")
@@ -181,7 +192,7 @@ class TTSService:
             if piper_result and piper_result != "FALLBACK_TO_WEB_TTS":
                 print(f"[TTSService] ✅ Local Piper Success: [{voice_id}]")
                 if use_cache:
-                    self.audio_cache[cache_key] = piper_result
+                    self._store_cache(cache_key, piper_result)
                 return piper_result
 
             # 3. Fallback to Web Speech API

@@ -29,11 +29,6 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     if admin_cookie:
         candidate_tokens.append(admin_cookie)
 
-    # Query param token
-    query_token = request.query_params.get("token")
-    if query_token:
-        candidate_tokens.append(query_token)
-
     origin = request.headers.get("origin") or request.headers.get("referer") or "unknown"
 
     if not candidate_tokens:

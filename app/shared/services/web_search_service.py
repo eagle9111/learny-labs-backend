@@ -6,7 +6,7 @@ from typing import Dict, Any
 logger = logging.getLogger(__name__)
 
 _HEADERS = {
-    "User-Agent": "LearnyLabsAITutor/1.0 (educational app; contact@learnylabs.com)"
+    "User-Agent": "LearnyLabsAITutor/1.0 (https://learny-labs.com; help@learny-labs.com)"
 }
 
 

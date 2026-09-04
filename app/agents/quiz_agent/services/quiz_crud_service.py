@@ -1,7 +1,7 @@
 import logging
 from typing import List, Dict, Any, Optional, cast
 from uuid import UUID
-from datetime import datetime
+from datetime import datetime, timezone
 from fastapi import BackgroundTasks, HTTPException, status
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -249,6 +249,12 @@ class QuizCrudService:
         await QuizAccessService.verify_project_access(db, project_id, user_id)
         quiz = await QuizAccessService.get_user_quiz(db, quiz_id, user_id, with_questions=False)
 
+        if quiz.status in (QuizStatus.GENERATING, QuizStatus.PENDING):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete a quiz while it is being generated.",
+            )
+
         await db.delete(quiz)
         await db.commit()
         return {"success": True, "message": f"Quiz {quiz_id} successfully deleted"}
@@ -320,4 +326,83 @@ class QuizCrudService:
             error_message=None,
             created_at=cast(datetime, quiz.created_at),
             updated_at=cast(datetime, quiz.updated_at),
+        )
+
+    @staticmethod
+    async def continue_quiz(
+        db: AsyncSession,
+        project_id: UUID,
+        quiz_id: UUID,
+        user_id: UUID,
+        background_tasks: BackgroundTasks,
+    ) -> QuizSummaryResponse:
+        """
+        Continues generating questions if a quiz has fewer questions than requested (e.g. 143 < 150).
+        Retains all existing questions and appends the missing questions in the background.
+        """
+        await QuizAccessService.verify_project_access(db, project_id, user_id)
+        quiz = await QuizAccessService.get_user_quiz(db, quiz_id, user_id, with_questions=True)
+
+        existing_count = len(quiz.questions) if quiz.questions else 0
+        target_count = quiz.max_questions or 10
+
+        if existing_count >= target_count or quiz.status == QuizStatus.GENERATING:
+            return QuizSummaryResponse(
+                id=cast(UUID, quiz.id),
+                project_id=cast(Optional[UUID], quiz.project_id),
+                title=str(quiz.title),
+                prompt=str(quiz.prompt),
+                difficulty=cast(QuizDifficulty, quiz.difficulty),
+                curriculum=cast(Optional[str], quiz.curriculum),
+                language=cast(Optional[str], quiz.language),
+                grade_level=cast(Optional[str], quiz.grade_level),
+                max_questions=cast(int, quiz.max_questions),
+                total_questions=existing_count,
+                status=cast(QuizStatus, quiz.status),
+                is_completed=bool(quiz.is_completed),
+                has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+                score=cast(Optional[int], quiz.score),
+                percentage=cast(Optional[float], quiz.percentage),
+                context_session_id=cast(Optional[UUID], quiz.context_session_id),
+                error_message=quiz.error_message,
+                created_at=cast(datetime, quiz.created_at),
+                updated_at=cast(datetime, quiz.updated_at),
+            )
+
+        deficit = target_count - existing_count
+
+        # Mark quiz state to GENERATING
+        quiz.status = QuizStatus.GENERATING
+        quiz.error_message = None
+        await db.commit()
+        await db.refresh(quiz)
+
+        background_tasks.add_task(
+            QuizGeneratorService.continue_quiz_generation_async,
+            cast(UUID, quiz.id),
+            project_id,
+            user_id,
+            deficit,
+        )
+
+        return QuizSummaryResponse(
+            id=cast(UUID, quiz.id),
+            project_id=cast(Optional[UUID], quiz.project_id),
+            title=str(quiz.title),
+            prompt=str(quiz.prompt),
+            difficulty=cast(QuizDifficulty, quiz.difficulty),
+            curriculum=cast(Optional[str], quiz.curriculum),
+            language=cast(Optional[str], quiz.language),
+            grade_level=cast(Optional[str], quiz.grade_level),
+            max_questions=cast(int, quiz.max_questions),
+            total_questions=existing_count,
+            status=cast(QuizStatus, quiz.status),
+            is_completed=bool(quiz.is_completed),
+            has_completed_once=bool(getattr(quiz, 'has_completed_once', False) or quiz.is_completed),
+            score=cast(Optional[int], quiz.score),
+            percentage=cast(Optional[float], quiz.percentage),
+            context_session_id=cast(Optional[UUID], quiz.context_session_id),
+            error_message=None,
+            created_at=cast(datetime, quiz.created_at or datetime.now(timezone.utc)),
+            updated_at=cast(datetime, quiz.updated_at or datetime.now(timezone.utc)),
         )

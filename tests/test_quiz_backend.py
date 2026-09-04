@@ -1,4 +1,6 @@
+import asyncio
 import uuid
+import re
 import pytest
 from unittest.mock import AsyncMock, patch, MagicMock
 from fastapi import BackgroundTasks, HTTPException
@@ -170,21 +172,33 @@ async def test_quiz_generator_service_mocked():
         db.add(project)
         await db.commit()
 
+        mock_concepts = [
+            ("What is a derivative in calculus?", "Rate of change"),
+            ("What does the second derivative test determine?", "Concavity and inflection points"),
+            ("Which rule differentiates a product of two functions?", "Product rule"),
+            ("Which rule is used for differentiating composite functions?", "Chain rule"),
+            ("What is the derivative of the natural logarithm ln(x)?", "1 over x"),
+            ("What does Rolle's Theorem guarantee?", "At least one point where derivative is zero"),
+            ("What does the Mean Value Theorem state?", "Instantaneous rate equals average rate"),
+            ("What is the derivative of sin(x)?", "cos(x)"),
+            ("What is an antiderivative?", "A function whose derivative is the given function"),
+            ("What is L'Hopital's Rule applied to?", "Indeterminate limits of forms 0/0 or inf/inf"),
+        ]
         mock_questions = [
             LLMQuizQuestion(
-                question=f"What is derivative concept #{i}?",
+                question=q,
                 options=[
-                    LLMQuizOption(id="A", text="Rate of change"),
-                    LLMQuizOption(id="B", text="Total accumulation"),
-                    LLMQuizOption(id="C", text="Constant slope"),
-                    LLMQuizOption(id="D", text="Zero vector"),
+                    LLMQuizOption(id="A", text=ans),
+                    LLMQuizOption(id="B", text=f"Incorrect alternative B for concept {idx}"),
+                    LLMQuizOption(id="C", text=f"Incorrect alternative C for concept {idx}"),
+                    LLMQuizOption(id="D", text=f"Incorrect alternative D for concept {idx}"),
                 ],
                 correct_option_id="A",
-                explanation="Derivative represents instantaneous rate of change.",
+                explanation=f"Explanation for concept {idx}: {ans}.",
                 difficulty="medium",
                 topic="Derivatives",
             )
-            for i in range(1, 11)
+            for idx, (q, ans) in enumerate(mock_concepts, start=1)
         ]
 
         mock_llm_json = LLMQuizBatch(questions=mock_questions).model_dump()
@@ -270,21 +284,33 @@ async def test_quiz_generator_service_async_mocked():
         db.add(quiz)
         await db.commit()
 
+        mock_concepts = [
+            ("What is the definition of an eigenvalue lambda?", "Scalar factor $\\lambda$"),
+            ("What is the characteristic equation used to find eigenvalues?", "det(A - lambda I) = 0"),
+            ("What is the trace of a square matrix equal to?", "Sum of its eigenvalues"),
+            ("What is the determinant of a matrix equal to in terms of eigenvalues?", "Product of its eigenvalues"),
+            ("What property do eigenvectors corresponding to distinct eigenvalues have?", "They are linearly independent"),
+            ("What does it mean if a matrix is diagonalizable?", "It has an invertible matrix of eigenvectors"),
+            ("What are the eigenvalues of a symmetric real matrix?", "Always real numbers"),
+            ("What is the spectral radius of a matrix?", "Maximum absolute value of its eigenvalues"),
+            ("What does the Cayley-Hamilton theorem state?", "Every square matrix satisfies its own characteristic polynomial"),
+            ("What is an orthogonal matrix?", "A matrix whose transpose is equal to its inverse"),
+        ]
         mock_questions = [
             LLMQuizQuestion(
-                question=f"What is eigenvalue concept #{i}?",
+                question=q,
                 options=[
-                    LLMQuizOption(id="A", text="Scalar factor $\\lambda$"),
-                    LLMQuizOption(id="B", text="Determinant zero"),
-                    LLMQuizOption(id="C", text="Identity matrix"),
-                    LLMQuizOption(id="D", text="Null vector"),
+                    LLMQuizOption(id="A", text=ans),
+                    LLMQuizOption(id="B", text=f"Alternative vector option B for {idx}"),
+                    LLMQuizOption(id="C", text=f"Alternative vector option C for {idx}"),
+                    LLMQuizOption(id="D", text=f"Alternative vector option D for {idx}"),
                 ],
                 correct_option_id="A",
-                explanation="Eigenvalues satisfy $Av = \\lambda v$.",
+                explanation=f"Linear algebra explanation for {idx}: {ans}.",
                 difficulty="hard",
                 topic="Eigenvalues",
             )
-            for i in range(1, 11)
+            for idx, (q, ans) in enumerate(mock_concepts, start=1)
         ]
 
         mock_llm_json = LLMQuizBatch(questions=mock_questions).model_dump()
@@ -536,6 +562,27 @@ async def test_quiz_service_crud_and_validation():
         with pytest.raises(HTTPException) as exc_auth:
             await QuizService.get_quiz_details(db=db, project_id=project_id, quiz_id=quiz_id, user_id=other_user_id)
         assert exc_auth.value.status_code == 404
+
+        # 8b. Test delete_quiz fails if quiz is GENERATING
+        q_generating = ProjectQuiz(
+            project_id=project_id,
+            user_id=user_id,
+            title="Generating Quiz",
+            prompt="Generating test",
+            status=QuizStatus.GENERATING,
+        )
+        db.add(q_generating)
+        await db.commit()
+        await db.refresh(q_generating)
+
+        with pytest.raises(HTTPException) as exc_gen:
+            await QuizService.delete_quiz(db=db, project_id=project_id, quiz_id=q_generating.id, user_id=user_id)
+        assert exc_gen.value.status_code == 400
+        assert "Cannot delete a quiz while it is being generated" in exc_gen.value.detail
+
+        # Cleanup generating quiz
+        await db.delete(q_generating)
+        await db.commit()
 
         # 9. Test delete_quiz
         delete_res = await QuizService.delete_quiz(db=db, project_id=project_id, quiz_id=quiz_id, user_id=user_id)
@@ -1062,6 +1109,353 @@ async def test_quiz_retry_flow():
         await db.commit()
 
     await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_quiz_generator_deduplication():
+    """
+    Verifies that QuizGeneratorService accurately detects and filters duplicate MCQs:
+    1. Exact normalized stems with varying punctuation/case
+    2. Paraphrased questions with high Jaccard token overlap
+    3. Questions with identical/overlapping answer options
+    4. Valid distinct questions are preserved
+    """
+    from app.agents.quiz_agent.services.quiz_generator_service import (
+        QuizGeneratorService,
+        LLMQuizQuestion,
+        LLMQuizOption,
+    )
+
+    # 1. Test stem normalization
+    stem1 = "What is the powerhouse of the cell?"
+    stem2 = "what  is the powerhouse of the cell???"
+    stem3 = "What is the powerhouse of the cell? ($E = mc^2$)"
+    norm1 = QuizGeneratorService._normalize_question_stem(stem1)
+    norm2 = QuizGeneratorService._normalize_question_stem(stem2)
+    assert norm1 == norm2 == "what is the powerhouse of the cell"
+
+    # 2. Test exact duplicate
+    q_base = LLMQuizQuestion(
+        question_text="What is the powerhouse of the cell?",
+        options=[
+            {"id": "A", "text": "Mitochondria"},
+            {"id": "B", "text": "Nucleus"},
+            {"id": "C", "text": "Ribosome"},
+            {"id": "D", "text": "Chloroplast"},
+        ],
+        correct_option_id="A",
+        explanation="Mitochondria produce ATP.",
+    )
+
+    q_exact_dup = LLMQuizQuestion(
+        question_text="WHAT IS THE POWERHOUSE OF THE CELL?!?!",
+        options=[
+            {"id": "A", "text": "Mitochondria"},
+            {"id": "B", "text": "Nucleus"},
+            {"id": "C", "text": "Ribosome"},
+            {"id": "D", "text": "Chloroplast"},
+        ],
+        correct_option_id="A",
+        explanation="Same concept.",
+    )
+    assert QuizGeneratorService._is_duplicate_question(q_exact_dup, [q_base]) is True
+
+    # 3. Test high overlap / paraphrased duplicate
+    q_paraphrase = LLMQuizQuestion(
+        question_text="Which organelle is considered the powerhouse of the cell?",
+        options=[
+            {"id": "A", "text": "Mitochondria"},
+            {"id": "B", "text": "Nucleus"},
+            {"id": "C", "text": "Ribosome"},
+            {"id": "D", "text": "Chloroplast"},
+        ],
+        correct_option_id="A",
+        explanation="Mitochondria generates cellular energy.",
+    )
+    assert QuizGeneratorService._is_duplicate_question(q_paraphrase, [q_base]) is True
+
+    # 4. Test distinct question is NOT flagged as duplicate
+    q_distinct = LLMQuizQuestion(
+        question_text="Which organelle synthesizes proteins in the cytoplasm?",
+        options=[
+            {"id": "A", "text": "Ribosome"},
+            {"id": "B", "text": "Golgi apparatus"},
+            {"id": "C", "text": "Lysosome"},
+            {"id": "D", "text": "Vacuole"},
+        ],
+        correct_option_id="A",
+        explanation="Ribosomes translate mRNA into polypeptide chains.",
+    )
+    assert QuizGeneratorService._is_duplicate_question(q_distinct, [q_base]) is False
+
+
+@pytest.mark.asyncio
+async def test_quiz_generator_concurrent_large_batch():
+    """
+    Verifies that _generate_all_questions partitions large question requests (e.g. 150 questions)
+    into concurrent batches, correctly gathers them, and returns target questions.
+    """
+    call_count = 0
+
+    async def mock_generate_batch(system_instruction: str, batch_prompt: str):
+        nonlocal call_count
+        call_count += 1
+        # Extract requested batch count from prompt
+        m = re.search(r"REQUIRED QUESTIONS IN THIS BATCH: (\d+)", batch_prompt)
+        count = int(m.group(1)) if m else 30
+        questions = []
+        for i in range(count):
+            q_id = f"batch_{call_count}_q_{i}"
+            unique_concept = f"ConceptTheta_{call_count}_{i} ProtocolVariant_{call_count}_{i}"
+            questions.append(
+                LLMQuizQuestion(
+                    question_text=f"How does {unique_concept} resolve consistency boundary condition {i} in distributed node topology {call_count}?",
+                    options=[
+                        LLMQuizOption(id="A", text=f"Correct invariant for {unique_concept}"),
+                        LLMQuizOption(id="B", text=f"Incorrect assumption for {unique_concept}"),
+                        LLMQuizOption(id="C", text=f"Secondary parameter for {unique_concept}"),
+                        LLMQuizOption(id="D", text=f"Invalid boundary for {unique_concept}"),
+                    ],
+                    correct_option_id="A",
+                    explanation=f"Detailed theoretical explanation for {unique_concept}.",
+                    difficulty="medium",
+                    topic="Distributed Systems",
+                    estimated_seconds=60,
+                )
+            )
+        return questions
+
+    payload = CreateQuizRequest(
+        name="Large Scale Test",
+        prompt="Distributed Systems Architecture",
+        max_questions=150,
+        difficulty=QuizDifficulty.MEDIUM,
+    )
+
+    with patch.object(QuizGeneratorService, "_generate_batch", side_effect=mock_generate_batch):
+        questions = await QuizGeneratorService._generate_all_questions(
+            target_questions=150,
+            payload=payload,
+            language_val="English",
+            diff_val="medium",
+            grade_val="General",
+            curriculum_val="Standard Academic",
+            context_str="Test Context",
+        )
+
+        assert len(questions) == 150
+        assert call_count >= 5  # Verified that it partitioned into 5 concurrent batches!
+
+
+@pytest.mark.asyncio
+async def test_modular_quiz_architecture():
+    """
+    Verifies that the modular quiz services function correctly:
+    1. QuizPromptBuilder constructs targeted instructions and batch prompts
+    2. QuizDeduplicator correctly normalizes and detects duplicates
+    3. Global semaphore controls concurrency
+    """
+    from app.agents.quiz_agent.services.quiz_prompt_builder import QuizPromptBuilder
+    from app.agents.quiz_agent.services.quiz_deduplicator import QuizDeduplicator
+    from app.agents.quiz_agent.services.quiz_generator_service import get_global_quiz_semaphore
+    from app.agents.quiz_agent.schemas import LLMQuizQuestion, LLMQuizOption
+
+    # 1. Test QuizPromptBuilder
+    sys_inst = QuizPromptBuilder.build_system_instruction(
+        language_val="English",
+        diff_val="hard",
+        curriculum_val="AP Biology",
+        grade_val="Grade 12",
+    )
+    assert "AP Biology" in sys_inst
+    assert "HARD" in sys_inst
+
+    batch_prompt = QuizPromptBuilder.build_batch_prompt(
+        prompt="Cellular Respiration",
+        language_val="English",
+        diff_val="hard",
+        grade_val="Grade 12",
+        curriculum_val="AP Biology",
+        count=30,
+        batch_idx=0,
+        num_batches=5,
+        context_str="Sample context",
+    )
+    assert "THEMATIC FOCUS CLUSTER (1/5)" in batch_prompt
+    assert "Cellular Respiration" in batch_prompt
+
+    topup_prompt = QuizPromptBuilder.build_topup_prompt(
+        prompt="Cellular Respiration",
+        language_val="English",
+        diff_val="hard",
+        grade_val="Grade 12",
+        curriculum_val="AP Biology",
+        deficit=5,
+        context_str="Sample context",
+        recent_stems=["What is ATP synthase?"],
+    )
+    assert "REQUIRED QUESTIONS IN THIS BATCH: 5" in topup_prompt
+    assert "What is ATP synthase?" in topup_prompt
+
+    # 2. Test QuizDeduplicator
+    stem = "Explain the function of  $E = mc^2$  in relativity??"
+    assert QuizDeduplicator.normalize_question_stem(stem) == "explain the function of e mc2 in relativity"
+
+    q1 = LLMQuizQuestion(
+        question_text="What is the role of ribosomes in protein synthesis?",
+        options=[
+            {"id": "A", "text": "Synthesize proteins"},
+            {"id": "B", "text": "Store DNA"},
+            {"id": "C", "text": "Breakdown waste"},
+            {"id": "D", "text": "Produce ATP"},
+        ],
+        correct_option_id="A",
+    )
+    q2 = LLMQuizQuestion(
+        question_text="what is the role of ribosomes in protein synthesis???",
+        options=[
+            {"id": "A", "text": "Synthesize proteins"},
+            {"id": "B", "text": "Store DNA"},
+            {"id": "C", "text": "Breakdown waste"},
+            {"id": "D", "text": "Produce ATP"},
+        ],
+        correct_option_id="A",
+    )
+    assert QuizDeduplicator.is_duplicate_question(q2, [q1]) is True
+
+    # 3. Test Global Semaphore
+    sem = get_global_quiz_semaphore()
+    assert isinstance(sem, asyncio.Semaphore)
+
+
+@pytest.mark.asyncio
+async def test_fast_lane_vs_bulk_lane_isolation():
+    """
+    Verifies that quizzes <= 25 questions use the Fast Lane (1 single immediate batch)
+    and never block on the bulk queue.
+    """
+    from app.agents.quiz_agent.services.quiz_generator_service import (
+        QuizGeneratorService,
+        get_fast_lane_semaphore,
+        get_global_quiz_semaphore,
+    )
+
+    fast_sem = get_fast_lane_semaphore()
+    assert isinstance(fast_sem, asyncio.Semaphore)
+
+    call_count = 0
+
+    async def mock_batch(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        questions_data = [
+            ("Which cellular organelle is responsible for producing ATP via oxidative phosphorylation?", "Mitochondria"),
+            ("Identify the structure in plant cells that facilitates photosynthesis.", "Chloroplast"),
+            ("What multi-protein complex translates messenger RNA into peptide chains?", "Ribosome"),
+            ("Where is genomic DNA sequestered within a eukaryotic cell?", "Nucleus"),
+            ("Which membrane network synthesizes phospholipids and steroid hormones?", "Endoplasmic reticulum"),
+            ("How does the Golgi apparatus process newly synthesized glycoproteins?", "Vesicular sorting"),
+            ("Explain how hydrolytic enzymes function within lysosomes.", "Acidic degradation"),
+            ("Describe the metabolic role of peroxisomes in hydrogen peroxide catabolism.", "Fatty acid oxidation"),
+            ("What provides mechanical structural stability to the cytoplasmic matrix?", "Cytoskeleton"),
+            ("Discuss how plant central vacuoles maintain hydrostatic turgor pressure.", "Osmotic fluid regulation"),
+        ]
+        return [
+            LLMQuizQuestion(
+                question_text=q_text,
+                options=[
+                    LLMQuizOption(id="A", text=ans),
+                    LLMQuizOption(id="B", text=f"Incorrect distractor 1 for {ans}"),
+                    LLMQuizOption(id="C", text=f"Incorrect distractor 2 for {ans}"),
+                    LLMQuizOption(id="D", text=f"Incorrect distractor 3 for {ans}"),
+                ],
+                correct_option_id="A",
+                difficulty="medium",
+                topic="Biology",
+                estimated_seconds=60,
+            )
+            for q_text, ans in questions_data
+        ]
+
+    payload = CreateQuizRequest(
+        name="Fast Quiz",
+        prompt="Cell Biology",
+        max_questions=10,
+        difficulty=QuizDifficulty.MEDIUM,
+    )
+
+    with patch.object(QuizGeneratorService, "_generate_batch", side_effect=mock_batch):
+        questions = await QuizGeneratorService._generate_all_questions(
+            target_questions=10,
+            payload=payload,
+            language_val="English",
+            diff_val="medium",
+            grade_val="General",
+            curriculum_val="Standard Academic",
+            context_str="Test",
+        )
+        assert len(questions) == 10
+        # Verified: Fast Lane only used exactly 1 single batch call!
+        assert call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_continue_quiz_generation():
+    """
+    Verifies that continue_quiz appends missing questions when current questions < max_questions.
+    """
+    from app.agents.quiz_agent.services.quiz_service import QuizService
+
+    user_id = uuid.uuid4()
+    project_id = uuid.uuid4()
+    quiz_id = uuid.uuid4()
+
+    mock_quiz = ProjectQuiz(
+        id=quiz_id,
+        user_id=user_id,
+        project_id=project_id,
+        title="Incomplete Quiz",
+        prompt="Biology",
+        difficulty=QuizDifficulty.MEDIUM,
+        max_questions=150,
+        status=QuizStatus.READY,
+    )
+    # Simulate 143 existing questions
+    mock_quiz.questions = [
+        QuizQuestion(
+            id=uuid.uuid4(),
+            quiz_id=quiz_id,
+            question_order=i,
+            question_text=f"Question {i}",
+            options=[{"id": "A", "text": "Ans"}],
+            correct_option_id="A",
+            explanation="Exp",
+        )
+        for i in range(1, 144)
+    ]
+
+    mock_db = AsyncMock(spec=AsyncSession)
+    bg = BackgroundTasks()
+
+    with patch("app.agents.quiz_agent.services.quiz_access_service.QuizAccessService.verify_project_access", return_value=None):
+        with patch("app.agents.quiz_agent.services.quiz_access_service.QuizAccessService.get_user_quiz", return_value=mock_quiz):
+            resp = await QuizService.continue_quiz(
+                db=mock_db,
+                project_id=project_id,
+                quiz_id=quiz_id,
+                user_id=user_id,
+                background_tasks=bg,
+            )
+
+            assert resp.id == quiz_id
+            assert resp.status == QuizStatus.GENERATING
+            assert len(bg.tasks) == 1
+            # Check deficit calculation: 150 - 143 = 7
+            task = bg.tasks[0]
+            assert task.func == QuizGeneratorService.continue_quiz_generation_async
+            assert task.args == (quiz_id, project_id, user_id, 7)
+
+
 
 
 

@@ -139,3 +139,18 @@ class AdminNotificationTypeFilter(str, Enum):
     SUPPORT_INQUIRY = "support_inquiry"
     GENERAL = "general"
 
+
+class HelpReportCategory(str, Enum):
+    BUG_REPORT = "bug_report"
+    ACCOUNT_ISSUE = "account_issue"
+    FEATURE_REQUEST = "feature_request"
+    GENERAL_INQUIRY = "general_inquiry"
+    ABUSE_REPORT = "abuse_report"
+
+
+class PricingPlanCategory(str, Enum):
+    USERS = "users"
+    ORG = "org"
+
+
+

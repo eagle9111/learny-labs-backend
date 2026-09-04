@@ -1,4 +1,4 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class VoiceOption(BaseModel):
     value: str
@@ -9,9 +9,9 @@ class VoicesResponse(BaseModel):
     voices: list[VoiceOption]
 
 class TTSSynthesizeRequest(BaseModel):
-    text: str
-    language_code: str = "en-US"
-    voice_id: str | None = None
+    text: str = Field(..., min_length=1, max_length=1500, description="Synthesized text with strict length boundary")
+    language_code: str = Field(default="en-US", max_length=10)
+    voice_id: str | None = Field(default=None, max_length=50)
 
 class TTSSynthesizeResponse(BaseModel):
     audio_base64: str

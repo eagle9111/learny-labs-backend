@@ -198,6 +198,27 @@ async def retry_project_quiz(
     )
 
 
+@router.post("/{project_id}/quizzes/{quiz_id}/continue", response_model=QuizSummaryResponse)
+async def continue_project_quiz(
+    project_id: UUID,
+    quiz_id: UUID,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Continues generating questions when existing question count is less than max_questions (e.g. 143 < 150).
+    Appends the missing questions seamlessly in the background without affecting existing questions.
+    """
+    return await QuizService.continue_quiz(
+        db=db,
+        project_id=project_id,
+        quiz_id=quiz_id,
+        user_id=cast(UUID, current_user.id),
+        background_tasks=background_tasks,
+    )
+
+
 @router.post("/{project_id}/quizzes/hardcore/pool", response_model=HardcoreQuizSessionResponse)
 async def get_hardcore_quiz_pool(
     project_id: UUID,

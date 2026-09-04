@@ -31,9 +31,9 @@ class CreateQuizRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1000, description="Focus topic or concepts to cover")
     max_questions: int = Field(default=10, ge=10, le=200, description="Total number of questions to generate (10 to 200)")
     difficulty: QuizDifficulty = Field(default=QuizDifficulty.MEDIUM, description="Difficulty level")
-    curriculum: Optional[str] = Field(default=None, description="Academic curriculum")
-    language: Optional[str] = Field(default=None, description="Quiz language")
-    grade_level: Optional[str] = Field(default=None, description="Target grade or academic level")
+    curriculum: Optional[str] = Field(default=None, max_length=100, description="Academic curriculum")
+    language: Optional[str] = Field(default=None, max_length=50, description="Quiz language")
+    grade_level: Optional[str] = Field(default=None, max_length=100, description="Target grade or academic level")
     session_id: Optional[UUID] = Field(default=None, description="Optional single session context (maximum 1 session)")
     document_ids: Optional[List[UUID]] = Field(default=None, max_length=1, description="Optional document id for grounding (maximum 1 document)")
 

@@ -111,17 +111,15 @@ settings = get_settings()
 from contextlib import asynccontextmanager
 from app.db.connection import SessionLocal, engine, Base
 from app.shared.services.country_service import seed_curriculum_options
-from app.shared.services.pricing_service import seed_default_pricing_plans_if_empty
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure all tables exist
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    # Seed curriculum options and default pricing plans if empty on startup
+    # Seed curriculum options if empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
-        await seed_default_pricing_plans_if_empty(db)
         
     yield
 
@@ -140,15 +138,30 @@ def rate_limit_handler(request: Request, exc: RateLimitExceeded):
 # 1. Distributed Tracing (Correlation ID) Middleware
 app.add_middleware(CorrelationIdMiddleware)
 
-# 2. Request Body Limit Middleware (prevents DoS via oversized JSON payloads)
+# 2. Defensive HTTP Security Headers Middleware (HSTS, nosniff, DENY framing)
+from app.core.security_headers_middleware import SecurityHeadersMiddleware
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 3. Request Body Limit Middleware (prevents DoS via oversized JSON payloads)
 from app.core.body_limit_middleware import RequestBodyLimitMiddleware
 app.add_middleware(RequestBodyLimitMiddleware)
 
-# 3. CSRF Protection Middleware (custom header check for state-changing requests)
+# 4. CSRF Protection Middleware (custom header check for state-changing requests)
 from app.core.csrf_middleware import CSRFHeaderMiddleware
 app.add_middleware(CSRFHeaderMiddleware)
 
-# 4. Global CORS Middleware (Outer wrapper for React Frontend connection - MUST BE ADDED LAST)
+# 5. GZip Compression Middleware (Compresses API responses >= 1000 bytes to cut transfer latency)
+from fastapi.middleware.gzip import GZipMiddleware
+app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+# 6. Global CORS Middleware (Outer wrapper for React Frontend connection - MUST BE ADDED LAST)
+# In production, require strict HTTPS origins for learny-labs.com and subdomains.
+cors_origin_regex = (
+    r"^https://([a-zA-Z0-9-]+\.)?learny-labs\.com$"
+    if settings.ENVIRONMENT.lower() == "production"
+    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com)(:\d+)?$"
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -156,15 +169,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
-    allow_origin_regex=r"https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com)(:\d+)?",
+    allow_origin_regex=cors_origin_regex,
 )
 
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
+app.include_router(support.router, prefix="/api/v1/support", tags=["support"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
 app.include_router(pricing.router, prefix="/api/v1/pricing", tags=["pricing"])
 app.include_router(organization.router, prefix="/api/v1", tags=["organization"])

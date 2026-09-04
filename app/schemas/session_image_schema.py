@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from uuid import UUID
 from datetime import datetime
 from typing import Optional
@@ -15,7 +15,7 @@ class SessionImageResponse(BaseModel):
 
 
 class DeleteBatchImagesRequest(BaseModel):
-    image_ids: list[UUID]
+    image_ids: list[UUID] = Field(..., max_length=100)
 
 
 class PaginatedSessionImagesResponse(BaseModel):

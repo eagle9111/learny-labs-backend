@@ -35,6 +35,23 @@ def get_real_ip(request: Request) -> str:
 
     return "127.0.0.1"
 
+def get_user_or_ip(request: Request) -> str:
+    """
+    Extracts authenticated user token key so students in the same school/Wi-Fi
+    do not share or exhaust rate limits. Falls back to real client IP for unauthenticated routes.
+    """
+    auth = request.headers.get("Authorization")
+    if auth and auth.startswith("Bearer "):
+        token_segment = auth.strip()[-24:]
+        return f"auth:{token_segment}"
+
+    cookie = request.cookies.get("access_token")
+    if cookie:
+        cookie_segment = cookie.strip()[-24:]
+        return f"cookie:{cookie_segment}"
+
+    return get_real_ip(request)
+
 storage_uri = os.getenv("REDIS_URL") or os.getenv("RATELIMIT_STORAGE_URI") or "memory://"
-limiter = Limiter(key_func=get_real_ip, storage_uri=storage_uri)
+limiter = Limiter(key_func=get_user_or_ip, storage_uri=storage_uri)
 

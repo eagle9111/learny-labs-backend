@@ -43,11 +43,17 @@ router = APIRouter()
 settings = get_settings()
 
 
-def _cookie_params() -> dict:
-    """Returns consistent cookie parameters for set and delete operations."""
+def _cookie_params(request: Request | None = None) -> dict:
+    """Returns consistent cookie parameters for set and delete operations with strict Secure flag enforcement."""
+    is_dev = settings.ENVIRONMENT.lower() == "development"
+    is_https = request is not None and (
+        request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    )
+    enforce_secure = not is_dev or is_https
+
     params: dict = {
         "httponly": True,
-        "secure": settings.ENVIRONMENT.lower() == "production",
+        "secure": enforce_secure,
         "samesite": "lax",
         "path": "/",
     }
@@ -58,11 +64,11 @@ def _cookie_params() -> dict:
 
 
 def set_auth_cookies(request: Request, response: Response, access_token: str, refresh_token: str):
-    params = _cookie_params()
+    params = _cookie_params(request)
     response.set_cookie(
         key="access_token",
         value=access_token,
-        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
         **params,
     )
     response.set_cookie(
@@ -164,7 +170,7 @@ async def update_org_profile(
     return updated_user
 
 @router.post("/refresh", response_model=LoginResponse)
-@limiter.limit("10/minute")
+@limiter.limit("60/minute")
 async def refresh_token(
     request: Request,
     response: Response,
@@ -220,17 +226,41 @@ async def refresh_token(
 
 
 @router.post("/logout")
-@limiter.limit("10/minute")
-async def logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
-    # Blocklist the current refresh token so it can never be reused
-    token = request.cookies.get("refresh_token")
-    if token:
-        token_hash = _hash_token(token)
-        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
-        existing = result.scalars().first()
-        if not existing:
-            db.add(TokenBlocklist(jti=token_hash))
-            await db.commit()
+@limiter.limit("60/minute")
+async def logout(
+    request: Request,
+    response: Response,
+    body: RefreshTokenRequest | None = None,
+    db: AsyncSession = Depends(get_db)
+):
+    tokens_to_block = []
+    
+    # 1. Access token from Authorization header
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        tokens_to_block.append(auth_header.split(" ", 1)[1].strip())
+
+    # 2. Access and refresh tokens from cookies
+    access_cookie = request.cookies.get("access_token")
+    if access_cookie:
+        tokens_to_block.append(access_cookie)
+
+    refresh_cookie = request.cookies.get("refresh_token")
+    if refresh_cookie:
+        tokens_to_block.append(refresh_cookie)
+
+    # 3. Refresh token from body
+    if body and body.refresh_token:
+        tokens_to_block.append(body.refresh_token)
+
+    for tok in tokens_to_block:
+        if tok:
+            t_hash = _hash_token(tok)
+            result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
+            if not result.scalars().first():
+                db.add(TokenBlocklist(jti=t_hash))
+    
+    await db.commit()
 
     # Delete cookies with matching attributes
     params = _cookie_params()
@@ -287,59 +317,21 @@ async def get_token_budget(
 
 
 @router.post("/contact-support")
-@limiter.limit("5/minute")
+@limiter.limit("2/minute;6/hour;20/day")
 async def contact_support(
     request: Request,
     data: ContactSupportRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    from app.shared.services.email_service import send_support_inquiry_email
-    from app.shared.services.notification_service import create_notification
-    from app.common.enums import NotificationType
-    from app.models.user import User
-    from app.models.organization import Organization
-
-    user_email = data.email.strip().lower()
-    subject = data.subject.strip()
-    msg = data.message.strip()
-
-    # Look up user or organization if exists
-    user_res = await db.execute(select(User).filter(User.email == user_email))
-    user_obj = user_res.scalars().first()
-    
-    sender_user_id = user_obj.id if user_obj else None
-    org_id = user_obj.organization_id if user_obj and user_obj.organization_id else None
-    if not org_id:
-        org_res = await db.execute(select(Organization).filter(Organization.verification_email == user_email))
-        org_obj = org_res.scalars().first()
-        if org_obj:
-            org_id = org_obj.id
-
-    # Create notification record in database
-    await create_notification(
+    from app.shared.services.support_service import submit_help_report
+    return await submit_help_report(
         db=db,
-        type=NotificationType.SUPPORT_INQUIRY,
-        title=f"Support Inquiry: {subject}",
-        message=msg,
-        data={
-            "sender_email": user_email,
-            "subject": subject,
-            "from_user_email": user_email,
-        },
-        sender_user_id=sender_user_id,
-        organization_id=org_id,
+        email=data.email,
+        subject=data.subject,
+        message=data.message,
+        honeypot=data.honeypot,
     )
 
-    try:
-        await send_support_inquiry_email(
-            from_user_email=user_email,
-            inquiry_subject=subject,
-            message=msg,
-        )
-    except Exception:
-        pass
-
-    return {"message": "Support request submitted successfully"}
 
 
 @router.get("/notifications")

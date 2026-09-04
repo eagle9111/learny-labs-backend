@@ -83,10 +83,10 @@ class AdminOrgLimitUpdateRequest(BaseModel):
 
 
 class AdminOrgRejectRequest(BaseModel):
-    reason: Optional[str] = Field(None, description="Optional explanation for rejection")
+    reason: Optional[str] = Field(None, max_length=1000, description="Optional explanation for rejection")
 
 
 class AdminOrgStudentUpdateRequest(BaseModel):
-    full_name: Optional[str] = None
+    full_name: Optional[str] = Field(None, min_length=1, max_length=100)
     is_active: Optional[bool] = None
 
