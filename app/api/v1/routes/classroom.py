@@ -164,7 +164,7 @@ async def stream_classroom_chat_interaction(
     )
 
 @router.post("/{session_id}/idle_ping")
-@limiter.limit("100/minute")
+@limiter.limit("20/minute")
 async def trigger_proactive_idle_ping(
     session_id: str,
     request: Request,

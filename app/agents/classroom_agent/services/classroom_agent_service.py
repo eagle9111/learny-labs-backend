@@ -2,6 +2,7 @@ import logging
 import asyncio
 import re
 import uuid
+import time
 from typing import AsyncGenerator, Any, cast
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,7 @@ from app.agents.classroom_agent.services.pre_processing.user_input_study import 
 from app.agents.classroom_agent.services.streaming.tts_chunker import extract_tts_text_chunks, process_tts_chunk, clean_text_for_tts
 from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse
 from app.shared.services.tts_service import tts_service
+from app.shared.services.cache_service import cache_service
 from app.agents.classroom_agent.tools.tool_registry import route_tool_call
 from app.agents.classroom_agent.services.post_processing.turn_finalizer import finalize_turn
 from app.db.connection import SessionLocal as AsyncSessionLocal
@@ -174,8 +176,6 @@ def _tools_to_definitions(tools: list | None) -> list[ToolDefinition] | None:
     return defs if defs else None
 
 class ClassroomAgentService:
-    _active_users: dict[str, str] = {}
-
     async def generate_classroom_stream_response(
         self,
         session_id: str,
@@ -192,8 +192,9 @@ class ClassroomAgentService:
         """
         turn_id = str(uuid.uuid4())
         if user_id:
-            self._active_users[user_id] = turn_id
+            await cache_service.set_active_turn(user_id, turn_id)
 
+        last_supersede_check = time.monotonic()
         try:
             async for chunk in self._do_generate_stream(
                 session_id=session_id,
@@ -203,15 +204,21 @@ class ClassroomAgentService:
                 db=db,
                 gender=gender
             ):
-                if user_id and self._active_users.get(user_id) != turn_id:
-                    logger.info(f"[ClassroomAgentService] Turn {turn_id} for user {user_id} superseded by new request.")
-                    break
+                if user_id:
+                    now = time.monotonic()
+                    # Check supersession every 500ms to avoid overwhelming Redis/memory while staying responsive
+                    if now - last_supersede_check >= 0.5:
+                        last_supersede_check = now
+                        active_turn = await cache_service.get_active_turn(user_id)
+                        if active_turn and active_turn != turn_id:
+                            logger.info(f"[ClassroomAgentService] Turn {turn_id} for user {user_id} superseded by new request.")
+                            break
                 yield chunk
         except asyncio.CancelledError:
             logger.info(f"[ClassroomAgentService] Client disconnected for session {session_id[:8]}... Stream cancelled cleanly.")
         finally:
-            if user_id and self._active_users.get(user_id) == turn_id:
-                self._active_users.pop(user_id, None)
+            if user_id:
+                await cache_service.clear_active_turn(user_id, turn_id)
 
     async def _do_generate_stream(
         self,

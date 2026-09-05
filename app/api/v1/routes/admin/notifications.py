@@ -13,6 +13,9 @@ from app.schemas.notification_schema import (
     NotificationReplyRequest,
     NotificationStatusUpdateRequest,
     AdminSendMessageRequest,
+    AdminSentNotificationItem,
+    AdminSentNotificationListResponse,
+    AdminUpdateSentNotificationRequest,
 )
 from app.shared.services.notification_service import (
     list_admin_notifications,
@@ -21,6 +24,8 @@ from app.shared.services.notification_service import (
     update_notification_status,
     delete_admin_notification,
     admin_send_message,
+    list_admin_sent_notifications,
+    admin_update_sent_notification,
 )
 from app.core.rate_limiter import limiter
 
@@ -42,6 +47,40 @@ async def get_admin_notifications(
     """List all user-sent notifications in admin inbox."""
     return await list_admin_notifications(
         db=db, search=search, status_filter=status, type_filter=type, page=page, page_size=page_size,
+    )
+
+
+@router.get("/sent", response_model=AdminSentNotificationListResponse)
+@limiter.limit("60/minute")
+async def get_sent_notifications(
+    request: Request,
+    search: Optional[str] = Query(None),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(15, ge=1, le=100),
+    db: AsyncSession = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """List all notifications sent/posted by admins."""
+    return await list_admin_sent_notifications(
+        db=db, search=search, page=page, page_size=page_size
+    )
+
+
+@router.patch("/sent/{notification_id}", response_model=AdminSentNotificationItem)
+@limiter.limit("30/minute")
+async def update_sent_notification(
+    request: Request,
+    notification_id: uuid.UUID,
+    body: AdminUpdateSentNotificationRequest,
+    db: AsyncSession = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Edit a sent announcement/notification."""
+    return await admin_update_sent_notification(
+        db=db,
+        notification_id=notification_id,
+        title=body.title,
+        message=body.message,
     )
 
 

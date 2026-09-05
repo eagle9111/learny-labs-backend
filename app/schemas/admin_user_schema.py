@@ -17,6 +17,8 @@ class AdminUserListItem(BaseModel):
     owned_organization_name: Optional[str] = None
     sessions_count: int = 0
     quizzes_count: int = 0
+    daily_tokens_consumed_today: int = 0
+    total_tokens_consumed: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -46,6 +48,7 @@ class AdminUserDetailsResponse(BaseModel):
     projects_count: int = 0
     quizzes_count: int = 0
     daily_tokens_consumed_today: int = 0
+    total_tokens_consumed: int = 0
     learning_style: Optional[str] = None
     preferred_pace: Optional[str] = None
     teaching_approach: Optional[str] = None

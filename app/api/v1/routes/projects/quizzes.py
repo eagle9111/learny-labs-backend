@@ -1,6 +1,7 @@
 from typing import List, Dict, Any, cast
 from uuid import UUID
-from fastapi import APIRouter, Depends, BackgroundTasks, status
+from fastapi import APIRouter, Depends, BackgroundTasks, status, Request
+from app.core.rate_limiter import limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.connection import get_db
@@ -28,7 +29,9 @@ router = APIRouter()
 
 
 @router.get("/{project_id}/quizzes/options", response_model=QuizOptionsResponse)
+@limiter.limit("30/minute")
 async def get_quiz_options(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -65,7 +68,9 @@ async def create_project_quiz(
 
 
 @router.get("/{project_id}/quizzes", response_model=List[QuizSummaryResponse])
+@limiter.limit("30/minute")
 async def list_project_quizzes(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -81,7 +86,9 @@ async def list_project_quizzes(
 
 
 @router.get("/{project_id}/quizzes/{quiz_id}/take", response_model=QuizTakeResponse)
+@limiter.limit("20/minute")
 async def get_quiz_for_taking(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     db: AsyncSession = Depends(get_db),
@@ -101,7 +108,9 @@ async def get_quiz_for_taking(
 
 @router.patch("/{project_id}/quizzes/{quiz_id}/progress")
 @router.post("/{project_id}/quizzes/{quiz_id}/progress")
+@limiter.limit("60/minute")
 async def save_quiz_progress(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     payload: SaveQuizProgressRequest,
@@ -121,7 +130,9 @@ async def save_quiz_progress(
 
 
 @router.post("/{project_id}/quizzes/{quiz_id}/submit", response_model=QuizSubmissionResultResponse)
+@limiter.limit("10/minute")
 async def submit_quiz_answers(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     submission: QuizSubmitRequest,
@@ -143,7 +154,9 @@ async def submit_quiz_answers(
 
 
 @router.get("/{project_id}/quizzes/{quiz_id}", response_model=QuizResponse)
+@limiter.limit("30/minute")
 async def get_project_quiz_details(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     db: AsyncSession = Depends(get_db),
@@ -161,7 +174,9 @@ async def get_project_quiz_details(
 
 
 @router.delete("/{project_id}/quizzes/{quiz_id}", status_code=status.HTTP_200_OK)
+@limiter.limit("10/minute")
 async def delete_project_quiz(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     db: AsyncSession = Depends(get_db),
@@ -179,7 +194,9 @@ async def delete_project_quiz(
 
 
 @router.post("/{project_id}/quizzes/{quiz_id}/retry", response_model=QuizSummaryResponse)
+@limiter.limit("5/minute")
 async def retry_project_quiz(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     background_tasks: BackgroundTasks,
@@ -199,7 +216,9 @@ async def retry_project_quiz(
 
 
 @router.post("/{project_id}/quizzes/{quiz_id}/continue", response_model=QuizSummaryResponse)
+@limiter.limit("5/minute")
 async def continue_project_quiz(
+    request: Request,
     project_id: UUID,
     quiz_id: UUID,
     background_tasks: BackgroundTasks,
@@ -220,7 +239,9 @@ async def continue_project_quiz(
 
 
 @router.post("/{project_id}/quizzes/hardcore/pool", response_model=HardcoreQuizSessionResponse)
+@limiter.limit("10/minute")
 async def get_hardcore_quiz_pool(
+    request: Request,
     project_id: UUID,
     payload: HardcoreQuizLaunchRequest,
     db: AsyncSession = Depends(get_db),
@@ -239,7 +260,9 @@ async def get_hardcore_quiz_pool(
 
 
 @router.post("/{project_id}/quizzes/hardcore/grade", response_model=HardcoreQuizResultResponse)
+@limiter.limit("10/minute")
 async def grade_hardcore_quiz(
+    request: Request,
     project_id: UUID,
     submission: HardcoreQuizSubmitRequest,
     db: AsyncSession = Depends(get_db),

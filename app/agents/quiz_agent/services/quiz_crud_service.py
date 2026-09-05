@@ -63,6 +63,22 @@ class QuizCrudService:
         # 1. Verify project ownership
         project = await QuizAccessService.verify_project_access(db, project_id, user_id)
 
+        # 1.5. Per-user concurrent quiz generation cap (prevents semaphore exhaustion)
+        MAX_CONCURRENT_GENERATING = 2
+        from sqlalchemy import func as sa_func
+        generating_count_result = await db.execute(
+            select(sa_func.count(ProjectQuiz.id)).filter(
+                ProjectQuiz.user_id == user_id,
+                ProjectQuiz.status == QuizStatus.GENERATING,
+            )
+        )
+        generating_count = generating_count_result.scalar() or 0
+        if generating_count >= MAX_CONCURRENT_GENERATING:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"You already have {generating_count} quiz(es) generating. Please wait for them to finish before creating another.",
+            )
+
         # 2. Validate question boundaries
         if payload.max_questions < 10 or payload.max_questions > 200:
             raise HTTPException(

@@ -30,7 +30,9 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 @router.get("/options")
+@limiter.limit("30/minute")
 async def get_session_options(
+    request: Request,
     db: AsyncSession = Depends(get_db)
 ):
     curriculums = await get_db_curriculum_options(db)

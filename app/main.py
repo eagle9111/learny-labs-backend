@@ -65,7 +65,7 @@ LOGGING_CONFIG = {
         'app': {
             'handlers': ['console'],
             'level': 'INFO',
-            'propagate': True,
+            'propagate': False,
         },
         'uvicorn': {
             'handlers': ['console'],
@@ -111,17 +111,26 @@ settings = get_settings()
 from contextlib import asynccontextmanager
 from app.db.connection import SessionLocal, engine, Base
 from app.shared.services.country_service import seed_curriculum_options
+from app.shared.services.pricing_service import seed_default_pricing_plans_if_empty
+from app.shared.services.admin_auth_service import seed_default_admin_if_empty
+
+from app.shared.services.cache_service import cache_service
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Ensure all tables exist
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-    # Seed curriculum options if empty on startup
+    # Seed curriculum options, pricing plans, and super admin if empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
+        await seed_default_pricing_plans_if_empty(db)
+        await seed_default_admin_if_empty(db)
         
     yield
+
+    # Cleanly close Redis connection pool on shutdown
+    await cache_service.close()
 
 from fastapi.responses import JSONResponse
 
@@ -159,7 +168,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 cors_origin_regex = (
     r"^https://([a-zA-Z0-9-]+\.)?learny-labs\.com$"
     if settings.ENVIRONMENT.lower() == "production"
-    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com)(:\d+)?$"
+    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me)(:\d+)?$"
 )
 
 app.add_middleware(

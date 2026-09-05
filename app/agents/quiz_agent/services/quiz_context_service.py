@@ -144,8 +144,10 @@ class QuizContextService:
                     try:
                         extracted, _ = await _extract_single_doc(d, query="", start_page=1, end_page=50)
                         if extracted and extracted.strip():
+                            logger.info(f"[QuizContextService] Successfully extracted {len(extracted)} chars from {d.filename} for DeepSeek grounding context")
                             doc_sections.append(f"--- SOURCE DOCUMENT: {d.filename} ---\n{extracted.strip()}")
                         else:
+                            logger.warning(f"[QuizContextService] Extracted empty content for {d.filename}")
                             doc_sections.append(f"--- SOURCE DOCUMENT: {d.filename} ---")
                     except Exception as doc_err:
                         logger.warning(f"[QuizContextService] Could not extract text for {d.filename}: {doc_err}")

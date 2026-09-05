@@ -1,7 +1,8 @@
 import uuid
 import logging
+import math
 from datetime import datetime, timezone, timedelta
-from typing import List, Optional
+from typing import List, Optional, TypedDict
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import text
@@ -18,14 +19,19 @@ from app.schemas.pricing_schema import (
 
 logger = logging.getLogger(__name__)
 
+CREDITS_PER_USD: int = 60
+MINUTES_PER_CREDIT: int = 1
+MCQS_PER_BATCH: int = 150
+CREDITS_PER_MCQ_BATCH: int = 25
+
 def calculate_estimates(credits: int) -> tuple[str, str]:
     """
     Computes human-friendly estimates for session time and MCQ questions based on credit count.
-    1 credit = 1 cent ($0.01).
-    $0.90 (90 credits) = 1 hour (60 minutes) live session.
-    $0.25 (25 credits) = 150 MCQ questions (6 MCQs per credit).
+    60 credits = $1.00 USD.
+    1 credit = 1 minute of live dashboard.
+    25 credits = 150 MCQ questions (6 MCQs per credit).
     """
-    total_minutes = int(round((credits * 60) / 90))
+    total_minutes = credits * MINUTES_PER_CREDIT
     hours = total_minutes // 60
     mins = total_minutes % 60
     
@@ -36,7 +42,7 @@ def calculate_estimates(credits: int) -> tuple[str, str]:
     else:
         session_time = f"~{hours} {'Hour' if hours == 1 else 'Hours'} {mins} Mins Live Session"
         
-    total_mcqs = credits * 6
+    total_mcqs = credits * (MCQS_PER_BATCH // CREDITS_PER_MCQ_BATCH)
     mcq_questions = f"~{total_mcqs:,} MCQ Questions"
     
     return session_time, mcq_questions
@@ -69,14 +75,43 @@ def get_volume_discount_percent(credits: int) -> int:
 def calculate_dynamic_price(credits: int) -> float:
     """
     Calculates dynamic price with subtle volume discount based on credit count.
-    Base rate: $0.01 per credit (100 credits = $1.00).
+    Base rate: 60 credits = $1.00 ($1.00 / 60 per credit).
     """
     if not credits or credits <= 0:
         return 0.0
     discount_pct = get_volume_discount_percent(credits)
-    base_price = credits * 0.01
+    base_price = credits / float(CREDITS_PER_USD)
     discounted = base_price * (1.0 - (discount_pct / 100.0))
     return round(discounted, 2)
+
+def calculate_mcq_credits(question_count: int) -> int:
+    """
+    Calculates the credits required for a given number of MCQ questions.
+    Each 150 MCQ questions cost 25 credits (6 MCQs per credit).
+    Rounds up to max credits (ceiling, no decimals, e.g. 1.4 -> 2).
+    """
+    if not question_count or question_count <= 0:
+        return 0
+    return math.ceil((question_count * CREDITS_PER_MCQ_BATCH) / MCQS_PER_BATCH)
+
+def calculate_dashboard_credits(minutes: float) -> int:
+    """
+    Calculates the credits required for live dashboard session minutes.
+    Each credit = 1 minute of live dashboard.
+    Rounds up to max credits (ceiling, no decimals, e.g. 1.4 -> 2).
+    """
+    if not minutes or minutes <= 0:
+        return 0
+    return math.ceil(minutes / float(MINUTES_PER_CREDIT))
+
+def calculate_credits_for_usd(amount_usd: float) -> int:
+    """
+    Calculates base credits for a given USD price (60 credits per $1.00).
+    Rounds up to whole credits.
+    """
+    if not amount_usd or amount_usd <= 0:
+        return 0
+    return math.ceil(amount_usd * CREDITS_PER_USD)
 
 def format_price(amount_usd: float) -> str:
     """Formats float price to clean string (e.g., $1.50, $12, $3.50)."""
@@ -404,9 +439,70 @@ async def validate_checkout_pricing(
         message="Price verified successfully."
     )
 
+
+class SeededPlanData(TypedDict):
+    name: str
+    credits: int
+    price_usd: float
+    category: str
+    badge_text: Optional[str]
+    display_order: int
+
+
+DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
+    {
+        "name": "Starter Pack",
+        "credits": 210,
+        "price_usd": 3.50,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": None,
+        "display_order": 100,
+    },
+    {
+        "name": "Basic Pack",
+        "credits": 380,
+        "price_usd": 6.00,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": "+20 BONUS",
+        "display_order": 200,
+    },
+    {
+        "name": "Student Pack",
+        "credits": 660,
+        "price_usd": 10.00,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": "POPULAR",
+        "display_order": 300,
+    },
+    {
+        "name": "Scholar Pack",
+        "credits": 1050,
+        "price_usd": 15.00,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": "+150 BONUS",
+        "display_order": 400,
+    },
+    {
+        "name": "Pro Pack",
+        "credits": 1500,
+        "price_usd": 20.00,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": "GREAT VALUE",
+        "display_order": 500,
+    },
+    {
+        "name": "Master Pack",
+        "credits": 2240,
+        "price_usd": 28.00,
+        "category": PricingPlanCategory.USERS.value,
+        "badge_text": "BEST VALUE",
+        "display_order": 600,
+    },
+]
+
 async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
     """
-    Ensures the category column is migrated if needed without inserting default pricing plans.
+    Ensures the category column is migrated and seeds the 6 agreed pricing plans if table is empty.
     """
     # Safe auto-migration for existing SQLite/PostgreSQL instances
     try:
@@ -414,6 +510,33 @@ async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
         await db.commit()
     except Exception as e:
         logger.debug(f"[Pricing] Migration column check: {e}")
+        await db.rollback()
+
+    try:
+        count_res = await db.execute(select(PricingPlan))
+        existing_plans = count_res.scalars().all()
+        if len(existing_plans) == 0:
+            logger.info("[Pricing] Seeding 6 default pricing plans...")
+            for plan_data in DEFAULT_SEEDED_PLANS:
+                s_time, mcq = calculate_estimates(int(plan_data["credits"]))
+                plan = PricingPlan(
+                    id=uuid.uuid4(),
+                    name=plan_data["name"],
+                    credits=plan_data["credits"],
+                    price_usd=plan_data["price_usd"],
+                    category=plan_data["category"],
+                    badge_text=plan_data["badge_text"],
+                    session_time_estimate=s_time,
+                    mcq_estimate=mcq,
+                    display_order=plan_data["display_order"],
+                    is_active=True,
+                    is_sale_active=False,
+                )
+                db.add(plan)
+            await db.commit()
+            logger.info(f"[Pricing] Successfully seeded {len(DEFAULT_SEEDED_PLANS)} default pricing plans.")
+    except Exception as e:
+        logger.error(f"[Pricing] Failed to seed default pricing plans: {e}")
         await db.rollback()
 
 

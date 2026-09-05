@@ -11,8 +11,8 @@ if "sqlite" in async_db_url:
 else:
     engine = create_async_engine(
         async_db_url,
-        pool_size=20,
-        max_overflow=30,
+        pool_size=25,
+        max_overflow=35,
         pool_timeout=30,
         pool_recycle=1800,
         pool_pre_ping=True,

@@ -73,10 +73,12 @@ async def list_admin_users(
     result = await db.execute(query)
     users = result.scalars().all()
 
-    # Pre-fetch counts for these users in single queries
+    # Pre-fetch counts and tokens for these users in single queries
     user_ids = [u.id for u in users]
     sessions_counts = {}
     quizzes_counts = {}
+    daily_tokens_counts = {}
+    total_tokens_counts = {}
 
     if user_ids:
         s_res = await db.execute(
@@ -94,6 +96,32 @@ async def list_admin_users(
         )
         for uid, count in q_res.all():
             quizzes_counts[uid] = count
+
+        today = func.current_date()
+        today_res = await db.execute(
+            select(UserDailyTokenUsage.user_id, func.coalesce(func.sum(UserDailyTokenUsage.used_tokens), 0))
+            .filter(UserDailyTokenUsage.user_id.in_(user_ids), UserDailyTokenUsage.date == today)
+            .group_by(UserDailyTokenUsage.user_id)
+        )
+        for uid, tok in today_res.all():
+            daily_tokens_counts[uid] = int(tok or 0)
+
+        usage_res = await db.execute(
+            select(UserDailyTokenUsage.user_id, func.coalesce(func.sum(UserDailyTokenUsage.used_tokens), 0))
+            .filter(UserDailyTokenUsage.user_id.in_(user_ids))
+            .group_by(UserDailyTokenUsage.user_id)
+        )
+        usage_map = {uid: int(tok or 0) for uid, tok in usage_res.all()}
+
+        sess_tok_res = await db.execute(
+            select(Session.user_id, func.coalesce(func.sum(Session.input_tokens + Session.output_tokens), 0))
+            .filter(Session.user_id.in_(user_ids))
+            .group_by(Session.user_id)
+        )
+        sess_tok_map = {uid: int(tok or 0) for uid, tok in sess_tok_res.all()}
+
+        for uid in user_ids:
+            total_tokens_counts[uid] = max(usage_map.get(uid, 0), sess_tok_map.get(uid, 0))
 
     items = []
     for u in users:
@@ -115,6 +143,8 @@ async def list_admin_users(
                 owned_organization_name=owned_org_name,
                 sessions_count=sessions_counts.get(u.id, 0),
                 quizzes_count=quizzes_counts.get(u.id, 0),
+                daily_tokens_consumed_today=daily_tokens_counts.get(u.id, 0),
+                total_tokens_consumed=total_tokens_counts.get(u.id, 0),
             )
         )
 
@@ -171,6 +201,23 @@ async def get_admin_user_details(db: AsyncSession, user_id: uuid.UUID) -> AdminU
     )
     daily_tokens = tokens_res.scalar() or 0
 
+    # Total lifetime tokens
+    tokens_total_res = await db.execute(
+        select(func.coalesce(func.sum(UserDailyTokenUsage.used_tokens), 0)).filter(
+            UserDailyTokenUsage.user_id == user_id
+        )
+    )
+    total_tokens_usage = tokens_total_res.scalar() or 0
+
+    session_tokens_res = await db.execute(
+        select(func.coalesce(func.sum(Session.input_tokens + Session.output_tokens), 0)).filter(
+            Session.user_id == user_id
+        )
+    )
+    total_session_tokens = session_tokens_res.scalar() or 0
+
+    total_tokens_consumed = max(int(total_tokens_usage), int(total_session_tokens))
+
     is_org_owner = user.role == OrgUserRole.ORG_OWNER
     owned_org_id = user.organization.id if user.organization else None
     owned_org_name = user.organization.org_name if user.organization else None
@@ -211,6 +258,7 @@ async def get_admin_user_details(db: AsyncSession, user_id: uuid.UUID) -> AdminU
         projects_count=projects_count,
         quizzes_count=quizzes_count,
         daily_tokens_consumed_today=daily_tokens,
+        total_tokens_consumed=total_tokens_consumed,
         learning_style=learning_style,
         preferred_pace=preferred_pace,
         teaching_approach=teaching_approach,

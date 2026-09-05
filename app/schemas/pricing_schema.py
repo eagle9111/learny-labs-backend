@@ -91,3 +91,19 @@ class CheckoutPriceValidationResponse(BaseModel):
     charged_price_usd: float
     charged_price_formatted: str
     message: Optional[str] = None
+
+class CreditCalculationRequest(BaseModel):
+    credits: Optional[int] = Field(None, gt=0, description="Credit amount to calculate price and estimates for")
+    mcq_count: Optional[int] = Field(None, ge=0, description="Number of MCQ questions to calculate required credits for")
+    dashboard_minutes: Optional[float] = Field(None, ge=0, description="Minutes of live dashboard to calculate required credits for")
+
+class CreditCalculationResponse(BaseModel):
+    credits: Optional[int] = None
+    price_usd: Optional[float] = None
+    price_formatted: Optional[str] = None
+    discount_percent: Optional[int] = None
+    session_time: Optional[str] = None
+    mcq_questions: Optional[str] = None
+    mcq_credits_cost: Optional[int] = None
+    dashboard_credits_cost: Optional[int] = None
+

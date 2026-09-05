@@ -1,7 +1,8 @@
 import logging
 from typing import List, Optional
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status, Query
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request
+from app.core.rate_limiter import limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import update, delete
@@ -14,13 +15,16 @@ from app.models.session import Session as SessionModel, TutorLanguage
 from app.models.project_document import ProjectDocument
 from app.schemas.project import ProjectResponse, ProjectCreate, ProjectUpdate
 from app.shared.services.cloudflare_service import delete_file_from_r2
+from app.shared.services.cache_service import cache_service
 from typing import cast
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 @router.get("/", response_model=List[ProjectResponse])
+@limiter.limit("60/minute")
 async def get_user_projects(
+    request: Request,
     page: Optional[int] = Query(None, ge=1),
     page_size: Optional[int] = Query(None, ge=1, le=100),
     db: AsyncSession = Depends(get_db),
@@ -40,7 +44,9 @@ async def get_user_projects(
     return list(result.scalars().all())
 
 @router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
 async def create_project(
+    request: Request,
     payload: ProjectCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -93,7 +99,9 @@ async def create_project(
     return result.scalars().first()
 
 @router.get("/{project_id}", response_model=ProjectResponse)
+@limiter.limit("60/minute")
 async def get_project(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -109,7 +117,9 @@ async def get_project(
     return project
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
+@limiter.limit("20/minute")
 async def update_project(
+    request: Request,
     project_id: UUID,
     payload: ProjectUpdate,
     db: AsyncSession = Depends(get_db),
@@ -159,7 +169,9 @@ async def update_project(
     return project
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("10/minute")
 async def delete_project(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -186,8 +198,9 @@ async def delete_project(
         if doc.file_path:
             try:
                 await delete_file_from_r2(cast(str, doc.file_path))
+                await cache_service.delete_document(cast(str, doc.file_path))
             except Exception as e:
-                logger.error(f"[ProjectDelete] Failed to delete document {doc.id} from R2: {e}")
+                logger.error(f"[ProjectDelete] Failed to delete document {doc.id} from R2/cache: {e}")
 
     # 3. Delete the project documents from DB
     await db.execute(delete(ProjectDocument).where(ProjectDocument.project_id == project_id))

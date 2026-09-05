@@ -12,6 +12,7 @@ class UserInboxItem(BaseModel):
     title: str
     message: str
     is_from_admin: bool
+    is_read: bool = False
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -20,6 +21,11 @@ class UserInboxItem(BaseModel):
 class UserInboxResponse(BaseModel):
     items: List[UserInboxItem]
     total: int
+    unread_count: int = 0
+
+
+class UserUnreadCountResponse(BaseModel):
+    unread_count: int = 0
 
 
 # ── Admin inbox item (received from users) ──
@@ -63,6 +69,32 @@ class AdminSendMessageRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=5000)
     recipient_email: Optional[str] = Field(None, max_length=255, description="Specific user email address, or null for broadcast to all")
     recipient_user_id: Optional[uuid.UUID] = Field(None, description="Optional specific user ID fallback")
+
+
+class AdminSentNotificationItem(BaseModel):
+    id: uuid.UUID
+    title: str
+    message: str
+    is_broadcast: bool
+    recipient_user_id: Optional[uuid.UUID] = None
+    recipient_email: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminSentNotificationListResponse(BaseModel):
+    items: List[AdminSentNotificationItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class AdminUpdateSentNotificationRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    message: str = Field(..., min_length=1, max_length=5000)
 
 
 # ── Admin reply to user message ──

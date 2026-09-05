@@ -1,6 +1,7 @@
 from typing import List
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from app.core.rate_limiter import limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func
@@ -14,7 +15,9 @@ from app.schemas.session import SessionResponse, SessionCreate
 router = APIRouter()
 
 @router.post("/{project_id}/sessions", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
 async def create_project_session(
+    request: Request,
     project_id: UUID,
     payload: SessionCreate,
     db: AsyncSession = Depends(get_db),
@@ -46,7 +49,9 @@ async def create_project_session(
     return session
 
 @router.get("/{project_id}/sessions", response_model=List[SessionResponse])
+@limiter.limit("30/minute")
 async def get_project_sessions(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)

@@ -1,6 +1,7 @@
 from typing import List
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from app.core.rate_limiter import limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.db.connection import get_db
@@ -13,7 +14,9 @@ from app.schemas.session import ProjectDocumentResponse
 router = APIRouter()
 
 @router.get("/{project_id}/documents", response_model=List[ProjectDocumentResponse])
+@limiter.limit("30/minute")
 async def get_project_documents(
+    request: Request,
     project_id: UUID,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)

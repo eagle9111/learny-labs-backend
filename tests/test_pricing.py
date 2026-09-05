@@ -11,6 +11,11 @@ from app.shared.services.pricing_service import (
     calculate_estimates,
     calculate_dynamic_price,
     get_volume_discount_percent,
+    calculate_mcq_credits,
+    calculate_dashboard_credits,
+    calculate_credits_for_usd,
+    seed_default_pricing_plans_if_empty,
+    DEFAULT_SEEDED_PLANS,
     is_sale_valid,
     create_pricing_plan,
     get_active_public_pricing_plans,
@@ -19,47 +24,95 @@ from app.shared.services.pricing_service import (
 )
 
 def test_calculate_estimates():
-    # 90 credits ($0.90) -> 1 Hour Live Session, 540 MCQs
-    s_time, mcq = calculate_estimates(90)
+    # 60 credits ($1.00) -> 1 Hour Live Session, 360 MCQs
+    s_time, mcq = calculate_estimates(60)
     assert "1 Hour" in s_time
-    assert "540 MCQ" in mcq
+    assert "360 MCQ" in mcq
 
-    # 100 credits ($1.00) -> 1 Hour 7 Mins Live Session, 600 MCQs
+    # 100 credits -> 1 Hour 40 Mins Live Session, 600 MCQs
     s_time, mcq = calculate_estimates(100)
-    assert "1 Hour 7 Mins" in s_time
+    assert "1 Hour 40 Mins" in s_time
     assert "600 MCQ" in mcq
 
-    # 25 credits ($0.25) -> 17 Mins Live Session, 150 MCQs
+    # 25 credits -> 25 Mins Live Session, 150 MCQs
     s_time, mcq = calculate_estimates(25)
-    assert "17 Mins" in s_time
+    assert "25 Mins" in s_time
     assert "150 MCQ" in mcq
 
-    # 300 credits ($3.00) -> 3 Hours 20 Mins, 1,800 MCQs
+    # 210 credits (Plan 1: $3.50) -> 3 Hours 30 Mins, 1,260 MCQs
+    s_time, mcq = calculate_estimates(210)
+    assert "3 Hours 30 Mins" in s_time
+    assert "1,260 MCQ" in mcq
+
+    # 300 credits -> 5 Hours, 1,800 MCQs
     s_time, mcq = calculate_estimates(300)
-    assert "3 Hours 20 Mins" in s_time
+    assert "5 Hours" in s_time
     assert "1,800 MCQ" in mcq
 
-
 def test_calculate_dynamic_price():
-    # 100 credits: $0.01/credit -> $1.00 (0% discount)
-    assert calculate_dynamic_price(100) == 1.00
-    assert get_volume_discount_percent(100) == 0
+    # 60 credits: $1.00/60 credits -> $1.00 (0% discount)
+    assert calculate_dynamic_price(60) == 1.00
+    assert get_volume_discount_percent(60) == 0
 
-    # 300 credits: 3% volume discount -> $2.91
-    assert calculate_dynamic_price(300) == 2.91
+    # 120 credits: $2.00 (0% discount)
+    assert calculate_dynamic_price(120) == 2.00
+    assert get_volume_discount_percent(120) == 0
+
+    # 300 credits: 3% volume discount -> $5.00 * 0.97 = $4.85
+    assert calculate_dynamic_price(300) == 4.85
     assert get_volume_discount_percent(300) == 3
 
-    # 500 credits: 5% volume discount -> $4.75
-    assert calculate_dynamic_price(500) == 4.75
+    # 500 credits: 5% volume discount -> 8.333 * 0.95 = $7.92
+    assert calculate_dynamic_price(500) == 7.92
     assert get_volume_discount_percent(500) == 5
 
-    # 1,000 credits: 8% volume discount -> $9.20
-    assert calculate_dynamic_price(1000) == 9.20
+    # 1,000 credits: 8% volume discount -> 16.6667 * 0.92 = $15.33
+    assert calculate_dynamic_price(1000) == 15.33
     assert get_volume_discount_percent(1000) == 8
 
-    # 5,000 credits: 15% volume discount -> $42.50
-    assert calculate_dynamic_price(5000) == 42.50
+    # 5,000 credits: 15% volume discount -> 83.3333 * 0.85 = $70.83
+    assert calculate_dynamic_price(5000) == 70.83
     assert get_volume_discount_percent(5000) == 15
+
+def test_calculate_mcq_credits():
+    # 150 MCQs cost 25 credits. Must round up to max credits (ceiling, no decimals).
+    assert calculate_mcq_credits(0) == 0
+    assert calculate_mcq_credits(-5) == 0
+    # 1 question: 1 * 25 / 150 = 0.166... -> ceiling is 1 credit
+    assert calculate_mcq_credits(1) == 1
+    # 6 questions: 6 * 25 / 150 = 1.0 -> 1 credit
+    assert calculate_mcq_credits(6) == 1
+    # 7 questions: 7 * 25 / 150 = 1.166... -> ceiling is 2 credits
+    assert calculate_mcq_credits(7) == 2
+    # 8 questions: 8 * 25 / 150 = 1.333... -> ceiling is 2 credits
+    assert calculate_mcq_credits(8) == 2
+    # 9 questions: 9 * 25 / 150 = 1.5 -> ceiling is 2 credits
+    assert calculate_mcq_credits(9) == 2
+    # 150 questions: exactly 25 credits
+    assert calculate_mcq_credits(150) == 25
+    # 151 questions: 25.166... -> 26 credits
+    assert calculate_mcq_credits(151) == 26
+    # Return type must strictly be integer
+    assert isinstance(calculate_mcq_credits(8), int)
+
+def test_calculate_dashboard_credits():
+    # 1 credit = 1 minute live dashboard. Ceiling rounding to max credits.
+    assert calculate_dashboard_credits(0) == 0
+    assert calculate_dashboard_credits(-1) == 0
+    assert calculate_dashboard_credits(1) == 1
+    # Fractional minutes (e.g., 1.4 minutes -> 2 credits, no decimals)
+    assert calculate_dashboard_credits(1.4) == 2
+    assert calculate_dashboard_credits(1.01) == 2
+    assert calculate_dashboard_credits(60) == 60
+    assert isinstance(calculate_dashboard_credits(1.4), int)
+
+def test_calculate_credits_for_usd():
+    # 60 credits per $1.00
+    assert calculate_credits_for_usd(0) == 0
+    assert calculate_credits_for_usd(1.0) == 60
+    assert calculate_credits_for_usd(3.5) == 210
+    assert calculate_credits_for_usd(6.0) == 360
+    assert calculate_credits_for_usd(28.0) == 1680
 
 
 def test_is_sale_valid_with_duration():
@@ -248,4 +301,55 @@ async def test_pricing_plan_categories():
     assert len(all_plans) == 2
     assert all_plans[0].category == PricingPlanCategory.USERS
     assert all_plans[1].category == PricingPlanCategory.ORG
+
+
+@pytest.mark.asyncio
+async def test_seed_default_pricing_plans():
+    mock_db = AsyncMock()
+    mock_result = MagicMock()
+    # When table is empty
+    mock_result.scalars().all.return_value = []
+    mock_db.execute.return_value = mock_result
+
+    await seed_default_pricing_plans_if_empty(mock_db)
+
+    # 6 plans added
+    assert mock_db.add.call_count == 6
+    added_plans = [call.args[0] for call in mock_db.add.call_args_list]
+    
+    assert added_plans[0].name == "Starter Pack"
+    assert added_plans[0].credits == 210
+    assert added_plans[0].price_usd == 3.50
+
+    assert added_plans[5].name == "Master Pack"
+    assert added_plans[5].credits == 2240
+    assert added_plans[5].price_usd == 28.00
+
+
+@pytest.mark.asyncio
+async def test_calculate_pricing_endpoint():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # 1. Request with credits = 60
+        res = await ac.post("/api/v1/pricing/calculate", json={"credits": 60})
+        assert res.status_code == 200
+        data = res.json()
+        assert data["credits"] == 60
+        assert data["price_usd"] == 1.00
+        assert "~1 Hour" in data["session_time"]
+        assert "~360 MCQ" in data["mcq_questions"]
+
+        # 2. Request with mcq_count = 8 (ceiling rounds 1.333 to 2 credits)
+        res_mcq = await ac.post("/api/v1/pricing/calculate", json={"mcq_count": 8})
+        assert res_mcq.status_code == 200
+        data_mcq = res_mcq.json()
+        assert data_mcq["mcq_credits_cost"] == 2
+        assert data_mcq["credits"] == 2
+
+        # 3. Request with dashboard_minutes = 1.4 (ceiling rounds to 2 credits)
+        res_dash = await ac.post("/api/v1/pricing/calculate", json={"dashboard_minutes": 1.4})
+        assert res_dash.status_code == 200
+        data_dash = res_dash.json()
+        assert data_dash["dashboard_credits_cost"] == 2
+        assert data_dash["credits"] == 2
+
 

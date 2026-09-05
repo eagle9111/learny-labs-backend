@@ -31,8 +31,11 @@ class Settings(BaseSettings):
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
     DAILY_TOKEN_BUDGET: int = 1500000
+    REDIS_URL: str = ""
     MAX_GLOBAL_USERS: int = 3000
-    MAX_CONCURRENT_QUIZ_BATCHES: int = 100
+    MAX_CONCURRENT_QUIZ_BATCHES: int = 250
+    ADMIN_EMAIL: str = "admin@learny-labs.com"
+    ADMIN_PASSWORD: str = ""
 
     ZOHO_SERVER_NAME: str = "smtp.zoho.com"
     ZOHO_DOMAIN: str = ""

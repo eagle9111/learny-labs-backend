@@ -8,6 +8,8 @@ _CSRF_EXEMPT_PREFIXES = (
     "/api/v1/health",
     "/api/v1/auth/google",
     "/api/v1/auth/refresh",
+    "/api/v1/pricing/calculate",
+    "/api/v1/pricing/validate-checkout",
     "/docs",
     "/openapi.json",
     "/redoc",

@@ -1,6 +1,25 @@
+# Python cache & bytecode
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+
+# Virtual environments
 venv/
+.venv/
+
+# Environment files & secrets
 .env
-models/
+.env*
+!.env.example
+admincred
+
+# Downloaded AI voice models
+/models/
+
+# Logs & temp
+/logs/
+*.log
+*.sqlite
+*.sqlite3
+*.db

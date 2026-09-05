@@ -1,6 +1,7 @@
 from uuid import UUID
 from datetime import timedelta, datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from app.core.rate_limiter import limiter
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -21,7 +22,9 @@ from app.schemas.project_report_schema import (
 router = APIRouter()
 
 @router.get("/{project_id}/reports", response_model=ProjectReportResponse)
+@limiter.limit("30/minute")
 async def get_project_reports(
+    request: Request,
     project_id: UUID,
     time_filter: str = Query("all_time", description="Filter by time: all_time, today, last_7_days"),
     sort_order: str = Query("newest", description="Sort by date: newest, oldest"),

@@ -11,6 +11,7 @@ from app.schemas.auth_schema import (
     OrgRegistrationResponse,
     UserResponse,
     OrgRegistrationRequest,
+    PersonalRegistrationRequest,
     JWTLoginRequest,
     SendVerificationCodeRequest,
     ForgotPasswordRequest,
@@ -18,17 +19,38 @@ from app.schemas.auth_schema import (
     UpdateOrganizationRequest,
     DeleteAccountRequest,
     ContactSupportRequest,
-    RefreshTokenRequest
+    RefreshTokenRequest,
+    UserProvidersResponse,
+    SetPasswordRequest,
+    LinkGoogleRequest,
+    ChangeEmailRequestCodeRequest,
+    ChangeEmailVerifyRequest,
+    GoogleChangeEmailRequest,
+    VerifyCurrentGoogleRequest,
+    VerifyCurrentEmailCodeRequest,
+    RelinkTicketResponse
 )
+from app.common.enums import Provider
 from app.shared.services.auth_service import (
     authenticate_google_user,
     refresh_user_token,
     authenticate_jwt_user,
+    register_personal_user,
     register_organization,
-    reset_organization_password,
+    reset_password,
     change_user_password,
     update_organization_profile,
-    delete_user_account
+    delete_user_account,
+    get_user_providers,
+    unlink_user_provider,
+    set_user_password,
+    link_user_google,
+    request_change_email_code,
+    verify_and_change_email,
+    change_email_via_google,
+    verify_current_google_identity,
+    request_current_email_verification_code,
+    verify_current_email_code
 )
 from app.shared.services.verification_service import send_verification_code
 from app.security.jwt_handler import create_access_token, create_refresh_token, verify_token
@@ -41,6 +63,27 @@ from app.shared.services.cloudflare_service import upload_file_to_r2
 
 router = APIRouter()
 settings = get_settings()
+
+
+def extract_root_domain(host_or_url: str) -> str | None:
+    """Extracts base root domain for cross-subdomain cookies."""
+    if settings.COOKIE_DOMAIN and settings.COOKIE_DOMAIN.lower() not in ("localhost", "127.0.0.1", ""):
+        return settings.COOKIE_DOMAIN.lstrip(".")
+    if not host_or_url:
+        return None
+    # Strip scheme, path, and port
+    host = host_or_url.split("://")[-1].split("/")[0].split(":")[0].lower()
+    if not host or host in ("localhost", "127.0.0.1", "") or host.endswith(".localhost"):
+        return None
+    parts = host.split(".")
+    if len(parts) <= 1:
+        return None
+    if len(parts) == 2:
+        return host
+    second_level_tlds = {"co", "com", "org", "net", "edu", "gov", "ac"}
+    if len(parts) >= 3 and parts[-2] in second_level_tlds:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
 
 
 def _cookie_params(request: Request | None = None) -> dict:
@@ -58,8 +101,20 @@ def _cookie_params(request: Request | None = None) -> dict:
         "path": "/",
     }
     # Only set domain for real domain names (Chrome explicitly rejects Domain=localhost)
+    domain = None
     if settings.COOKIE_DOMAIN and settings.COOKIE_DOMAIN.lower() not in ("localhost", "127.0.0.1", ""):
-        params["domain"] = settings.COOKIE_DOMAIN
+        domain = settings.COOKIE_DOMAIN
+    elif request is not None:
+        source_host = (
+            request.headers.get("origin")
+            or request.headers.get("referer")
+            or request.headers.get("host")
+            or ""
+        ).lower()
+        domain = extract_root_domain(source_host)
+
+    if domain:
+        params["domain"] = domain
     return params
 
 
@@ -96,7 +151,7 @@ def _hash_token(token: str) -> str:
 
 
 @router.post("/google/login", response_model=LoginResponse)
-@limiter.limit("5/minute")
+@limiter.limit("15/minute;60/hour")
 async def google_login(request: Request, request_data: GoogleLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_google_user(request_data.token, db)
     set_auth_cookies(request, response, access_token, refresh_token)
@@ -104,7 +159,7 @@ async def google_login(request: Request, request_data: GoogleLoginRequest, respo
 
 
 @router.post("/jwt/login", response_model=LoginResponse)
-@limiter.limit("10/minute")
+@limiter.limit("10/minute;50/hour")
 async def jwt_login(request: Request, request_data: JWTLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_jwt_user(request_data.email, request_data.password, db, request)
     set_auth_cookies(request, response, access_token, refresh_token)
@@ -112,14 +167,14 @@ async def jwt_login(request: Request, request_data: JWTLoginRequest, response: R
 
 
 @router.post("/forgot-password")
-@limiter.limit("5/minute")
+@limiter.limit("3/minute;10/hour;25/day")
 async def forgot_password(request: Request, request_data: ForgotPasswordRequest, db: AsyncSession = Depends(get_db)):
-    result = await reset_organization_password(request_data.email, db, request)
+    result = await reset_password(request_data.email, db, request)
     return result
 
 
 @router.post("/change-password")
-@limiter.limit("5/minute")
+@limiter.limit("5/minute;15/hour")
 async def change_password(
     request: Request,
     request_data: ChangePasswordRequest,
@@ -131,14 +186,27 @@ async def change_password(
 
 
 @router.post("/send-verification-code")
-@limiter.limit("5/minute")
+@limiter.limit("3/minute;10/hour;25/day")
 async def send_email_code(request: Request, request_data: SendVerificationCodeRequest, db: AsyncSession = Depends(get_db)):
-    result = await send_verification_code(request_data.email, db)
+    result = await send_verification_code(request_data.email, db, request)
     return result
 
 
+@router.post("/jwt/register/personal", response_model=LoginResponse)
+@limiter.limit("5/minute;15/hour;30/day")
+async def personal_register(
+    request: Request,
+    request_data: PersonalRegistrationRequest,
+    response: Response,
+    db: AsyncSession = Depends(get_db)
+):
+    user, access_token, refresh_token = await register_personal_user(request_data, db, request)
+    set_auth_cookies(request, response, access_token, refresh_token)
+    return {"message": "Account registered successfully", "user": user, "access_token": access_token, "refresh_token": refresh_token}
+
+
 @router.post("/jwt/register/organization", response_model=OrgRegistrationResponse)
-@limiter.limit("5/minute")
+@limiter.limit("5/minute;15/hour;30/day")
 async def org_register(request: Request, request_data: OrgRegistrationRequest, db: AsyncSession = Depends(get_db)):
     await register_organization(request_data, db, request)
     return OrgRegistrationResponse(
@@ -295,6 +363,136 @@ async def delete_account(
     return result
 
 
+@router.get("/providers", response_model=UserProvidersResponse)
+@limiter.limit("30/minute")
+async def get_providers_endpoint(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await get_user_providers(current_user, db)
+
+
+@router.delete("/providers/{provider}")
+@limiter.limit("5/minute;20/hour")
+async def unlink_provider_endpoint(
+    request: Request,
+    provider: Provider,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await unlink_user_provider(current_user, provider, db, request)
+
+
+@router.post("/set-password")
+@limiter.limit("5/minute;15/hour")
+async def set_password_endpoint(
+    request: Request,
+    request_data: SetPasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await set_user_password(current_user, request_data.new_password, db, request)
+
+
+@router.post("/link-google")
+@limiter.limit("5/minute;15/hour")
+async def link_google_endpoint(
+    request: Request,
+    request_data: LinkGoogleRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await link_user_google(current_user, request_data.token, db, request)
+
+
+@router.post("/relink/verify-current-google", response_model=RelinkTicketResponse)
+@limiter.limit("5/minute;15/hour;30/day")
+async def verify_current_google_endpoint(
+    request: Request,
+    request_data: VerifyCurrentGoogleRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await verify_current_google_identity(current_user, request_data.token, db, request)
+
+
+@router.post("/relink/request-current-code")
+@limiter.limit("3/minute;10/hour;20/day")
+async def request_current_code_endpoint(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await request_current_email_verification_code(current_user, db, request)
+
+
+@router.post("/relink/verify-current-code", response_model=RelinkTicketResponse)
+@limiter.limit("5/minute;15/hour;30/day")
+async def verify_current_code_endpoint(
+    request: Request,
+    request_data: VerifyCurrentEmailCodeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await verify_current_email_code(current_user, request_data.code, db, request)
+
+
+@router.post("/change-email/request-code")
+@limiter.limit("3/minute;10/hour;20/day")
+async def change_email_request_code_endpoint(
+    request: Request,
+    request_data: ChangeEmailRequestCodeRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    return await request_change_email_code(
+        current_user, request_data.new_email, db, request, relink_ticket=request_data.relink_ticket
+    )
+
+
+@router.post("/change-email/verify")
+@limiter.limit("5/minute;15/hour;30/day")
+async def change_email_verify_endpoint(
+    request: Request,
+    response: Response,
+    request_data: ChangeEmailVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await verify_and_change_email(
+        current_user,
+        request_data.new_email,
+        request_data.verification_code,
+        db,
+        request,
+        relink_ticket=request_data.relink_ticket,
+        new_password=request_data.new_password
+    )
+    access_token = create_access_token(subject=str(current_user.id))
+    refresh_token = create_refresh_token(subject=str(current_user.id))
+    set_auth_cookies(request, response, access_token, refresh_token)
+    return result
+
+
+@router.post("/change-email/google")
+@limiter.limit("5/minute;15/hour;30/day")
+async def change_email_google_endpoint(
+    request: Request,
+    response: Response,
+    request_data: GoogleChangeEmailRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    result = await change_email_via_google(
+        current_user, request_data.token, db, request, relink_ticket=request_data.relink_ticket
+    )
+    access_token = create_access_token(subject=str(current_user.id))
+    refresh_token = create_refresh_token(subject=str(current_user.id))
+    set_auth_cookies(request, response, access_token, refresh_token)
+    return result
+
+
 @router.get("/me", response_model=UserResponse)
 async def get_me(current_user: User = Depends(get_current_user)):
     return current_user
@@ -342,6 +540,45 @@ async def get_user_notifications(
     """Get all received notifications for the current user."""
     from app.shared.services.notification_service import get_user_inbox
     return await get_user_inbox(db=db, user_id=current_user.id)
+
+
+@router.get("/notifications/unread-count")
+async def get_user_unread_count_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Get unread notifications count for current user."""
+    from app.shared.services.notification_service import get_user_unread_count
+    count = await get_user_unread_count(db=db, user_id=current_user.id)
+    return {"unread_count": count}
+
+
+@router.post("/notifications/read-all")
+async def mark_all_user_notifications_read_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark all notifications received by user as read."""
+    from app.shared.services.notification_service import mark_all_user_notifications_read
+    await mark_all_user_notifications_read(db=db, user_id=current_user.id)
+    return {"message": "All notifications marked as read"}
+
+
+@router.patch("/notifications/{notification_id}/read")
+async def mark_user_notification_read_endpoint(
+    notification_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Mark a single notification as read."""
+    import uuid as uuid_module
+    from app.shared.services.notification_service import mark_user_notification_read
+    try:
+        nid = uuid_module.UUID(notification_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid notification ID")
+    await mark_user_notification_read(db=db, user_id=current_user.id, notification_id=nid)
+    return {"message": "Notification marked as read"}
 
 
 @router.delete("/notifications/{notification_id}")

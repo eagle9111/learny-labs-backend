@@ -17,9 +17,9 @@ import multiprocessing
 # UvicornWorker supports async / SSE streaming — required for our /chat endpoint.
 worker_class = "uvicorn.workers.UvicornWorker"
 
-# Rule: 2 * CPUs + 1 workers. Capped at 5 to protect 12 GB RAM.
-# Each worker uses ~250-400 MB -> 4-5 workers = ~1.2-2 GB.
-workers = min(5, (multiprocessing.cpu_count() * 2) + 1)
+# Rule: 2 * CPUs + 1 workers. Tailored for 8 vCPU / 24 GB RAM plan.
+# 8-9 workers × ~400-500 MB = ~3.5-4.5 GB RAM (plenty of safety margin on 24 GB RAM).
+workers = min(9, (multiprocessing.cpu_count() * 2) + 1)
 
 # Threads per worker (kept for safety; async workers handle concurrency internally).
 threads = 2

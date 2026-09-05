@@ -88,11 +88,11 @@ def _send_sync_email(
 
 
 async def send_verification_email(to_email: str, code: str) -> None:
-    subject = f"{code} is your Learny Labs Organization Verification Code"
+    subject = f"{code} is your Learny Labs Verification Code"
     
     text_content = f"""Hello,
 
-Your verification code for registering your organization with Learny Labs is: {code}
+Your verification code for Learny Labs is: {code}
 
 This code will remain valid for 5 days.
 If you did not request this verification code, you can safely ignore this email.
@@ -120,7 +120,7 @@ The Learny Labs Team
                 Learny Labs
               </h1>
               <p style="margin: 6px 0 0 0; font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: 0.08em; font-weight: 600;">
-                Organization Verification
+                Email Verification
               </p>
             </td>
           </tr>
@@ -129,7 +129,7 @@ The Learny Labs Team
           <tr>
             <td style="padding: 28px 32px 24px 32px;">
               <p style="margin: 0 0 16px 0; font-size: 14px; line-height: 1.6; color: #334155;">
-                Thank you for registering your organization with Learny Labs. Please use the verification code below to verify your email address and complete registration:
+                Thank you for choosing Learny Labs. Please use the verification code below to verify your email address and complete your registration:
               </p>
 
               <!-- Code Box (Black & White Minimalist) -->
@@ -173,11 +173,11 @@ The Learny Labs Team
 
 async def send_password_reset_email(to_email: str, temporary_password: str, org_name: str | None = None) -> None:
     subject = "Your Learny Labs Temporary Password"
-    greeting = f"for {org_name}" if org_name else ""
+    greeting = f" ({org_name})" if org_name else ""
     
     text_content = f"""Hello,
 
-A password reset was requested for your Learny Labs organization account {greeting}.
+A password reset was requested for your Learny Labs account{greeting}.
 
 Your temporary password is:
 {temporary_password}

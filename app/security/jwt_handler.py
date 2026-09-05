@@ -48,3 +48,28 @@ def verify_token(token: str, is_refresh: bool = False) -> str | None:
         return payload.get("sub")
     except JWTError:
         return None
+
+def create_relink_ticket(
+    subject: Union[str, Any], expires_delta: timedelta | None = None
+) -> str:
+    if expires_delta:
+        expire = datetime.now(timezone.utc) + expires_delta
+    else:
+        expire = datetime.now(timezone.utc) + timedelta(minutes=15)
+    to_encode = {"exp": expire, "sub": str(subject), "type": "relink_ticket"}
+    encoded_jwt = jwt.encode(
+        to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
+    )
+    return encoded_jwt
+
+def verify_relink_ticket(ticket: str) -> str | None:
+    try:
+        payload = jwt.decode(
+            ticket, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+        )
+        if payload.get("type") != "relink_ticket":
+            return None
+        return payload.get("sub")
+    except JWTError:
+        return None
+

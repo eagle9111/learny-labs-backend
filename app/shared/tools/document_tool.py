@@ -60,11 +60,11 @@ def _extract_pdf_content(
     filename: str,
     query: str = "",
     start_page: int = 1,
-    end_page: int = 5
+    end_page: int = 50
 ) -> str:
     """
     Extracts text from PDF documents using PyMuPDF.
-    Fast digital text extraction first; strictly limited OCR fallback for scanned PDFs only.
+    Fast digital text extraction first; smart per-page local OCR fallback for scanned PDFs, formulas, and slides.
     """
     try:
         import pymupdf
@@ -74,12 +74,12 @@ def _extract_pdf_content(
             return f"PDF document '{filename}' is empty."
 
         extracted_pages: List[str] = []
-        MAX_PAGES_TO_EXTRACT = 5
 
         if query:
+            MAX_QUERY_MATCHES = 10
             # Fast in-memory digital text scan across all pages (< 10ms)
             for i in range(total_pages):
-                if len(extracted_pages) >= MAX_PAGES_TO_EXTRACT:
+                if len(extracted_pages) >= MAX_QUERY_MATCHES:
                     break
                 page = doc[i]
                 page_text = _get_page_text(page)
@@ -88,60 +88,67 @@ def _extract_pdf_content(
 
             if extracted_pages:
                 res = "\n\n".join(extracted_pages)
-                if total_pages > MAX_PAGES_TO_EXTRACT and len(extracted_pages) == MAX_PAGES_TO_EXTRACT:
-                    res += f"\n\n[System Note: Returned top {MAX_PAGES_TO_EXTRACT} matching pages out of {total_pages} total pages.]"
+                if total_pages > MAX_QUERY_MATCHES and len(extracted_pages) == MAX_QUERY_MATCHES:
+                    res += f"\n\n[System Note: Returned top {MAX_QUERY_MATCHES} matching pages out of {total_pages} total pages.]"
                 return res
 
-            # If digital search found nothing, check if the PDF is scanned (sample first 3 pages)
-            sample_len = sum(len(_get_page_text(doc[i]).strip()) for i in range(min(3, total_pages)))
-            if sample_len < 30:
-                # Scanned PDF: OCR first 2 pages max
-                for i in range(min(2, total_pages)):
+            # If digital search found nothing, check if the PDF is scanned (sample first 5 pages)
+            sample_len = sum(len(_get_page_text(doc[i]).strip()) for i in range(min(5, total_pages)))
+            if sample_len < 50:
+                # Scanned PDF: OCR first 5 pages
+                for i in range(min(5, total_pages)):
                     page = doc[i]
                     pix = page.get_pixmap(dpi=150)
                     ocr_text = _run_local_ocr(pix.tobytes("png"))
                     if ocr_text:
                         extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} (Scanned OCR) ---\n{ocr_text.strip()}")
-                    if extracted_pages:
-                        return "\n\n".join(extracted_pages)
+                if extracted_pages:
+                    return "\n\n".join(extracted_pages)
 
             return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
             start_idx = max(0, start_page - 1)
-            # Enforce max 5 pages window
-            max_end = min(total_pages, start_idx + MAX_PAGES_TO_EXTRACT)
+            # Allow extracting up to requested end_page, with safety cap of 50 pages or 40,000 characters
+            requested_pages = max(1, end_page - start_idx) if end_page > start_idx else 10
+            max_end = min(total_pages, start_idx + min(requested_pages, 50))
             end_idx = min(max_end, max(start_idx + 1, end_page))
 
-            # Sample to detect if PDF is completely scanned
+            # Sample to detect if PDF is completely or predominantly scanned
             sample_len = sum(len(_get_page_text(doc[i]).strip()) for i in range(min(5, total_pages)))
-            is_scanned = (sample_len < 30)
+            is_scanned = (sample_len < 60)
 
             ocr_count = 0
-            MAX_OCR_PAGES = 2
+            MAX_OCR_PAGES = 30  # Support up to 30 pages of OCR for lecture decks / slides
 
+            total_extracted_chars = 0
             for i in range(start_idx, end_idx):
+                if total_extracted_chars >= 40000:
+                    break
+
                 page = doc[i]
                 page_text = _get_page_text(page).strip()
 
-                # Only run OCR if page has no text AND document is a scanned PDF (capped at 2 pages)
-                if not page_text and is_scanned and ocr_count < MAX_OCR_PAGES:
+                # If page has sparse text (< 60 chars) or document is scanned, run OCR
+                if (len(page_text) < 60 or is_scanned) and ocr_count < MAX_OCR_PAGES:
                     try:
                         pix = page.get_pixmap(dpi=150)
                         ocr_text = _run_local_ocr(pix.tobytes("png"))
-                        if ocr_text:
+                        if ocr_text and len(ocr_text.strip()) > len(page_text):
+                            logger.info(f"[Document Tool] OCR extracted {len(ocr_text)} chars on page {i+1} of {filename}")
                             page_text = ocr_text.strip()
                             ocr_count += 1
                     except Exception as ocr_err:
                         logger.warning(f"[Document Tool] OCR fallback error on page {i+1}: {ocr_err}")
 
                 if not page_text:
-                    page_text = "[Visual diagram / illustration or no digital text on this page]"
+                    page_text = "[Visual diagram / illustration or no text detected on this page]"
 
+                total_extracted_chars += len(page_text)
                 extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text}")
 
             text_content = "\n\n".join(extracted_pages)
             if total_pages > end_idx:
-                text_content += f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}. Specify start_page and end_page for other pages (max 5 pages per query).]"
+                text_content += f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}.]"
             return text_content
     except Exception as pdf_err:
         logger.error(f"[Document Tool] PyMuPDF error for {filename}: {pdf_err}")
@@ -157,6 +164,7 @@ async def _extract_single_doc(
     Extracts text/content from a single ProjectDocument.
     Returns (extracted_text, optional_image_url).
     """
+    filename = doc.filename or "document"
     url = str(doc.file_path)
     lower_url = url.lower()
     from app.core.url_validator import validate_safe_storage_url

@@ -10,6 +10,7 @@ import wave
 import hashlib
 from collections import defaultdict
 from app.core.config import get_settings
+from app.shared.services.cache_service import cache_service
 
 logger = logging.getLogger("learny.tts")
 
@@ -81,22 +82,16 @@ class TTSService:
         self.active_tasks = 0
         self.MAX_CONCURRENT_TASKS = max(4, (os.cpu_count() or 4) * 2)
         # Dedicated Edge-TTS semaphore to avoid connection flooding/rate-limits
-        self.edge_semaphore = asyncio.Semaphore(2)
+        self.edge_semaphore = asyncio.Semaphore(4)
         self.voices = {}  # Cache loaded PiperVoice instances
         self.audio_cache: dict[str, str] = {}  # In-memory bounded cache: hash -> base64
-        self.MAX_AUDIO_CACHE_SIZE = 500
+        self.MAX_AUDIO_CACHE_SIZE = 1500
         # Per-client sliding window rate limiter: client_id -> list of timestamps
         self.rate_limit_records: dict[str, list[float]] = defaultdict(list)
 
-    def _store_cache(self, key: str, value: str) -> None:
-        """Stores audio in memory cache while bounding total items to avoid memory leaks."""
-        if len(self.audio_cache) >= self.MAX_AUDIO_CACHE_SIZE:
-            try:
-                oldest_key = next(iter(self.audio_cache))
-                self.audio_cache.pop(oldest_key, None)
-            except Exception:
-                pass
-        self.audio_cache[key] = value
+    async def _store_cache(self, key: str, value: str) -> None:
+        """Stores audio in Redis with fallback to memory cache while bounding total items."""
+        await cache_service.set_tts_audio(key, value)
 
     def check_rate_limit(self, client_id: str, max_requests: int = 30, window_seconds: float = 60.0) -> bool:
         """
@@ -140,9 +135,11 @@ class TTSService:
             voice_id = lang_female_defaults.get(lang, "en_US-lessac-medium")
 
         cache_key = hashlib.sha256(f"{text.strip()}:{lang}:{voice_id}".encode("utf-8")).hexdigest()
-        if use_cache and cache_key in self.audio_cache:
-            print(f"[TTSService] ⚡ Cache Hit for [{lang}:{voice_id}] ({len(text)} chars)")
-            return self.audio_cache[cache_key]
+        if use_cache:
+            cached_audio = await cache_service.get_tts_audio(cache_key)
+            if cached_audio:
+                print(f"[TTSService] ⚡ Cache Hit for [{lang}:{voice_id}] ({len(text)} chars)")
+                return cached_audio
 
         # Queue checking with max 2.5s wait
         start_time = time.time()
@@ -168,7 +165,7 @@ class TTSService:
                 if edge_result and edge_result != "FALLBACK_TO_WEB_TTS":
                     print(f"[TTSService] ✅ Microsoft Edge-TTS Success: [{edge_voice_to_use}]")
                     if use_cache:
-                        self._store_cache(cache_key, edge_result)
+                        await self._store_cache(cache_key, edge_result)
                     return edge_result
 
                 # Fallback for Arabic: if Edge TTS fails, fallback to local Arabic Piper model
@@ -178,7 +175,7 @@ class TTSService:
                     if piper_arabic and piper_arabic != "FALLBACK_TO_WEB_TTS":
                         print("[TTSService] ✅ Local Piper Arabic Success: [ar_JO-kareem-low]")
                         if use_cache:
-                            self._store_cache(cache_key, piper_arabic)
+                            await self._store_cache(cache_key, piper_arabic)
                         return piper_arabic
 
                 print("[TTSService] ⚠️ Both Edge-TTS and Piper failed for Arabic. Returning FALLBACK_TO_WEB_TTS.")
@@ -192,7 +189,7 @@ class TTSService:
             if piper_result and piper_result != "FALLBACK_TO_WEB_TTS":
                 print(f"[TTSService] ✅ Local Piper Success: [{voice_id}]")
                 if use_cache:
-                    self._store_cache(cache_key, piper_result)
+                    await self._store_cache(cache_key, piper_result)
                 return piper_result
 
             # 3. Fallback to Web Speech API

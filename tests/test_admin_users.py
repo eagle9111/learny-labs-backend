@@ -127,12 +127,20 @@ async def test_get_admin_user_details_success():
     tokens_res = MagicMock()
     tokens_res.scalar.return_value = 1200
 
+    tokens_total_res = MagicMock()
+    tokens_total_res.scalar.return_value = 8500
+
+    session_tokens_res = MagicMock()
+    session_tokens_res.scalar.return_value = 5000
+
     mock_db.execute.side_effect = [
         user_res,
         count_res_sessions,
         count_res_projects,
         count_res_quizzes,
         tokens_res,
+        tokens_total_res,
+        session_tokens_res,
     ]
 
     details = await get_admin_user_details(db=mock_db, user_id=target_user_id)
@@ -142,6 +150,7 @@ async def test_get_admin_user_details_success():
     assert details.projects_count == 2
     assert details.quizzes_count == 3
     assert details.daily_tokens_consumed_today == 1200
+    assert details.total_tokens_consumed == 8500
 
 
 @pytest.mark.asyncio
@@ -193,6 +202,8 @@ async def test_get_admin_user_details_with_persona_and_learning_profile():
         count_res,
         count_res,
         tokens_res,
+        tokens_res,
+        tokens_res,
     ]
 
     details = await get_admin_user_details(db=mock_db, user_id=target_user_id)
@@ -200,4 +211,5 @@ async def test_get_admin_user_details_with_persona_and_learning_profile():
     assert details.learning_style == "visual"
     assert details.preferred_pace == "fast"
     assert details.teaching_approach == "detailed"
+    assert details.total_tokens_consumed == 0
 

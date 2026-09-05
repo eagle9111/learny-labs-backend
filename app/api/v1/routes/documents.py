@@ -16,33 +16,25 @@ from app.shared.services.cloudflare_service import upload_file_to_r2, delete_fil
 from app.core.file_validation import validate_upload_file, validate_document_length, MAX_TOTAL_SIZE_BYTES
 from app.core.rate_limiter import limiter
 from app.models.project import Project
+from app.shared.services.cache_service import cache_service
 
 from app.core.url_validator import validate_safe_storage_url
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
-# In-memory LRU document cache for PDF previews
-_pdf_cache: dict[str, tuple[float, bytes]] = {}
-PDF_CACHE_TTL_SECONDS = 300  # 5 minutes
-
 async def _fetch_cached_doc_bytes(url: str) -> bytes:
     safe_url = validate_safe_storage_url(url)
-    now = time.time()
-    if safe_url in _pdf_cache:
-        cached_time, cached_bytes = _pdf_cache[safe_url]
-        if now - cached_time < PDF_CACHE_TTL_SECONDS:
-            return cached_bytes
+    cached = await cache_service.get_document(safe_url)
+    if cached:
+        return cached
 
     async with httpx.AsyncClient(timeout=15.0) as http_client:
         resp = await http_client.get(safe_url)
         resp.raise_for_status()
         doc_bytes = resp.content
 
-    if len(_pdf_cache) > 40:
-        oldest_url = min(_pdf_cache.keys(), key=lambda k: _pdf_cache[k][0])
-        _pdf_cache.pop(oldest_url, None)
-    _pdf_cache[safe_url] = (now, doc_bytes)
+    await cache_service.set_document(safe_url, doc_bytes, ttl_seconds=300)
     return doc_bytes
 
 def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:
@@ -135,6 +127,9 @@ async def delete_document(
     try:
         # Delete from Cloudflare R2
         await delete_file_from_r2(cast(str, doc.file_path))
+        
+        # Purge from Redis / in-memory cache
+        await cache_service.delete_document(cast(str, doc.file_path))
         
         # Delete from DB
         await db.delete(doc)

@@ -1,7 +1,7 @@
 import logging
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.email_verification import EmailVerification
@@ -12,7 +12,10 @@ logger = logging.getLogger(__name__)
 RESEND_COOLDOWN_SECONDS = 180  # 3 minutes cooldown
 CODE_EXPIRATION_DAYS = 5       # 5 days validity
 
-async def send_verification_code(email: str, db: AsyncSession) -> dict:
+async def send_verification_code(email: str, db: AsyncSession, request: Request | None = None) -> dict:
+    from sqlalchemy import func
+    from app.models.security_audit import SecurityAuditLog
+
     normalized_email = email.strip().lower()
     now = datetime.now(timezone.utc)
 
@@ -34,7 +37,7 @@ async def send_verification_code(email: str, db: AsyncSession) -> dict:
             detail="This email address is already registered to an existing user account."
         )
 
-    # Check for existing record to enforce 3-minute cooldown
+    # 1. Enforce 3-minute cooldown per email address
     result = await db.execute(select(EmailVerification).filter(EmailVerification.email == normalized_email))
     record = result.scalars().first()
 
@@ -46,6 +49,35 @@ async def send_verification_code(email: str, db: AsyncSession) -> dict:
                 status_code=429,
                 detail=f"Please wait {remaining} seconds before requesting another code."
             )
+
+    # 2. Enforce spam limits: max 5 requests per hour, max 12 requests per 24 hours per target email
+    one_hour_ago = now - timedelta(hours=1)
+    audit_hourly_res = await db.execute(
+        select(func.count(SecurityAuditLog.id)).filter(
+            SecurityAuditLog.user_email == normalized_email,
+            SecurityAuditLog.event_type == "VERIFICATION_CODE_SENT",
+            SecurityAuditLog.created_at >= one_hour_ago
+        )
+    )
+    if (audit_hourly_res.scalar() or 0) >= 5:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many verification code requests for this email. Please try again in an hour."
+        )
+
+    twenty_four_hours_ago = now - timedelta(hours=24)
+    audit_daily_res = await db.execute(
+        select(func.count(SecurityAuditLog.id)).filter(
+            SecurityAuditLog.user_email == normalized_email,
+            SecurityAuditLog.event_type == "VERIFICATION_CODE_SENT",
+            SecurityAuditLog.created_at >= twenty_four_hours_ago
+        )
+    )
+    if (audit_daily_res.scalar() or 0) >= 12:
+        raise HTTPException(
+            status_code=429,
+            detail="Daily verification limit reached for this email address. Please try again tomorrow."
+        )
 
     # Generate a cryptographically secure 6-digit numeric code
     code = f"{secrets.randbelow(1000000):06d}"
@@ -65,6 +97,16 @@ async def send_verification_code(email: str, db: AsyncSession) -> dict:
             is_verified=False
         )
         db.add(record)
+
+    # Log security audit record for anti-spam tracking
+    ip_address = request.client.host if request and request.client else None
+    user_agent = request.headers.get("user-agent") if request else None
+    db.add(SecurityAuditLog(
+        user_email=normalized_email,
+        event_type="VERIFICATION_CODE_SENT",
+        ip_address=ip_address,
+        user_agent=user_agent
+    ))
 
     await db.commit()
 

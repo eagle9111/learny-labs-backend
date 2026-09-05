@@ -1,0 +1,244 @@
+import asyncio
+import hashlib
+import logging
+import time
+from typing import Optional
+from app.core.config import get_settings
+
+logger = logging.getLogger("learny.cache")
+
+class CacheService:
+    """
+    Centralized caching service supporting Redis (multi-worker shared memory)
+    with graceful fallback to in-memory bounded LRU dictionaries when Redis
+    is offline or REDIS_URL is not set.
+    """
+
+    def __init__(self):
+        self._redis_client = None
+        self._redis_disabled = False
+        self._last_redis_error_time: float = 0.0
+        self._redis_cooldown_seconds: float = 30.0
+
+        # In-memory fallbacks (bounded to prevent memory leaks)
+        self._mem_doc_cache: dict[str, tuple[float, bytes]] = {}
+        self._mem_tts_cache: dict[str, str] = {}
+        self._mem_active_turns: dict[str, str] = {}
+
+        self._MAX_MEM_DOCS = 100
+        self._MAX_MEM_TTS = 1500
+        self._MAX_DOC_CACHE_BYTES = 15 * 1024 * 1024  # 15MB cap per document
+
+    async def _get_redis(self):
+        """Lazy initialization of async Redis client with connection cooldown."""
+        settings = get_settings()
+        if not settings.REDIS_URL:
+            return None
+
+        # If recent connection failure, don't spam reconnection attempts
+        now = time.time()
+        if self._last_redis_error_time and (now - self._last_redis_error_time < self._redis_cooldown_seconds):
+            return None
+
+        if self._redis_client is None:
+            try:
+                import redis.asyncio as aioredis
+                self._redis_client = aioredis.from_url(
+                    settings.REDIS_URL,
+                    decode_responses=False,
+                    socket_connect_timeout=2.0,
+                    socket_timeout=2.0,
+                    retry_on_timeout=False,
+                    max_connections=50
+                )
+                # Quick ping to verify connectivity
+                await self._redis_client.ping()
+                logger.info("[CacheService] Connected to Redis successfully.")
+            except Exception as e:
+                self._last_redis_error_time = now
+                logger.warning(f"[CacheService] Redis connection failed ({e}). Operating in in-memory fallback mode.")
+                if self._redis_client:
+                    try:
+                        await self._redis_client.close()
+                    except Exception:
+                        pass
+                self._redis_client = None
+                return None
+
+        return self._redis_client
+
+    def _doc_key(self, url: str) -> str:
+        url_hash = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+        return f"learny:doc:{url_hash}"
+
+    def _turn_key(self, user_id: str) -> str:
+        return f"learny:turn:{user_id.strip()}"
+
+    def _tts_key(self, cache_key: str) -> str:
+        return f"learny:tts:{cache_key.strip()}"
+
+    # =========================================================================
+    # DOCUMENT / PDF CACHE
+    # =========================================================================
+
+    async def get_document(self, url: str) -> Optional[bytes]:
+        """Fetches cached document bytes from Redis or in-memory fallback."""
+        key = self._doc_key(url)
+        try:
+            r = await self._get_redis()
+            if r:
+                data = await r.get(key)
+                if data is not None:
+                    return data
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis get_document failed: {e}")
+
+        # Fallback to in-memory
+        if key in self._mem_doc_cache:
+            ts, doc_bytes = self._mem_doc_cache[key]
+            if time.time() - ts < 300:  # 5 min TTL
+                return doc_bytes
+            else:
+                self._mem_doc_cache.pop(key, None)
+        return None
+
+    async def set_document(self, url: str, data: bytes, ttl_seconds: int = 300) -> None:
+        """Caches document bytes with a TTL. Enforces max size to prevent RAM bloat."""
+        if not data or len(data) > self._MAX_DOC_CACHE_BYTES:
+            return
+
+        key = self._doc_key(url)
+        try:
+            r = await self._get_redis()
+            if r:
+                await r.set(key, data, ex=ttl_seconds)
+                return
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis set_document failed: {e}")
+
+        # Fallback to in-memory LRU
+        if len(self._mem_doc_cache) >= self._MAX_MEM_DOCS:
+            oldest_key = min(self._mem_doc_cache.keys(), key=lambda k: self._mem_doc_cache[k][0])
+            self._mem_doc_cache.pop(oldest_key, None)
+        self._mem_doc_cache[key] = (time.time(), data)
+
+    async def delete_document(self, url: str) -> None:
+        """Explicitly purges a document from Redis and in-memory cache upon deletion."""
+        key = self._doc_key(url)
+        self._mem_doc_cache.pop(key, None)
+        try:
+            r = await self._get_redis()
+            if r:
+                await r.delete(key)
+                logger.info(f"[CacheService] Document cache purged for key {key}")
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis delete_document failed: {e}")
+
+    # =========================================================================
+    # CLASSROOM ACTIVE TURN TRACKING (Cross-Worker Supersession)
+    # =========================================================================
+
+    async def set_active_turn(self, user_id: str, turn_id: str, ttl_seconds: int = 300) -> None:
+        """Records active classroom turn for user with a 5-minute safety expiration."""
+        self._mem_active_turns[user_id] = turn_id
+        key = self._turn_key(user_id)
+        try:
+            r = await self._get_redis()
+            if r:
+                await r.set(key, turn_id.encode("utf-8"), ex=ttl_seconds)
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis set_active_turn failed: {e}")
+
+    async def get_active_turn(self, user_id: str) -> Optional[str]:
+        """Returns the current active turn ID for a user."""
+        key = self._turn_key(user_id)
+        try:
+            r = await self._get_redis()
+            if r:
+                val = await r.get(key)
+                if val is not None:
+                    return val.decode("utf-8")
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis get_active_turn failed: {e}")
+
+        return self._mem_active_turns.get(user_id)
+
+    async def clear_active_turn(self, user_id: str, turn_id: str) -> None:
+        """Clears active turn if it matches current turn_id."""
+        if self._mem_active_turns.get(user_id) == turn_id:
+            self._mem_active_turns.pop(user_id, None)
+
+        key = self._turn_key(user_id)
+        try:
+            r = await self._get_redis()
+            if r:
+                current_val = await r.get(key)
+                if current_val and current_val.decode("utf-8") == turn_id:
+                    await r.delete(key)
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis clear_active_turn failed: {e}")
+
+    # =========================================================================
+    # TTS SYNTHESIS CACHE
+    # =========================================================================
+
+    async def get_tts_audio(self, cache_key: str) -> Optional[str]:
+        """Fetches base64 audio from Redis or in-memory cache."""
+        key = self._tts_key(cache_key)
+        try:
+            r = await self._get_redis()
+            if r:
+                data = await r.get(key)
+                if data is not None:
+                    return data.decode("utf-8")
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis get_tts_audio failed: {e}")
+
+        return self._mem_tts_cache.get(cache_key)
+
+    async def set_tts_audio(self, cache_key: str, audio_b64: str, ttl_seconds: int = 604800) -> None:
+        """Caches base64 audio in Redis (default 7 days) and in-memory fallback."""
+        if not audio_b64:
+            return
+
+        key = self._tts_key(cache_key)
+        try:
+            r = await self._get_redis()
+            if r:
+                # 7-day TTL so common classroom phrases persist across server restarts
+                await r.set(key, audio_b64.encode("utf-8"), ex=ttl_seconds)
+                return
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis set_tts_audio failed: {e}")
+
+        # Fallback to bounded in-memory cache
+        if len(self._mem_tts_cache) >= self._MAX_MEM_TTS:
+            oldest = next(iter(self._mem_tts_cache))
+            self._mem_tts_cache.pop(oldest, None)
+        self._mem_tts_cache[cache_key] = audio_b64
+
+    # =========================================================================
+    # LIFECYCLE CLEANUP
+    # =========================================================================
+
+    async def close(self) -> None:
+        """Closes Redis connections during application shutdown."""
+        if self._redis_client:
+            try:
+                await self._redis_client.close()
+                logger.info("[CacheService] Redis connection pool closed.")
+            except Exception as e:
+                logger.warning(f"[CacheService] Error closing Redis client: {e}")
+            finally:
+                self._redis_client = None
+
+# Singleton instance for application-wide use
+cache_service = CacheService()
