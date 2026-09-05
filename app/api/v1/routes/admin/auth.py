@@ -148,12 +148,37 @@ async def admin_logout(request: Request, response: Response, db: AsyncSession = 
             db.add(TokenBlocklist(jti=token_hash))
             await db.commit()
 
+    # Thoroughly delete all admin and user session cookies across domain and host scopes
     params = _cookie_params(request)
-    response.delete_cookie(key="admin_access_token", **params)
-    response.delete_cookie(key="admin_refresh_token", **params)
+    domain = params.get("domain")
+    cookie_keys = [
+        "admin_access_token",
+        "admin_refresh_token",
+        "admin_logged_in",
+        "learny_admin_token",
+        "learny_admin_refresh_token",
+        "access_token",
+        "refresh_token",
+        "logged_in",
+    ]
 
-    public_params = params.copy()
-    public_params["httponly"] = False
-    response.delete_cookie(key="admin_logged_in", **public_params)
+    domains_to_clear: list[str | None] = [None]
+    if domain:
+        clean_domain = domain.lstrip(".")
+        domains_to_clear.append(clean_domain)
+        domains_to_clear.append(f".{clean_domain}")
+
+    secure = params.get("secure", False)
+    for key in cookie_keys:
+        for d in domains_to_clear:
+            for is_http_only in (True, False):
+                response.delete_cookie(
+                    key=key,
+                    path="/",
+                    domain=d,
+                    samesite="lax",
+                    secure=secure,
+                    httponly=is_http_only,
+                )
     
     return {"message": "Successfully logged out from admin portal"}

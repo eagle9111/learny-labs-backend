@@ -145,6 +145,40 @@ def set_auth_cookies(request: Request, response: Response, access_token: str, re
     )
 
 
+def clear_auth_cookies(request: Request, response: Response):
+    """Thoroughly deletes all auth-related cookies across domain, dot-domain, and host-only."""
+    params = _cookie_params(request)
+    domain = params.get("domain")
+    cookie_keys = [
+        "access_token",
+        "refresh_token",
+        "logged_in",
+        "learny_access_token",
+        "learny_refresh_token",
+    ]
+
+    domains_to_clear: list[str | None] = [None]  # Host-only
+    if domain:
+        clean_domain = domain.lstrip(".")
+        domains_to_clear.append(clean_domain)
+        domains_to_clear.append(f".{clean_domain}")
+
+    secure = params.get("secure", False)
+
+    for key in cookie_keys:
+        for d in domains_to_clear:
+            for is_http_only in (True, False):
+                response.delete_cookie(
+                    key=key,
+                    path="/",
+                    domain=d,
+                    samesite="lax",
+                    secure=secure,
+                    httponly=is_http_only,
+                )
+
+
+
 def _hash_token(token: str) -> str:
     """Hash a token for safe storage in the blocklist."""
     return hashlib.sha256(token.encode()).hexdigest()
@@ -309,13 +343,10 @@ async def logout(
         tokens_to_block.append(auth_header.split(" ", 1)[1].strip())
 
     # 2. Access and refresh tokens from cookies
-    access_cookie = request.cookies.get("access_token")
-    if access_cookie:
-        tokens_to_block.append(access_cookie)
-
-    refresh_cookie = request.cookies.get("refresh_token")
-    if refresh_cookie:
-        tokens_to_block.append(refresh_cookie)
+    for cookie_name in ("access_token", "refresh_token", "learny_access_token", "learny_refresh_token"):
+        c_val = request.cookies.get(cookie_name)
+        if c_val:
+            tokens_to_block.append(c_val)
 
     # 3. Refresh token from body
     if body and body.refresh_token:
@@ -330,14 +361,8 @@ async def logout(
     
     await db.commit()
 
-    # Delete cookies with matching attributes
-    params = _cookie_params()
-    response.delete_cookie(key="access_token", **params)
-    response.delete_cookie(key="refresh_token", **params)
-    
-    public_params = params.copy()
-    public_params["httponly"] = False
-    response.delete_cookie(key="logged_in", **public_params)
+    # Delete cookies across all domain scopes and host
+    clear_auth_cookies(request, response)
     return {"message": "Successfully logged out"}
 
 
@@ -352,13 +377,8 @@ async def delete_account(
 ):
     result = await delete_user_account(current_user, request_data, db, request)
 
-    # Clear auth cookies upon deletion
-    params = _cookie_params()
-    response.delete_cookie(key="access_token", **params)
-    response.delete_cookie(key="refresh_token", **params)
-    public_params = params.copy()
-    public_params["httponly"] = False
-    response.delete_cookie(key="logged_in", **public_params)
+    # Clear auth cookies upon deletion across all scopes
+    clear_auth_cookies(request, response)
 
     return result
 
