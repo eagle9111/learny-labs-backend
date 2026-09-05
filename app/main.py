@@ -199,7 +199,8 @@ app.include_router(persona.router, prefix="/api/v1/persona", tags=["persona"])
 app.include_router(learning_profile.router, prefix="/api/v1/learning-profile", tags=["learning-profile"])
 app.include_router(tts.router, prefix="/api/v1/tts", tags=["tts"])
 
-@app.get("/health")
-@app.get("/api/v1/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
+@app.api_route("/api/v1/health", methods=["GET", "HEAD"])
 def health_check():
     return {"status": "ok"}
+
