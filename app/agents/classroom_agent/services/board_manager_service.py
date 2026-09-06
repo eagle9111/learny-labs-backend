@@ -64,6 +64,10 @@ class BoardManagerService:
         Enforces Lego Grid capacity by soft-hiding evicted items when total Lego units exceed limit.
         Returns created/restored item dict and list of evicted item IDs.
         """
+        if not content or not str(content).strip() or str(content).strip().lower() in ("null", "undefined", "none", "{}", "[]"):
+            logger.warning(f"[BoardManager] Discarded empty or null board item content: {repr(content)}")
+            return {"status": "ignored", "reason": "empty_content"}, []
+
         s_uuid = uuid.UUID(session_id)
         
         # 1. Deduplication & Unhide check

@@ -17,30 +17,49 @@ logger = logging.getLogger("learny.tts")
 def clean_markdown_for_tts(text: str) -> str:
     if not text:
         return ""
-    # 1. Remove pseudo-XML tool calls like <call:manage_board_grid ...>...</call:manage_board_grid> or <call ...>
-    text = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', text, flags=re.IGNORECASE)
+    # 1. Remove pseudo-XML tool calls and inline intent/tool blocks with space (prevents glued sentences)
+    text = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', ' ', text, flags=re.IGNORECASE)
+    text = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', ' ', text, flags=re.IGNORECASE)
+    text = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', ' ', text, flags=re.IGNORECASE)
+    text = re.sub(r'<\s*intent\b[^>]*>.*?(</\s*intent\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<\s*tools?\b[^>]*>.*?(</\s*tools?\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
+    text = re.sub(r'<\s*tool_call\b[^>]*>.*?(</\s*tool_call\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
     # 2. Remove board tags completely ([BOARD]...[/BOARD]) or any partial tags
-    text = re.sub(r'\[BOARD\][\s\S]*?\[\/BOARD\]', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'\[/?BOARD\]', '', text, flags=re.IGNORECASE)
-    # 3. Remove HTML tags
-    text = re.sub(r'<[^>]+>', '', text)
-    # 4. Remove image links ![alt](url) -> ""
-    text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', '', text)
-    # 5. Replace markdown links [text](url) -> text
+    text = re.sub(r'\[BOARD\][\s\S]*?\[\/BOARD\]', ' ', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[/?BOARD\]', ' ', text, flags=re.IGNORECASE)
+    # 3. Remove image links ![alt](url) -> ""
+    text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', ' ', text)
+    # 4. Replace markdown links [text](url) -> text
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
-    # 6. Remove blockquotes, headers, list markers
+    # 5. Remove bare URLs so they are never read out character by character
+    text = re.sub(r'https?://\S+|www\.\S+', ' ', text)
+    # 6. Remove HTML tags
+    text = re.sub(r'<[^>]+>', ' ', text)
+    # 7. Strip common file extensions so Piper doesn'\''t pronounce "dot png", "dot pdf", etc.
+    text = re.sub(r'\.(png|jpg|jpeg|gif|webp|svg|pdf|txt|md|json|py|js|ts|tsx|html|css|mp3|wav|mp4)\b', '', text, flags=re.IGNORECASE)
+    # 8. Convert ellipses to natural comma pause instead of silence or dot
+    text = re.sub(r'\.{2,}', ', ', text)
+    # 9. Fix glued sentence boundaries and punctuation (e.g., "you.Let" -> "you. Let", "1.First" -> "1. First")
+    text = re.sub(r'([a-zA-Z\u0600-\u06FF])\.([a-zA-Z\u0600-\u06FF])', r'\1. \2', text)
+    text = re.sub(r'([a-zA-Z\u0600-\u06FF])!([a-zA-Z\u0600-\u06FF])', r'\1! \2', text)
+    text = re.sub(r'([a-zA-Z\u0600-\u06FF])\?([a-zA-Z\u0600-\u06FF])', r'\1? \2', text)
+    text = re.sub(r'([a-zA-Z\u0600-\u06FF]),([a-zA-Z\u0600-\u06FF])', r'\1, \2', text)
+    text = re.sub(r'(\d+)\.([a-zA-Z\u0600-\u06FF])', r'\1. \2', text)
+    # 10. Replace slashes between words to prevent Piper reading "slash"
+    text = re.sub(r'\band/or\b', 'and or', text, flags=re.IGNORECASE)
+    text = re.sub(r'(?<=[a-zA-Z])\s*/\s*(?=[a-zA-Z])', ' or ', text)
+    # 11. Remove bullet points, blockquotes, headers, list markers
+    text = re.sub(r'[\u2022\u2023\u25E6\u2043\u2219\u00B7\u25AA\u25AB\u25CF\u25CB\u25A0\u25A1]', ' ', text)
+    text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
+    text = re.sub(r'\s*[—–]\s*|\s*--+\s*', ', ', text)
     text = re.sub(r'^\s*>\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'^\s*#+\s+', '', text, flags=re.MULTILINE)
-    text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
-    text = re.sub(r'^\s*\d+\.\s+', '', text, flags=re.MULTILINE)
-    # 7. Heal common OCR word fragmentation artifacts
+    # 12. Heal common OCR word fragmentation artifacts
     text = re.sub(r'\ble\s+ak\s+age\b', 'leakage', text, flags=re.I)
     text = re.sub(r'\bNeut\s+ron\b', 'neutron', text, flags=re.I)
     text = re.sub(r'\bOne\s*-\s*G\s*roup\b', 'One-Group', text, flags=re.I)
     text = re.sub(r'(\b\w+)\s+-\s+(\w+\b)', r'\1-\2', text)
-    # 8. Convert LaTeX fractions and common math symbols to spoken words
+    # 13. Convert LaTeX fractions and common math symbols to spoken words
     text = re.sub(r'\\d?frac\{([^}]+)\}\{([^}]+)\}', r'\1 over \2', text)
     text = re.sub(r'\\(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\b', r'\1', text, flags=re.IGNORECASE)
     text = re.sub(r'\\(Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)\b', r'\1', text)
@@ -68,11 +87,19 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'\^2\b', ' squared', text)
     text = re.sub(r'\^3\b', ' cubed', text)
     text = re.sub(r'\^(\d+)\b', r' to the power of \1', text)
-    # 9. Remove markdown styling characters while strictly preserving Arabic diacritics (harakat / tanween)
-    text = re.sub(r'[*_~`#\$\\]', '', text)
-    text = re.sub(r'\{|\}', '', text)
+    # 14. Remove markdown styling characters while strictly preserving Arabic diacritics (harakat / tanween)
+    text = re.sub(r'[*_~`#\$\\]', ' ', text)
+    text = re.sub(r'[\{\}\[\]\(\)]', ' ', text)
+    text = re.sub(r'call:defaultapi:\S+', '', text)
+    text = re.sub(r'manageboard_g\S+', '', text)
+    # 15. Turn trailing colons into natural comma pauses (e.g. "Note: " -> "Note, ")
+    text = re.sub(r'(?<=\w):(?=\s)', ',', text)
+    # 16. Normalize punctuation spacing
     text = re.sub(r'\s+([,.:;!?])', r'\1', text)
-    # 10. Clean up extra whitespace
+    # 17. Remove isolated stray dots
+    text = re.sub(r'(?<=\s)\.(?=\s|$)', '', text)
+    text = re.sub(r'^\s*\.\s*', '', text)
+    # 18. Clean up extra whitespace
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 

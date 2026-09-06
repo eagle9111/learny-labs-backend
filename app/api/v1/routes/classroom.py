@@ -309,5 +309,6 @@ async def get_active_board_items(
             "priority": item.priority
         }
         for item in items
+        if item.content and str(item.content).strip() and str(item.content).strip().lower() not in ("null", "undefined", "none", "{}", "[]")
     ]
 

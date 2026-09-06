@@ -132,7 +132,7 @@ async def get_session(
     return db_session
 
 @router.patch("/{session_id}", response_model=SessionResponse, status_code=status.HTTP_200_OK)
-@limiter.limit("20/minute")
+@limiter.limit("120/minute")
 async def update_session(
     request: Request,
     session_id: str,
@@ -147,6 +147,13 @@ async def update_session(
         
     if session_data.name is not None:
         db_session.name = session_data.name
+
+    if session_data.time_consumed_minutes is not None:
+        if session_data.time_consumed_minutes > db_session.time_consumed_minutes:
+            db_session.time_consumed_minutes = min(
+                float(session_data.time_consumed_minutes),
+                float(db_session.max_time_minutes) if db_session.max_time_minutes else float(session_data.time_consumed_minutes)
+            )
         
     await db.commit()
     await db.refresh(db_session)

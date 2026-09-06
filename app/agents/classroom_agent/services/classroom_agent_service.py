@@ -415,23 +415,32 @@ class ClassroomAgentService:
 
                 yield format_sse('agent_pipeline_log', step='thinking')
 
-                STREAM_CHUNK_TIMEOUT_SECONDS = 45
+                TOTAL_STREAM_TIMEOUT_SECONDS = 90
+                HEARTBEAT_INTERVAL_SECONDS = 5.0
                 stream_iter = stream.__aiter__()
                 stream_input_tokens = 0
                 stream_output_tokens = 0
+                last_chunk_time = asyncio.get_event_loop().time()
+
                 while True:
                     try:
                         chunk = await asyncio.wait_for(
                             stream_iter.__anext__(),
-                            timeout=STREAM_CHUNK_TIMEOUT_SECONDS
+                            timeout=HEARTBEAT_INTERVAL_SECONDS
                         )
+                        last_chunk_time = asyncio.get_event_loop().time()
                     except StopAsyncIteration:
                         break
                     except asyncio.TimeoutError:
-                        logger.error(f"[ClassroomAgentService] ❌ LLM stream chunk timed out after {STREAM_CHUNK_TIMEOUT_SECONDS}s for session {session_id}")
-                        yield format_sse('error', message="The AI took too long to respond. Please try again.")
-                        has_tool_calls = False
-                        break
+                        now_time = asyncio.get_event_loop().time()
+                        if now_time - last_chunk_time >= TOTAL_STREAM_TIMEOUT_SECONDS:
+                            logger.error(f"[ClassroomAgentService] ❌ LLM stream chunk timed out after {TOTAL_STREAM_TIMEOUT_SECONDS}s for session {session_id}")
+                            yield format_sse('error', message="The AI took too long to respond. Please try again.")
+                            has_tool_calls = False
+                            break
+                        # Send periodic thinking heartbeat to keep SSE connection alive and reset client watchdog
+                        yield format_sse('agent_pipeline_log', step='thinking')
+                        continue
 
                     if first_token_time is None and (chunk.text or chunk.tool_calls):
                         first_token_time = asyncio.get_event_loop().time()
@@ -468,7 +477,12 @@ class ClassroomAgentService:
                                         yield ic
                                 except Exception as e:
                                     logger.warning(f"[ClassroomAgentService] Failed to parse inline intent JSON: {e}")
-                                stream_text_buffer = stream_text_buffer[:match.start()] + stream_text_buffer[match.end():]
+                                before = stream_text_buffer[:match.start()]
+                                after = stream_text_buffer[match.end():]
+                                if before and after and not before.endswith((' ', '\n')) and not after.startswith((' ', '\n')):
+                                    stream_text_buffer = before + " " + after
+                                else:
+                                    stream_text_buffer = before + after
                                 intent_extracted = True
                             else:
                                 # Lookahead check: buffer only if an <intent block is actively forming
@@ -488,12 +502,15 @@ class ClassroomAgentService:
                                 yield format_sse('transcript', sender='ai', text=to_emit)
                                 
                                 # Non-blocking streaming TTS chunking with parallel synthesis
-                                tts_buffer += to_emit
+                                if tts_buffer and not tts_buffer.endswith((' ', '\n')) and not to_emit.startswith((' ', '\n')):
+                                    tts_buffer += " " + to_emit
+                                else:
+                                    tts_buffer += to_emit
                                 tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
                                 for ready_text in ready_texts:
                                     cleaned_t = clean_text_for_tts(ready_text)
                                     async def wrap_tts(t=ready_text, c_t=cleaned_t):
-                                        return t, await tts_service.synthesize(c_t, session_lang_code, gender)
+                                        return c_t, await tts_service.synthesize(c_t, session_lang_code, gender)
                                             
                                     task = asyncio.create_task(wrap_tts())
                                     tts_tasks.append(task)
@@ -547,13 +564,16 @@ class ClassroomAgentService:
                                 function_calls_to_run.append(_FC(fn_name, args_dict, call_id, getattr(call, "thought_signature", None)))
 
                 if stream_text_buffer:
-                    clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', '', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
+                    clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', ' ', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
                     clean_rem = _sanitize_ai_text(clean_rem)
                     if clean_rem:
                         ai_accumulated_text.append(clean_rem)
                         turn_text_chunks.append(clean_rem)
                         yield format_sse('transcript', sender='ai', text=clean_rem)
-                        tts_buffer += clean_rem
+                        if tts_buffer and not tts_buffer.endswith((' ', '\n')) and not clean_rem.startswith((' ', '\n')):
+                            tts_buffer += " " + clean_rem
+                        else:
+                            tts_buffer += clean_rem
                     stream_text_buffer = ""
                 
                 total_input_tokens += stream_input_tokens
@@ -713,7 +733,7 @@ class ClassroomAgentService:
         for final_text in final_texts:
             cleaned_final = clean_text_for_tts(final_text)
             async def wrap_tts_final(t=final_text, c_t=cleaned_final):
-                return t, await tts_service.synthesize(c_t, session_lang_code, gender)
+                return c_t, await tts_service.synthesize(c_t, session_lang_code, gender)
             task = asyncio.create_task(wrap_tts_final())
             tts_tasks.append(task)
 

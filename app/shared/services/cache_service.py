@@ -24,9 +24,11 @@ class CacheService:
         self._mem_doc_cache: dict[str, tuple[float, bytes]] = {}
         self._mem_tts_cache: dict[str, str] = {}
         self._mem_active_turns: dict[str, str] = {}
+        self._mem_vision_cache: dict[str, str] = {}
 
         self._MAX_MEM_DOCS = 100
         self._MAX_MEM_TTS = 1500
+        self._MAX_MEM_VISION = 500
         self._MAX_DOC_CACHE_BYTES = 15 * 1024 * 1024  # 15MB cap per document
 
     async def _get_redis(self):
@@ -76,6 +78,9 @@ class CacheService:
 
     def _tts_key(self, cache_key: str) -> str:
         return f"learny:tts:{cache_key.strip()}"
+
+    def _vision_key(self, image_hash: str) -> str:
+        return f"learny:vision:{image_hash.strip()}"
 
     # =========================================================================
     # DOCUMENT / PDF CACHE
@@ -224,6 +229,46 @@ class CacheService:
             oldest = next(iter(self._mem_tts_cache))
             self._mem_tts_cache.pop(oldest, None)
         self._mem_tts_cache[cache_key] = audio_b64
+
+    # =========================================================================
+    # VISION OCR / DESCRIPTION CACHE (One-time analyzer cache)
+    # =========================================================================
+
+    async def get_vision(self, image_hash: str) -> Optional[str]:
+        """Fetches cached vision description from Redis or in-memory fallback."""
+        key = self._vision_key(image_hash)
+        try:
+            r = await self._get_redis()
+            if r:
+                raw = await r.get(key)
+                if raw is not None:
+                    return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis get_vision failed: {e}")
+
+        return self._mem_vision_cache.get(image_hash)
+
+    async def set_vision(self, image_hash: str, description: str, ttl_seconds: int = 86400) -> None:
+        """Caches visual description (default 24h) to avoid repeated vision LLM calls."""
+        if not description:
+            return
+
+        key = self._vision_key(image_hash)
+        try:
+            r = await self._get_redis()
+            if r:
+                await r.set(key, description.encode("utf-8"), ex=ttl_seconds)
+                return
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis set_vision failed: {e}")
+
+        # Fallback to bounded in-memory cache
+        if len(self._mem_vision_cache) >= self._MAX_MEM_VISION:
+            oldest = next(iter(self._mem_vision_cache))
+            self._mem_vision_cache.pop(oldest, None)
+        self._mem_vision_cache[image_hash] = description
 
     # =========================================================================
     # LIFECYCLE CLEANUP

@@ -63,6 +63,7 @@ class SessionCreate(BaseModel):
 
 class SessionUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
+    time_consumed_minutes: Optional[float] = Field(None, ge=0.0)
 
     @field_validator('name')
     @classmethod

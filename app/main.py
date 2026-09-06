@@ -168,7 +168,7 @@ app.add_middleware(GZipMiddleware, minimum_size=1000)
 cors_origin_regex = (
     r"^https://([a-zA-Z0-9-]+\.)?learny-labs\.com$"
     if settings.ENVIRONMENT.lower() == "production"
-    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me)(:\d+)?$"
+    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
 )
 
 app.add_middleware(

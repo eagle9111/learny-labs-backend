@@ -92,6 +92,19 @@ class TestTTSChunker:
         assert "plus" in result
         assert "equals" in result
 
+    def test_clean_text_fixes_glued_punctuation_and_extensions(self):
+        result = clean_text_for_tts("displayed for you.Let me refresh image.png on your board.I have put it back")
+        assert "you. Let" in result
+        assert "board. I" in result
+        assert ".png" not in result
+        assert "image on your board" in result
+
+    def test_clean_text_converts_ellipses_and_slashes(self):
+        result = clean_text_for_tts("Wait... what happened? Choose this and/or that.")
+        assert "..." not in result
+        assert "Wait, what happened?" in result
+        assert "and or that" in result
+
     def test_extract_chunks_splits_on_sentence_end(self):
         buf = "This is the first sentence. This is the second sentence."
         remaining, chunks = extract_tts_text_chunks(buf)

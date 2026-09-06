@@ -180,7 +180,7 @@ async def _extract_single_doc(
     text_content = ""
     image_url = None
 
-    # Image documents: perform local ONNX OCR in background thread
+    # Image documents: perform local ONNX OCR + Gemini Vision for diagrams/visuals
     if lower_url.endswith(('.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif')):
         image_url = url
         ocr_text = await asyncio.to_thread(_run_local_ocr, doc_bytes)
@@ -191,23 +191,51 @@ async def _extract_single_doc(
         file_ext = filename.rsplit('.', 1)[-1].upper() if '.' in filename else "IMAGE"
         file_size_kb = round(len(doc_bytes) / 1024, 1)
 
-        if ocr_text and len(ocr_text.strip()) > 20:
-            # Good OCR extraction — use extracted text directly
-            text_content = (
-                f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                f"Extracted text from image:\n{ocr_text}"
+        mime_map = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+        }
+        mime_type = "image/png"
+        for ext, m in mime_map.items():
+            if lower_url.endswith(ext):
+                mime_type = m
+                break
+
+        # If OCR text is sparse (< 50 chars) or image is visual (diagram, photo, cartoon, illustration):
+        # Use Gemini Vision as a one-time service to get full visual & text understanding
+        if not ocr_text or len(ocr_text.strip()) < 50:
+            logger.info(f"[Document Tool] Image '{filename}' has minimal local OCR text ({len(ocr_text.strip()) if ocr_text else 0} chars). Analyzing with Gemini Vision...")
+            from app.shared.services.gemini_vision_service import gemini_vision_service
+            vision_desc = await gemini_vision_service.describe_image(
+                doc_bytes,
+                filename=filename,
+                mime_type=mime_type
             )
+            if vision_desc:
+                text_content = (
+                    f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                    f"Visual Image Description & OCR Transcription:\n{vision_desc}\n\n"
+                    f"Image URL: {url}\n"
+                    f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
+                )
+            else:
+                partial = f"\nExtracted Text: {ocr_text.strip()}" if ocr_text and ocr_text.strip() else ""
+                text_content = (
+                    f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                    f"Visual document (diagram, illustration, or photo).\n"
+                    f"Subject/Context hints: {name_hints}{partial}\n"
+                    f"Image URL: {url}\n"
+                    f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
+                )
         else:
-            # Image is likely a diagram/photo/illustration with minimal text
-            partial = f"Partial OCR text: {ocr_text.strip()}\n" if ocr_text and ocr_text.strip() else ""
             text_content = (
                 f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                f"This is a visual document (diagram, photo, or illustration).\n"
-                f"Filename context: {name_hints}\n"
-                f"{partial}"
-                f"Image URL: {url}\n\n"
-                f"Since you cannot directly see this image, ask the student to describe "
-                f"what they see, then teach based on their description and the filename context."
+                f"Extracted text from image:\n{ocr_text}\n\n"
+                f"Image URL: {url}\n"
+                f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
             )
 
     # PDF documents: parse & OCR in background thread
@@ -222,6 +250,28 @@ async def _extract_single_doc(
         )
         page_num = max(1, start_page)
         image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
+
+        # If a page is purely visual / diagram with no detected text, analyze with Gemini Vision
+        if "[Visual diagram / illustration or no text detected on this page]" in text_content:
+            try:
+                import pymupdf
+                doc_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
+                if 0 <= (page_num - 1) < len(doc_pdf):
+                    pix = doc_pdf[page_num - 1].get_pixmap(dpi=150)
+                    from app.shared.services.gemini_vision_service import gemini_vision_service
+                    vision_desc = await gemini_vision_service.describe_image(
+                        pix.tobytes("png"),
+                        filename=f"{filename} - Page {page_num}",
+                        mime_type="image/png"
+                    )
+                    if vision_desc:
+                        text_content = text_content.replace(
+                            "[Visual diagram / illustration or no text detected on this page]",
+                            f"Visual Diagram / Content Analysis:\n{vision_desc}"
+                        )
+            except Exception as pdf_v_err:
+                logger.warning(f"[Document Tool] Gemini vision PDF page fallback error: {pdf_v_err}")
+
         text_content = (
             f"[PDF VISUAL PAGE IMAGE: {image_url}]\n"
             f"Note: Post this page directly on the student's board with `manage_board_grid(action='add', content_type='image', content='{image_url}', title='{filename} - Page {page_num}')` so the student can view the exact visual page layout, formulas, and diagrams.\n\n"

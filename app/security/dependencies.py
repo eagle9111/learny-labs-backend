@@ -19,13 +19,18 @@ async def get_current_user(request: Request, db: AsyncSession = Depends(get_db))
     if auth_header and auth_header.startswith("Bearer "):
         candidate_tokens.append(auth_header.split(" ", 1)[1].strip())
 
+    # Query param token (for <img>, <a>, <audio>, media elements direct browser loading)
+    query_token = request.query_params.get("token")
+    if query_token:
+        candidate_tokens.append(query_token.strip())
+
     # User access token cookie
-    access_cookie = request.cookies.get("access_token")
+    access_cookie = request.cookies.get("access_token") or request.cookies.get("learny_access_token")
     if access_cookie:
         candidate_tokens.append(access_cookie)
 
     # Admin access token cookie
-    admin_cookie = request.cookies.get("admin_access_token")
+    admin_cookie = request.cookies.get("admin_access_token") or request.cookies.get("learny_admin_token")
     if admin_cookie:
         candidate_tokens.append(admin_cookie)
 
