@@ -1,5 +1,6 @@
 import logging
 import re
+from uuid import UUID
 from typing import List, Optional, Union, cast
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -392,21 +393,26 @@ async def get_session_board_notes(
     return list(result_notes.scalars().all())
 
 @router.get("/{session_id}/documents", response_model=List[ProjectDocumentResponse], status_code=status.HTTP_200_OK)
-@limiter.limit("15/minute")
+@limiter.limit("30/minute")
 async def get_session_documents(
     request: Request,
     session_id: str,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result_session = await db.execute(select(Session).filter(Session.id == session_id, Session.user_id == current_user.id))
+    try:
+        session_uuid = UUID(session_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid session ID format")
+
+    result_session = await db.execute(select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id))
     db_session = result_session.scalars().first()
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
     # Fetch Project to get documents (lazy loading won't work in async without specific configuration)
     if not db_session.project_id:
         return []
-    result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
+    result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id).order_by(ProjectDocument.filename.asc()))
     return list(result_docs.scalars().all())
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)

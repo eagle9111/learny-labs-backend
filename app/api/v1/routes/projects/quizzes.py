@@ -216,7 +216,7 @@ async def retry_project_quiz(
 
 
 @router.post("/{project_id}/quizzes/{quiz_id}/continue", response_model=QuizSummaryResponse)
-@limiter.limit("5/minute")
+@limiter.limit("20/minute")
 async def continue_project_quiz(
     request: Request,
     project_id: UUID,

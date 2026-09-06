@@ -53,20 +53,20 @@ class QuizDeduplicator:
             if cand_norm == ex_norm:
                 return True
 
-            # 2. Substring containment if length is high (>80% overlap)
+            # 2. Substring containment if length is high (>85% overlap)
             if len(cand_norm) > 20 and len(ex_norm) > 20:
                 if cand_norm in ex_norm or ex_norm in cand_norm:
                     ratio = min(len(cand_norm), len(ex_norm)) / max(len(cand_norm), len(ex_norm))
-                    if ratio > 0.80:
+                    if ratio > 0.85:
                         return True
 
-            # 3. High Jaccard token similarity (> 70% word overlap on question stem)
+            # 3. High Jaccard token similarity (> 85% word overlap on question stem)
             if cand_words:
                 ex_words = set(w for w in ex_norm.split() if len(w) > 2)
                 if ex_words:
                     intersection = len(cand_words & ex_words)
                     union = len(cand_words | ex_words)
-                    if union > 0 and (intersection / union) >= 0.70:
+                    if union > 0 and (intersection / union) >= 0.85:
                         return True
 
             # 4. Options identity: if 3 or 4 options are identical, it's testing the exact same MCQ

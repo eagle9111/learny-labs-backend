@@ -16,6 +16,7 @@ from app.shared.services.cloudflare_service import upload_file_to_r2, delete_fil
 from app.core.file_validation import validate_upload_file, validate_document_length, MAX_TOTAL_SIZE_BYTES
 from app.core.rate_limiter import limiter
 from app.models.project import Project
+from app.models.session import Session
 from app.shared.services.cache_service import cache_service
 
 from app.core.url_validator import validate_safe_storage_url
@@ -47,14 +48,27 @@ def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:
     return pix.tobytes("png")
 
 @router.post("/", response_model=ProjectDocumentResponse, status_code=status.HTTP_201_CREATED)
-@limiter.limit("5/minute")
+@limiter.limit("20/minute")
 async def upload_document(
     request: Request,
     project_id: Optional[UUID] = Form(None),
+    session_id: Optional[str] = Form(None),
     file: UploadFile = File(...),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
+    if not project_id and session_id:
+        try:
+            session_uuid = UUID(session_id)
+            result_s = await db.execute(
+                select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+            )
+            db_session = result_s.scalars().first()
+            if db_session and db_session.project_id:
+                project_id = db_session.project_id
+        except (ValueError, TypeError):
+            pass
+
     if project_id:
         result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
         db_project = result.scalars().first()
@@ -108,7 +122,7 @@ async def upload_document(
         )
 
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
-@limiter.limit("10/minute")
+@limiter.limit("20/minute")
 async def delete_document(
     request: Request,
     document_id: UUID,

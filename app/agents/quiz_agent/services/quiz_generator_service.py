@@ -217,13 +217,15 @@ class QuizGeneratorService:
         # ======================================================================
         if target_questions <= 25:
             fast_semaphore = get_fast_lane_semaphore()
+            # Buffer initial fast-lane generation by ~25-30% (e.g. 10 -> 13) so deduplication or LLM undergeneration never leaves a shortfall
+            buffered_target = min(35, max(target_questions + 3, math.ceil(target_questions * 1.25)))
             batch_prompt = QuizPromptBuilder.build_batch_prompt(
                 prompt=payload.prompt,
                 language_val=language_val,
                 diff_val=diff_val,
                 grade_val=grade_val,
                 curriculum_val=curriculum_val,
-                count=target_questions,
+                count=buffered_target,
                 batch_idx=0,
                 num_batches=1,
                 context_str=context_str,
@@ -242,6 +244,7 @@ class QuizGeneratorService:
                     generated_questions.append(candidate)
 
             # Fast top-up if any deficit remained
+            extra_questions: List[LLMQuizQuestion] = []
             if len(generated_questions) < target_questions:
                 deficit = target_questions - len(generated_questions)
                 recent_stems = [
@@ -249,25 +252,38 @@ class QuizGeneratorService:
                     for q in generated_questions
                     if (q.question_text or q.question)
                 ]
+                buffered_topup = max(5, math.ceil(deficit * 1.5))
                 top_up_prompt = QuizPromptBuilder.build_topup_prompt(
                     prompt=payload.prompt,
                     language_val=language_val,
                     diff_val=diff_val,
                     grade_val=grade_val,
                     curriculum_val=curriculum_val,
-                    deficit=deficit,
+                    deficit=buffered_topup,
                     context_str=context_str,
                     recent_stems=recent_stems,
                 )
                 async with fast_semaphore:
-                    extra = await cls._generate_batch(
+                    extra_questions = await cls._generate_batch(
                         system_instruction=system_instruction,
                         batch_prompt=top_up_prompt,
                     )
-                for candidate in extra:
+                for candidate in extra_questions:
                     if len(generated_questions) >= target_questions:
                         break
                     if not QuizDeduplicator.is_duplicate_question(candidate, generated_questions):
+                        generated_questions.append(candidate)
+
+            # Safety fallback: if strict deduplication still left us short, accept non-identical candidate
+            if len(generated_questions) < target_questions:
+                all_pool = raw_questions + extra_questions
+                for candidate in all_pool:
+                    if len(generated_questions) >= target_questions:
+                        break
+                    cand_stem = QuizDeduplicator.normalize_question_stem(candidate.question_text or candidate.question or "")
+                    if not cand_stem:
+                        continue
+                    if not any(QuizDeduplicator.normalize_question_stem(g.question_text or g.question or "") == cand_stem for g in generated_questions):
                         generated_questions.append(candidate)
 
             if not generated_questions:
@@ -647,15 +663,28 @@ class QuizGeneratorService:
                     logger.error(f"[QuizGeneratorService] Project {project_id} not found")
                     return
 
-                existing_questions_orm = list(quiz.questions) if quiz.questions else []
-                current_count = len(existing_questions_orm)
+                existing_questions_data = [
+                    {
+                        "question_text": (q.question_text or "").strip(),
+                        "options": [
+                            {
+                                "id": str(getattr(opt, "id", None) or (opt.get("id", "A") if isinstance(opt, dict) else "A")).strip().upper(),
+                                "text": str(getattr(opt, "text", None) or (opt.get("text", "") if isinstance(opt, dict) else "")).strip(),
+                            }
+                            for opt in (q.options if isinstance(q.options, list) else [])
+                        ],
+                        "correct_option_id": q.correct_option_id or "A",
+                    }
+                    for q in (quiz.questions or [])
+                ]
+                current_count = len(existing_questions_data)
                 actual_deficit = max(1, (quiz.max_questions or 10) - current_count)
 
                 # Collect existing question stems for anti-duplication
                 existing_stems = [
-                    (q.question_text or "").strip()
-                    for q in existing_questions_orm
-                    if q.question_text
+                    d["question_text"]
+                    for d in existing_questions_data
+                    if d["question_text"]
                 ]
 
                 context_str = await cls.extract_study_context(
@@ -687,10 +716,11 @@ class QuizGeneratorService:
                 f"[QuizGeneratorService] Continuing quiz {quiz_id}: current_count={current_count}, target={quiz.max_questions}, deficit={actual_deficit}"
             )
             raw_new_questions: List[LLMQuizQuestion] = []
+            extra: List[LLMQuizQuestion] = []
 
             if actual_deficit <= 25:
-                # Fast Lane: single batch with fast lane semaphore
-                buffered_deficit = max(actual_deficit + 2, math.ceil(actual_deficit * 1.3))
+                # Fast Lane: single batch with generous buffer (minimum 5) so at least actual_deficit questions succeed deduplication
+                buffered_deficit = max(actual_deficit + 4, 5)
                 top_up_prompt = QuizPromptBuilder.build_topup_prompt(
                     prompt=topic_prompt,
                     language_val=language_val,
@@ -754,11 +784,11 @@ class QuizGeneratorService:
             # Build mock LLMQuizQuestion models for existing questions to run deduplicator
             existing_llm_models = [
                 LLMQuizQuestion(
-                    question_text=q.question_text,
-                    options=q.options if isinstance(q.options, list) else [],
-                    correct_option_id=q.correct_option_id or "A",
+                    question_text=d["question_text"],
+                    options=d["options"],
+                    correct_option_id=d["correct_option_id"],
                 )
-                for q in existing_questions_orm
+                for d in existing_questions_data
             ]
 
             accepted_questions: List[LLMQuizQuestion] = []
@@ -780,7 +810,7 @@ class QuizGeneratorService:
                     for q in accepted_questions
                     if (q.question_text or q.question)
                 ]
-                buffered_topup_count = max(actual_deficit - len(accepted_questions) + 2, math.ceil((actual_deficit - len(accepted_questions)) * 1.3))
+                buffered_topup_count = max(shortfall + 4, 5)
                 top_up_prompt = QuizPromptBuilder.build_topup_prompt(
                     prompt=topic_prompt,
                     language_val=language_val,
@@ -806,6 +836,20 @@ class QuizGeneratorService:
                             accepted_questions.append(candidate)
                 except Exception as topup_err:
                     logger.warning(f"[QuizGeneratorService] Supplemental top-up batch error: {topup_err}")
+
+            # Safety fallback: if strict deduplication still left us short, accept candidates whose stems are not exact matches
+            if len(accepted_questions) < actual_deficit:
+                all_pool = raw_new_questions + extra
+                for candidate in all_pool:
+                    if len(accepted_questions) >= actual_deficit:
+                        break
+                    cand_stem = QuizDeduplicator.normalize_question_stem(candidate.question_text or candidate.question or "")
+                    if not cand_stem:
+                        continue
+                    already_in_existing = any(QuizDeduplicator.normalize_question_stem(d["question_text"]) == cand_stem for d in existing_questions_data)
+                    already_in_accepted = any(QuizDeduplicator.normalize_question_stem(a.question_text or a.question or "") == cand_stem for a in accepted_questions)
+                    if not already_in_existing and not already_in_accepted:
+                        accepted_questions.append(candidate)
 
             # Phase 3: Fast DB write (~15ms)
             async with session_factory() as db:
