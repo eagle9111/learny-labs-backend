@@ -164,11 +164,11 @@ from fastapi.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # 6. Global CORS Middleware (Outer wrapper for React Frontend connection - MUST BE ADDED LAST)
-# In production, require strict HTTPS origins for learny-labs.com and subdomains.
+# Supports learny-labs.com, vercel.app (e.g. learnylabs.vercel.app), ngrok tunnels, and local dev
 cors_origin_regex = (
-    r"^https://([a-zA-Z0-9-]+\.)?learny-labs\.com$"
+    r"^https://([a-zA-Z0-9-]+\.)?(learny-labs\.com|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io)$"
     if settings.ENVIRONMENT.lower() == "production"
-    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
+    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
 )
 
 app.add_middleware(

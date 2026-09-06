@@ -94,24 +94,23 @@ def _cookie_params(request: Request | None = None) -> dict:
     )
     enforce_secure = not is_dev or is_https
 
+    # For cross-site HTTPS requests (e.g. Vercel frontend talking to ngrok/API), SameSite=None is required
+    samesite_mode = "none" if enforce_secure else "lax"
+
     params: dict = {
         "httponly": True,
         "secure": enforce_secure,
-        "samesite": "lax",
+        "samesite": samesite_mode,
         "path": "/",
     }
-    # Only set domain for real domain names (Chrome explicitly rejects Domain=localhost)
+    # Only set domain for real domain names; host-only cookies (domain=None) for ngrok/localhost
     domain = None
     if settings.COOKIE_DOMAIN and settings.COOKIE_DOMAIN.lower() not in ("localhost", "127.0.0.1", ""):
         domain = settings.COOKIE_DOMAIN
     elif request is not None:
-        source_host = (
-            request.headers.get("origin")
-            or request.headers.get("referer")
-            or request.headers.get("host")
-            or ""
-        ).lower()
-        domain = extract_root_domain(source_host)
+        backend_host = request.headers.get("host", "").lower()
+        if "learny-labs.com" in backend_host:
+            domain = "learny-labs.com"
 
     if domain:
         params["domain"] = domain

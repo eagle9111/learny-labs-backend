@@ -27,14 +27,19 @@ def clean_markdown_for_tts(text: str) -> str:
     # 2. Remove board tags completely ([BOARD]...[/BOARD]) or any partial tags
     text = re.sub(r'\[BOARD\][\s\S]*?\[\/BOARD\]', ' ', text, flags=re.IGNORECASE)
     text = re.sub(r'\[/?BOARD\]', ' ', text, flags=re.IGNORECASE)
-    # 3. Remove image links ![alt](url) -> ""
+    # 3. Remove markdown code blocks completely (TTS should not read raw code)
+    text = re.sub(r'```[\s\S]*?```', ' ', text)
+    # 3.1 Remove inline code completely if it's very symbol-heavy, but usually stripping backticks is enough.
+    # 4. Remove image links ![alt](url) -> ""
     text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', ' ', text)
-    # 4. Replace markdown links [text](url) -> text
+    # 5. Replace markdown links [text](url) -> text
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
-    # 5. Remove bare URLs so they are never read out character by character
+    # 6. Remove bare URLs so they are never read out character by character
     text = re.sub(r'https?://\S+|www\.\S+', ' ', text)
-    # 6. Remove HTML tags
+    # 7. Remove HTML tags
     text = re.sub(r'<[^>]+>', ' ', text)
+    # 7.1 Strip common programming symbols to prevent weird TTS reading
+    text = re.sub(r'->|=>|<-|←|→|//|/\*|\*/|==|!=|>=|<=', ' ', text)
     # 7. Strip common file extensions so Piper doesn'\''t pronounce "dot png", "dot pdf", etc.
     text = re.sub(r'\.(png|jpg|jpeg|gif|webp|svg|pdf|txt|md|json|py|js|ts|tsx|html|css|mp3|wav|mp4)\b', '', text, flags=re.IGNORECASE)
     # 8. Convert ellipses to natural comma pause instead of silence or dot
