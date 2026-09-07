@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     MAX_CONCURRENT_QUIZ_BATCHES: int = 250
     ADMIN_EMAIL: str = "admin@learny-labs.com"
     ADMIN_PASSWORD: str = ""
+    NOTIFICATION_RETENTION_DAYS: int = 30
 
     ZOHO_SERVER_NAME: str = "smtp.zoho.com"
     ZOHO_DOMAIN: str = ""

@@ -55,13 +55,16 @@ class AdminInboxItem(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class AdminInboxResponse(BaseModel):
-    items: List[AdminInboxItem]
+class BaseAdminInboxResponse(BaseModel):
     total: int
     page: int
     page_size: int
     total_pages: int
     unread_count: int
+
+
+class AdminInboxResponse(BaseAdminInboxResponse):
+    items: List[AdminInboxItem] = Field(default_factory=list)
 
 
 class AdminSendMessageRequest(BaseModel):
@@ -121,8 +124,9 @@ class NotificationListItem(AdminInboxItem):
     org_email_slug: Optional[str] = None
 
 
-class NotificationListResponse(AdminInboxResponse):
+class NotificationListResponse(BaseAdminInboxResponse):
     """Extended response with extra counters."""
+    items: List[NotificationListItem] = Field(default_factory=list)
     pending_limit_requests_count: int = 0
 
 

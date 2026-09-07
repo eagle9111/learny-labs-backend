@@ -22,6 +22,7 @@ from app.models.email_verification import EmailVerification
 from app.models.curriculum_rag import CurriculumDocument
 
 from app.models.notification import Notification
+from app.models.user_notification_state import UserNotificationState
 from app.models.pricing_plan import PricingPlan
 
 __all__ = [
@@ -49,5 +50,6 @@ __all__ = [
     "EmailVerification",
     "CurriculumDocument",
     "Notification",
+    "UserNotificationState",
     "PricingPlan",
 ]
