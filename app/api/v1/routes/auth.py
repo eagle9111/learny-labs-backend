@@ -315,7 +315,7 @@ async def refresh_token(
     user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
 
     # Blocklist the old refresh token so it can't be reused
-    db.add(TokenBlocklist(jti=token_hash))
+    db.add(TokenBlocklist(jti=token_hash, blocked_at=datetime.now(timezone.utc)))
     await db.commit()
 
     # Probabilistically clean up expired tokens from the blocklist
