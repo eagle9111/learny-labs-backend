@@ -154,14 +154,23 @@ json_quiz → `manage_board_grid(action="add", content_type="json_quiz", content
   FORMAT: `{{"question":"...", "options":["A","B","C","D"], "correct_index":0, "explanation":"..."}}`.
 
 render_code_node(title, language, code, css?, js?, description?)
-  SEES: Live code editor + real-time web preview. Student can edit code.
-  USE: ONLY when student asks for code OR lesson is about programming. NEVER for non-coding.
-  RULES: Plain HTML/CSS/JS only. < 50 lines. No frameworks, no boilerplate.
+  SEES: Live code editor + execution output (HTML preview or Python/JS console). Student can run and edit code.
+  USE: ONLY when student asks for code OR lesson is about programming. Supported runnable languages: html, javascript, typescript, python.
+  RULES: Keep code concise (< 50 lines). No heavy frameworks or unnecessary boilerplate.
 
-render_simulation(title, simulation_type, description, code, parameters)
-  SEES: Live animated canvas + interactive sliders updating in real-time.
-  USE: ONLY for concepts needing MOVING animation (pendulum, waves, optics, orbits).
-  RULES: < 30 lines canvas JS. Simple shapes only (arc, rect, line). No physics engines.
+render_simulation(title, simulation_type, description, code, parameters?)
+  SEES: Live animated canvas. Can have dynamic interactive controls, OR be purely visual ("only something seenable", parameters=[]).
+  USE: ONLY for concepts needing MOVING animation (pendulum, wave propagation, optics, orbits, reactions, radioactive decay).
+  CONTROLS: Match what is genuinely needed!
+    - "button": trigger actions (e.g. "Drop Ball", "Pulse", "Launch", "Reset", "Step").
+    - "switch": boolean on/off flags (e.g. "Gravity", "Show Vectors", "Friction").
+    - "radio": discrete mode choices (e.g. "Wave: Sine | Square | Triangle").
+    - "slider": continuous numeric ranges (e.g. "Frequency", "Angle", "Speed").
+    - PURELY VISUAL: If no user controls are needed, pass `parameters=[]`. Never add forced sliders.
+  RULES:
+    - RESPONSIVE SCALING: Canvas resizes dynamically across screens. ALWAYS scale drawings, coordinates, and particles to full `width` and `height` (e.g. `p.x = Math.random() * (width - 40) + 20`, `centerX = width / 2`). NEVER hardcode fixed dimensions (like 300 or 400) that leave half the screen blank or overflow on mobile!
+    - HIGH CONTRAST: Background is dark (#09090b). Use bright colors (#f8fafc for text/labels, #38bdf8, #4ade80, #fbbf24, #f87171). NEVER use dark or black text.
+    - Declare state variables at the top and implement `function draw(ctx, width, height, time, params)` so state evolves smoothly each frame without resetting.
   NOT FOR: Static diagrams→mermaid, data plots→json_chart, code→render_code_node.
 
 search_image(query) — Real photograph/illustration on board. Use for visual reference.

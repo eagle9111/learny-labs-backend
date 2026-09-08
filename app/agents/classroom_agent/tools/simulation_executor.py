@@ -13,6 +13,10 @@ def _clean_code_fence(raw: str) -> str:
     text = (raw or "").strip()
     text = re.sub(r'^```[a-zA-Z0-9_-]*\s*', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\s*```$', '', text)
+    # Strip wrapping <script> tags if model enclosed JavaScript inside HTML script tags
+    script_match = re.search(r'<script[^>]*>([\s\S]*?)<\/script>', text, flags=re.IGNORECASE)
+    if script_match:
+        text = script_match.group(1).strip()
     return text.strip()
 
 async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
@@ -25,12 +29,12 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
 
     parameters = fn_args.get("parameters", [])
     
-    # If parameters is a string (legacy/fallback), try to parse it, otherwise use it directly if it's already a list
+    # Handle list, dict, or json string gracefully
     parameters_json = "[]"
-    if isinstance(parameters, list):
+    if isinstance(parameters, (list, dict)):
         parameters_json = json.dumps(parameters)
     elif isinstance(parameters, str):
-        parameters_json = parameters
+        parameters_json = parameters.strip() or "[]"
 
     payload = {
         "title": title,

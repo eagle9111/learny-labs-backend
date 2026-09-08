@@ -46,7 +46,12 @@ _INJECTION_PATTERNS = re.compile(
     re.IGNORECASE
 )
 
-from app.common.text_sanitizer import sanitize_ai_text as _sanitize_ai_text, has_unclosed_thinking_tag
+from app.common.text_sanitizer import (
+    sanitize_ai_text as _sanitize_ai_text,
+    has_unclosed_thinking_tag,
+    deduplicate_consecutive_sentences,
+    strip_duplicate_turn_greetings,
+)
 
 
 def _extract_system_instruction_text(system_instruction: types.ContentUnion | None) -> str:
@@ -493,18 +498,15 @@ class ClassroomAgentService:
                             continue
 
                         if stream_text_buffer:
-                            to_emit = _sanitize_ai_text(stream_text_buffer)
+                            to_emit = _sanitize_ai_text(stream_text_buffer, strip=False)
                             stream_text_buffer = ""
-                            if to_emit.strip() or ai_accumulated_text:
+                            if to_emit:
                                 ai_accumulated_text.append(to_emit)
                                 turn_text_chunks.append(to_emit)
                                 yield format_sse('transcript', sender='ai', text=to_emit)
                                 
                                 # Non-blocking streaming TTS chunking with parallel synthesis
-                                if tts_buffer and not tts_buffer.endswith((' ', '\n')) and not to_emit.startswith((' ', '\n')):
-                                    tts_buffer += " " + to_emit
-                                else:
-                                    tts_buffer += to_emit
+                                tts_buffer += to_emit
                                 tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
                                 for ready_text in ready_texts:
                                     cleaned_t = clean_text_for_tts(ready_text)
@@ -563,16 +565,13 @@ class ClassroomAgentService:
                                 function_calls_to_run.append(_FC(fn_name, args_dict, call_id, getattr(call, "thought_signature", None)))
 
                 if stream_text_buffer:
-                    clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', ' ', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE).strip()
-                    clean_rem = _sanitize_ai_text(clean_rem)
+                    clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', ' ', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE)
+                    clean_rem = _sanitize_ai_text(clean_rem, strip=False)
                     if clean_rem:
                         ai_accumulated_text.append(clean_rem)
                         turn_text_chunks.append(clean_rem)
                         yield format_sse('transcript', sender='ai', text=clean_rem)
-                        if tts_buffer and not tts_buffer.endswith((' ', '\n')) and not clean_rem.startswith((' ', '\n')):
-                            tts_buffer += " " + clean_rem
-                        else:
-                            tts_buffer += clean_rem
+                        tts_buffer += clean_rem
                     stream_text_buffer = ""
                 
                 total_input_tokens += stream_input_tokens
@@ -693,8 +692,24 @@ class ClassroomAgentService:
                 )
 
             # Guarantee that Gemini continues speaking to the student after tool calls
+            # If the tutor already spoke substantial text/question before calling the tool,
+            # instruct the model NOT to repeat its greeting, intro, or check question!
+            turn_text_so_far = "".join(turn_text_chunks).strip()
+            has_spoken_already = bool(turn_text_so_far and len(turn_text_so_far) > 20)
+
+            if has_spoken_already:
+                tool_prompt = (
+                    "[Tool execution complete. The blackboard/simulation has been updated and is visible to the student. "
+                    "You ALREADY introduced the lesson and asked your check question in this turn. "
+                    "Do NOT repeat your greeting or check question. Conclude this turn immediately without repeating yourself.]"
+                )
+            else:
+                tool_prompt = (
+                    "[Tool execution complete. Speak directly to the student now with your concise spoken insight and 1 focused check question.]"
+                )
+
             tool_responses.append(
-                types.Part.from_text(text="[Tool execution complete. Speak directly to the student now with your concise spoken insight and 1 focused check question.]")
+                types.Part.from_text(text=tool_prompt)
             )
 
             # Append the user's turn containing function responses to continue generation
@@ -745,12 +760,15 @@ class ClassroomAgentService:
                 yield format_sse('audio', audioContent=audio_content)
         tts_tasks.clear()
 
-        # 3. Save full AI transcript to DB and trigger summarizer
+        # 3. Clean full AI transcript, deduplicate any duplicate greeting blocks or sentences, and save to DB
+        full_ai_text = "".join(ai_accumulated_text).strip()
+        cleaned_ai_text = strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text))
+
         async with AsyncSessionLocal() as local_db:
             await finalize_turn(
                 local_db, 
                 session_id, 
-                ai_accumulated_text, 
+                [cleaned_ai_text] if cleaned_ai_text else ai_accumulated_text, 
                 input_tokens=total_input_tokens, 
                 output_tokens=total_output_tokens
             )

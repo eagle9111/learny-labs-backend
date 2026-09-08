@@ -404,7 +404,56 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
 
         return "image", img_url
     elif c_type in ["simulation", "code_node"]:
-        return c_type, raw_content
+        return _normalize_code_or_simulation(c_type, raw_content)
     
     # Text or formula: run through text normalizer to catch and unpack JSON or image URLs
     return normalize_text_content(raw_content)
+
+def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, str]:
+    text = (raw_content or "").strip()
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict) and ("code" in parsed or "parameters_json" in parsed):
+            return c_type, text
+    except Exception:
+        pass
+
+    # If it's code_node but not JSON:
+    if c_type == "code_node":
+        lang = "html"
+        code_body = text
+        fence_match = re.search(r"^```([a-zA-Z0-9_-]*)\s*([\s\S]*?)\s*```$", text)
+        if fence_match:
+            if fence_match.group(1):
+                lang = fence_match.group(1).lower()
+            code_body = fence_match.group(2).strip()
+        else:
+            if any(kw in text for kw in ["def ", "import ", "print(", "class ", "elif "]):
+                lang = "python"
+            elif any(kw in text for kw in ["function", "const ", "let ", "console."]):
+                lang = "javascript"
+            elif "<html" in text.lower() or "<div" in text.lower():
+                lang = "html"
+        
+        normalized = {
+            "title": "Code Snippet",
+            "language": lang,
+            "code": code_body,
+            "editable": True
+        }
+        return "code_node", json.dumps(normalized)
+
+    # If it's simulation but not JSON:
+    if c_type == "simulation":
+        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        normalized = {
+            "title": "Interactive Simulation",
+            "simulation_type": "canvas",
+            "description": "Visual simulation",
+            "code": cleaned,
+            "parameters_json": "[]"
+        }
+        return "simulation", json.dumps(normalized)
+
+    return c_type, raw_content

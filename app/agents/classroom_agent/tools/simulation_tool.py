@@ -5,12 +5,13 @@ def get_simulation_tool() -> types.FunctionDeclaration:
         name="render_simulation",
         description=(
             "Displays a MINIMAL real-time HTML5 Canvas visual simulation on the student's blackboard. "
-            "RULES: 1) Keep canvas drawing code UNDER 30 lines — simple shapes, lines, arcs, and text ONLY. "
-            "2) NO complex physics engines, particle systems, or multi-object simulations. "
-            "3) ONLY use this tool when the concept genuinely benefits from real-time interactive animation (e.g., wave motion, pendulum, optics). "
-            "4) For static diagrams, flowcharts, or data plots, use `mermaid_diagram` or `json_chart` instead — they are faster and more reliable. "
-            "5) Write clean, standard JavaScript canvas API calls (fillRect, arc, beginPath, lineTo, stroke, fillText). "
-            "6) Avoid requestAnimationFrame or setTimeout inside the code body — the runtime already calls your code every frame."
+            "RULES: 1) Keep canvas drawing code UNDER 35 lines — simple shapes, lines, arcs, and text ONLY. "
+            "2) DYNAMIC RESPONSIVENESS: The canvas resizes dynamically (mobile 360px to desktop 1200px). ALWAYS distribute objects, particles, and drawings across the full 'width' and 'height' (e.g. x = Math.random() * (width - 40) + 20, centerX = width / 2). NEVER hardcode fixed pixel widths like 300 or 400 that leave half the screen blank. "
+            "3) HIGH CONTRAST: The canvas background is dark (#09090b). Use bright, visible colors (#f8fafc for text, #38bdf8, #fbbf24, #4ade80, #f87171). NEVER use dark gray or black text. "
+            "4) NO complex physics engines or heavy multi-object simulations. "
+            "5) ONLY use this tool when the concept genuinely benefits from real-time interactive animation (e.g., wave motion, pendulum, optics, radioactive decay). "
+            "6) For static diagrams or flowcharts use `mermaid_diagram`, for data plots use `json_chart`. "
+            "7) Avoid requestAnimationFrame or setTimeout inside code body — the runtime calls your code every frame."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
@@ -33,34 +34,46 @@ def get_simulation_tool() -> types.FunctionDeclaration:
                         "REQUIRED executable JavaScript HTML5 Canvas drawing loop code body. "
                         "Executed every frame with arguments: (ctx, width, height, time, params). "
                         "- 'ctx': CanvasRenderingContext2D instance. "
-                        "- 'width', 'height': canvas dimensions in pixels. "
+                        "- 'width', 'height': dynamic canvas dimensions in pixels (RESPONSIVE: always scale positions to fill width and height!). "
                         "- 'time': elapsed time in seconds. "
                         "- 'params': JavaScript object containing parameter slider values keyed by parameter key. "
-                        "Write clean standard JavaScript canvas drawing statements without function declaration wrappers or markdown backticks."
+                        "Write clean standard JavaScript canvas drawing statements. State variables declared at the top persist across frames."
                     )
                 ),
                 "parameters": types.Schema(
                     type=types.Type.ARRAY,
                     description=(
-                        "REQUIRED array defining interactive sliders for the student. "
-                        "Each parameter MUST have a unique 'key' matching the variable used in params[key] inside your canvas code."
+                        "Optional array defining dynamic interactive controls for the student. "
+                        "If the simulation is purely visual/observational with no need for controls, pass an empty array []. "
+                        "Choose the control type suited for the action: 'button' for triggers (Launch, Drop, Pulse), "
+                        "'switch' for booleans (Gravity, Show Vectors), 'radio' for modes (Wave type, Medium), "
+                        "or 'slider' for continuous numbers."
                     ),
                     items=types.Schema(
                         type=types.Type.OBJECT,
                         properties={
-                            "name": types.Schema(type=types.Type.STRING, description="Display name"),
-                            "key": types.Schema(type=types.Type.STRING, description="Variable key"),
-                            "min": types.Schema(type=types.Type.NUMBER),
-                            "max": types.Schema(type=types.Type.NUMBER),
-                            "default": types.Schema(type=types.Type.NUMBER),
-                            "step": types.Schema(type=types.Type.NUMBER),
-                            "unit": types.Schema(type=types.Type.STRING)
+                            "name": types.Schema(type=types.Type.STRING, description="Display name for the control"),
+                            "key": types.Schema(type=types.Type.STRING, description="Variable key used in params[key]"),
+                            "type": types.Schema(
+                                type=types.Type.STRING,
+                                description="Control type: 'slider', 'button', 'switch' (or 'toggle'), 'radio' (or 'select'). Defaults to 'slider'."
+                            ),
+                            "min": types.Schema(type=types.Type.NUMBER, description="Minimum value (for sliders)"),
+                            "max": types.Schema(type=types.Type.NUMBER, description="Maximum value (for sliders)"),
+                            "default": types.Schema(type=types.Type.STRING, description="Default value (number, boolean string 'true'/'false', or string choice)"),
+                            "step": types.Schema(type=types.Type.NUMBER, description="Step increment (for sliders)"),
+                            "unit": types.Schema(type=types.Type.STRING, description="Measurement unit (for sliders)"),
+                            "options": types.Schema(
+                                type=types.Type.ARRAY,
+                                description="List of string choices (for radio/select controls)",
+                                items=types.Schema(type=types.Type.STRING)
+                            )
                         },
-                        required=["name", "key", "min", "max", "default", "step"]
+                        required=["name", "key"]
                     )
                 )
             },
-            required=["title", "simulation_type", "description", "code", "parameters"]
+            required=["title", "simulation_type", "description", "code"]
         )
     )
 

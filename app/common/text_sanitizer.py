@@ -1,10 +1,11 @@
 import re
 from typing import Optional
 
-def sanitize_ai_text(text: Optional[str]) -> str:
+def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     """
     Strips internal model reasoning/thinking tokens, XML blocks, hallucinated tool calls,
     and intent tags to ensure clean spoken audio and clean user-visible transcripts.
+    When strip=False, preserves token-boundary whitespace for streaming chunks.
     """
     if not text:
         return ""
@@ -36,7 +37,79 @@ def sanitize_ai_text(text: Optional[str]) -> str:
     s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
     s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
 
-    return s.strip()
+    # Clean space before apostrophes (e.g. "I 'm" -> "I'm", "we 're" -> "we're", "Let 's" -> "Let's")
+    s = re.sub(r'([a-zA-Z0-9])\s+([\'’](?:[a-zA-Z]+|\b))', r'\1\2', s)
+    # Fix split brand names (e.g. "Lear ny" -> "Learny")
+    s = re.sub(r'\bLear\s+ny\b', 'Learny', s, flags=re.IGNORECASE)
+    # Fix space before punctuation
+    s = re.sub(r'\s+([.,!?:;])', r'\1', s)
+
+    return s.strip() if strip else s
+
+def strip_duplicate_turn_greetings(text: str) -> str:
+    """
+    Strips duplicated introductory greeting paragraphs that occur when Gemini
+    re-introduces itself across multi-step tool execution loops.
+    """
+    if not text:
+        return ""
+    s = text.strip()
+    s = re.sub(r'([.!?])([A-Z])', r'\1 \2', s)
+
+    greeting_patterns = [
+        r'\bwelcome\b',
+        r'\bhello\b',
+        r'\bhi\b',
+        r'\bi\'m your \w+ tutor\b',
+        r'\bi am your \w+ tutor\b',
+        r'\bi\'m your tutor\b',
+        r'\bi am your tutor\b',
+        r'\bbienvenido\b',
+        r'\bhola\b',
+        r'\bbienvenue\b',
+        r'\bbonjour\b',
+        r'\bwillkommen\b',
+        r'\bhallo\b',
+        r'\bأهلاً\b',
+        r'\bمرحباً\b',
+    ]
+
+    for pattern in greeting_patterns:
+        matches = list(re.finditer(pattern, s, flags=re.IGNORECASE))
+        if len(matches) > 1:
+            second_idx = matches[1].start()
+            if second_idx > 30:
+                first_part = s[:second_idx].strip()
+                if first_part and first_part[-1] in '.!?':
+                    return first_part
+
+    return s
+
+def deduplicate_consecutive_sentences(text: str) -> str:
+    """
+    Deduplicates identical or near-identical sentences in text.
+    Eliminates duplicate greetings or re-generated sentences from multi-step tool calls.
+    """
+    if not text:
+        return ""
+    sentences = re.findall(r'[^.!?]+(?:[.!?]+(?:\s+|$)|$)', text)
+    if not sentences or len(sentences) <= 1:
+        return text
+
+    result = []
+    seen_normalized = set()
+    for s in sentences:
+        current = s.strip()
+        prev = result[-1].strip() if result else ""
+        if prev and current.lower() == prev.lower():
+            continue
+        norm = re.sub(r'[^\w\s]', '', current.lower()).strip()
+        if len(norm) > 15:
+            if norm in seen_normalized:
+                continue
+            seen_normalized.add(norm)
+        result.append(s)
+    return "".join(result).strip()
 
 def has_unclosed_thinking_tag(text: str) -> bool:
     """

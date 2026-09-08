@@ -99,12 +99,16 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'manageboard_g\S+', '', text)
     # 15. Turn trailing colons into natural comma pauses (e.g. "Note: " -> "Note, ")
     text = re.sub(r'(?<=\w):(?=\s)', ',', text)
-    # 16. Normalize punctuation spacing
+    # 16. Clean spaces before apostrophes (e.g. "I 'm" -> "I'm", "we 're" -> "we're", "Let 's" -> "Let's")
+    text = re.sub(r'([a-zA-Z0-9])\s+([\'’](?:[a-zA-Z]+|\b))', r'\1\2', text)
+    # 17. Fix split brand names (e.g. "Lear ny" -> "Learny")
+    text = re.sub(r'\bLear\s+ny\b', 'Learny', text, flags=re.IGNORECASE)
+    # 18. Normalize punctuation spacing
     text = re.sub(r'\s+([,.:;!?])', r'\1', text)
-    # 17. Remove isolated stray dots
+    # 19. Remove isolated stray dots
     text = re.sub(r'(?<=\s)\.(?=\s|$)', '', text)
     text = re.sub(r'^\s*\.\s*', '', text)
-    # 18. Clean up extra whitespace
+    # 20. Clean up extra whitespace
     text = re.sub(r'\s+', ' ', text)
     return text.strip()
 
