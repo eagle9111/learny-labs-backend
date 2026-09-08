@@ -29,14 +29,14 @@ class PersonaPipelineService:
             if not persona:
                 # Default fallback if no profile exists
                 return (
-                    "<user_persona>\n"
-                    "The AI has not yet established a confident profile of this student.\n"
-                    "</user_persona>"
+                    "<student_profile>\n"
+                    "You have not yet established a profile for your student. Treat them with warm encouragement and assess their understanding organically.\n"
+                    "</student_profile>"
                 )
 
             prompt = (
-                "<user_persona>\n"
-                f"Understanding Confidence: {persona.understanding_confidence}%\n"
+                "<student_profile>\n"
+                f"Student Understanding Confidence: {persona.understanding_confidence}%\n"
                 f"Frustration Tolerance: {persona.frustration_tolerance.value}\n"
                 f"Attention Span: {persona.attention_span.value}\n"
                 f"Motivation Level: {persona.motivation_level.value}\n"
@@ -45,9 +45,9 @@ class PersonaPipelineService:
             )
 
             if persona.custom_observations and persona.custom_observations.strip():
-                prompt += f"Observations: {persona.custom_observations.strip()}\n"
+                prompt += f"Observations about your student: {persona.custom_observations.strip()}\n"
 
-            prompt += "</user_persona>"
+            prompt += "</student_profile>"
 
             return prompt
         except Exception as e:

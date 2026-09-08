@@ -6,6 +6,7 @@ from sqlalchemy.future import select
 from app.models.session_transcript import SessionTranscript
 from app.agents.classroom_agent.services.session_archive_service import session_archive_service
 from app.agents.classroom_agent.services.memory_summarizer import summarize_session_memory
+from app.common.text_sanitizer import sanitize_ai_text
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ async def finalize_turn(
         except Exception as e:
             logger.error(f"[Turn Finalizer] Error updating tokens: {e}")
 
-    full_ai_response = "".join(ai_accumulated_text).strip()
+    full_ai_response = sanitize_ai_text("".join(ai_accumulated_text))
     if db and session_id and full_ai_response:
         await session_archive_service.save_classroom_transcript(
             db, session_id, "ai", full_ai_response, input_tokens=input_tokens, output_tokens=output_tokens

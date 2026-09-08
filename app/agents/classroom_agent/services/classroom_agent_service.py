@@ -46,13 +46,8 @@ _INJECTION_PATTERNS = re.compile(
     re.IGNORECASE
 )
 
-def _sanitize_ai_text(text: str) -> str:
-    if not text:
-        return ""
-    # Strip raw hallucinated <tools>[...]</tools> or <tool_call>...</tool_call> XML tags if they leak into text
-    text = re.sub(r'<\s*tools?\b[^>]*>.*?(</\s*tools?\s*>|$)', '', text, flags=re.DOTALL | re.IGNORECASE)
-    text = re.sub(r'<\s*tool_call\b[^>]*>.*?(</\s*tool_call\s*>|$)', '', text, flags=re.DOTALL | re.IGNORECASE)
-    return text
+from app.common.text_sanitizer import sanitize_ai_text as _sanitize_ai_text, has_unclosed_thinking_tag
+
 
 def _extract_system_instruction_text(system_instruction: types.ContentUnion | None) -> str:
     if not system_instruction:
@@ -492,6 +487,10 @@ class ClassroomAgentService:
                                 # If buffer gets large without a match, assume no intent exists.
                                 if len(stream_text_buffer) >= 300 or "<intent" not in stream_text_buffer.lower():
                                     intent_extracted = True
+
+                        # Thinking tag lookahead: if an open think/thought tag is forming, buffer until closed
+                        if has_unclosed_thinking_tag(stream_text_buffer) and len(stream_text_buffer) < 4000:
+                            continue
 
                         if stream_text_buffer:
                             to_emit = _sanitize_ai_text(stream_text_buffer)

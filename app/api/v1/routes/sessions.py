@@ -22,6 +22,7 @@ from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchIm
 from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse, PaginatedSessionSimulationsResponse
 from app.schemas.session_report_schema import SessionReportResponse
 from app.common.enums import DiagramContentType
+from app.common.text_sanitizer import sanitize_ai_text
 from app.shared.services.cloudflare_service import delete_file_from_r2
 from app.core.rate_limiter import limiter
 from app.shared.services.country_service import get_db_curriculum_options
@@ -218,6 +219,10 @@ async def get_session_transcripts(
         ~SessionTranscript.text.like("*[System:%"),
         ~SessionTranscript.text.like("[IDLE_PING%"),
         ~SessionTranscript.text.like("[USER_INTERRUPT%"),
+        ~SessionTranscript.text.like("[THINKING%"),
+        ~SessionTranscript.text.like("[THOUGHT%"),
+        ~SessionTranscript.text.like("<think%"),
+        ~SessionTranscript.text.like("<thought%"),
     )
     
     # 1. Filter by Sender
@@ -259,15 +264,27 @@ async def get_session_transcripts(
         query = query.offset(offset).limit(actual_page_size)
         result_items = await db.execute(query)
         items = result_items.scalars().all()
+        cleaned_items = []
+        for item in items:
+            clean_text = sanitize_ai_text(item.text) if item.sender == 'ai' else item.text
+            if clean_text:
+                item.text = clean_text
+                cleaned_items.append(item)
         return PaginatedSessionTranscriptsResponse(
-            items=list(items),
+            items=cleaned_items,
             total=total,
             page=page,
             page_size=actual_page_size
         )
         
     result_items = await db.execute(query)
-    return list(result_items.scalars().all())
+    cleaned_items = []
+    for item in result_items.scalars().all():
+        clean_text = sanitize_ai_text(item.text) if item.sender == 'ai' else item.text
+        if clean_text:
+            item.text = clean_text
+            cleaned_items.append(item)
+    return cleaned_items
 
 @router.delete("/{session_id}/transcripts", status_code=status.HTTP_200_OK)
 async def delete_session_transcripts(
@@ -310,21 +327,17 @@ async def export_session_transcripts(
             ~SessionTranscript.text.like("*[System:%"),
             ~SessionTranscript.text.like("[IDLE_PING%"),
             ~SessionTranscript.text.like("[USER_INTERRUPT%"),
+            ~SessionTranscript.text.like("[THINKING%"),
+            ~SessionTranscript.text.like("[THOUGHT%"),
+            ~SessionTranscript.text.like("<think%"),
+            ~SessionTranscript.text.like("<thought%"),
         )
         .order_by(SessionTranscript.created_at.asc())
     )
     transcripts = result_transcripts.scalars().all()
     
-    import re
     def clean_transcript_text(raw: Optional[str]) -> str:
-        if not raw:
-            return ""
-        s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', '', raw, flags=re.IGNORECASE)
-        s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
-        s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
-        s = re.sub(r'\[BOARD(?: ADD)?\][\s\S]*?\[\/BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
-        s = re.sub(r'\[\/?BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
-        return re.sub(r'\s+', ' ', s).strip()
+        return sanitize_ai_text(raw)
 
     def strip_markdown(text: str) -> str:
         s = re.sub(r'\*\*(.*?)\*\*', r'\1', text)

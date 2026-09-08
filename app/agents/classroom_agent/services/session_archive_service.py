@@ -5,6 +5,7 @@ from sqlalchemy.future import select
 from sqlalchemy import func
 from app.models.session_transcript import SessionTranscript
 from app.models.session_board_note import SessionBoardNote
+from app.common.text_sanitizer import sanitize_ai_text
 
 logger = logging.getLogger(__name__)
 
@@ -15,12 +16,13 @@ class SessionArchiveService:
         """
         Saves a single transcript chunk to the database for history tracking and token budget tracking.
         """
-        if db and session_id and text and text.strip():
+        cleaned_text = sanitize_ai_text(text) if sender == "ai" else (text or "").strip()
+        if db and session_id and cleaned_text:
             try:
                 tx = SessionTranscript(
                     session_id=uuid.UUID(session_id),
                     sender=sender,
-                    text=text.strip(),
+                    text=cleaned_text,
                     input_tokens=input_tokens,
                     output_tokens=output_tokens
                 )

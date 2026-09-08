@@ -174,6 +174,8 @@ class GeminiProvider(BaseLLMProvider):
             cand = response.candidates[0]
             if cand.content and cand.content.parts:
                 for p in cand.content.parts:
+                    if getattr(p, "thought", False):
+                        continue
                     if getattr(p, "text", None) and p.text:
                         raw_text += p.text
                     fc = getattr(p, "function_call", None)
@@ -261,6 +263,8 @@ class GeminiProvider(BaseLLMProvider):
                         cand = chunk.candidates[0]
                         if cand.content and cand.content.parts:
                             for p in cand.content.parts:
+                                if getattr(p, "thought", False):
+                                    continue
                                 if getattr(p, "text", None) and p.text:
                                     chunk_text += p.text
                                 fc = getattr(p, "function_call", None)

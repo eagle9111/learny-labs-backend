@@ -5,6 +5,7 @@ from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session_transcript import SessionTranscript
+from app.common.text_sanitizer import sanitize_ai_text, is_internal_system_or_thinking_text
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,13 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
 
             for tx in recent_transcripts:
                 role = "user" if str(tx.sender) == "user" else "model"
-                text_content = str(tx.text or "").strip()
-                if not text_content or "[SYSTEM EVENT" in text_content:
-                    continue  # Ignore empty or system event prompts from history
+                raw_text = str(tx.text or "").strip()
+                if not raw_text or is_internal_system_or_thinking_text(raw_text):
+                    continue  # Ignore empty, system event prompts, or thinking traces from history
+                
+                text_content = sanitize_ai_text(raw_text) if role == "model" else raw_text
+                if not text_content:
+                    continue
                 
                 # Truncate AI responses in history to save tokens — summary has the full context
                 if role == "model" and len(text_content) > 300:
