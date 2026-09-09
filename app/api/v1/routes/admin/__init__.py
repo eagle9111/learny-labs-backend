@@ -1,5 +1,5 @@
 from fastapi import APIRouter
-from app.api.v1.routes.admin import auth, kpis, users, organizations, sessions, notifications, pricing
+from app.api.v1.routes.admin import auth, kpis, users, organizations, sessions, notifications, pricing, user_rates
 
 router = APIRouter()
 router.include_router(auth.router, prefix="/auth", tags=["admin-auth"])
@@ -9,5 +9,7 @@ router.include_router(organizations.router, prefix="/organizations", tags=["admi
 router.include_router(sessions.router, prefix="/sessions", tags=["admin-sessions"])
 router.include_router(notifications.router, prefix="/notifications", tags=["admin-notifications"])
 router.include_router(pricing.router, prefix="/pricing", tags=["admin-pricing"])
+router.include_router(user_rates.router, prefix="/user-rates", tags=["admin-user-rates"])
+
 
 

@@ -1,20 +1,17 @@
 import pytest
-import pytest_asyncio
 from app.core.config import get_settings
 from app.core.llm import (
     llm_service,
     ChatMessage,
     LLMRole,
-    LLMProvider,
-    ToolDefinition,
-    ToolFunction,
+   
 )
 
 def test_llm_settings():
     settings = get_settings()
     assert settings.PRIMARY_LLM_PROVIDER == "deepseek"
     assert settings.FALLBACK_LLM_PROVIDER == "gemini"
-    assert settings.DEEPSEEK_MODEL == "deepseek-chat"
+    assert settings.DEEPSEEK_MODEL in ["deepseek-chat", "deepseek-v4-flash"]
     assert settings.GEMINI_MODEL == "gemini-3.1-flash-lite"
     assert settings.DEEPSEEK_API_KEY != ""
     assert settings.GEMINI_API_KEY != ""

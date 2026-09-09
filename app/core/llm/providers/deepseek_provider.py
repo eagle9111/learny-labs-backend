@@ -159,8 +159,10 @@ class DeepSeekProvider(BaseLLMProvider):
             "messages": formatted_messages,
             "temperature": temperature,
         }
-        if max_tokens:
-            payload["max_tokens"] = max_tokens
+        # DeepSeek models (especially reasoning ones like v4-flash) include reasoning_tokens in max_tokens.
+        # Ensure sufficient headroom (min 8192 for tools, min 4096 for general reasoning).
+        effective_max = max(max_tokens or 0, 8192) if tools else (max(max_tokens, 4096) if max_tokens else 4096)
+        payload["max_tokens"] = effective_max
         if tools:
             formatted_tools = self._format_tools_for_api(tools)
             if formatted_tools:
@@ -236,14 +238,16 @@ class DeepSeekProvider(BaseLLMProvider):
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        if max_tokens:
-            payload["max_tokens"] = max_tokens
+        # DeepSeek models (especially reasoning ones like v4-flash) include reasoning_tokens in max_tokens.
+        # Ensure sufficient headroom (min 8192 for tools, min 4096 for general reasoning).
+        effective_max = max(max_tokens or 0, 8192) if tools else (max(max_tokens, 4096) if max_tokens else 4096)
+        payload["max_tokens"] = effective_max
         if tools:
             formatted_tools = self._format_tools_for_api(tools)
             if formatted_tools:
                 payload["tools"] = formatted_tools
 
-        logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={max_tokens}")
+        logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max}")
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:

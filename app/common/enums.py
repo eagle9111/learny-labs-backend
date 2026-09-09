@@ -153,4 +153,17 @@ class PricingPlanCategory(str, Enum):
     ORG = "org"
 
 
+class AdminReviewRatingFilter(str, Enum):
+    ALL = "all"
+    FIVE_STARS = "5"
+    FOUR_STARS = "4"
+    THREE_STARS = "3"
+    TWO_STARS = "2"
+    ONE_STAR = "1"
 
+
+class AdminReviewSortBy(str, Enum):
+    NEWEST = "newest"
+    OLDEST = "oldest"
+    RATING_HIGH = "rating_high"
+    RATING_LOW = "rating_low"

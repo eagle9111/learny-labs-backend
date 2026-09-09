@@ -5,6 +5,7 @@ from app.models.user import User
 from app.models.organization import Organization
 from app.models.session import Session
 from app.models.quiz import QuizQuestion
+from app.models.app_review import AppReview
 from app.common.enums import OrgUserRole
 from app.schemas.admin_kpi_schema import AdminKPIOverviewResponse
 
@@ -18,6 +19,7 @@ async def get_admin_kpis_overview(db: AsyncSession) -> AdminKPIOverviewResponse:
     - Total blocked standalone personal students
     - Total tutoring sessions created
     - Total multiple-choice questions generated
+    - Average user review rating out of 5 and total reviews count
     """
 
     # 1. Total registered users (excluding super admin accounts)
@@ -62,6 +64,16 @@ async def get_admin_kpis_overview(db: AsyncSession) -> AdminKPIOverviewResponse:
     mcqs_res = await db.execute(mcqs_query)
     total_mcq_generated = mcqs_res.scalar() or 0
 
+    # 7. Total average user rating and count of reviews
+    rates_query = select(
+        func.coalesce(func.avg(AppReview.rating), 0.0),
+        func.count(AppReview.id)
+    )
+    rates_res = await db.execute(rates_query)
+    avg_rate, total_reviews = rates_res.one()
+    average_user_rating = round(float(avg_rate), 2)
+    total_reviews_count = int(total_reviews)
+
     return AdminKPIOverviewResponse(
         total_users=total_users,
         total_active_organizations=total_active_organizations,
@@ -69,4 +81,6 @@ async def get_admin_kpis_overview(db: AsyncSession) -> AdminKPIOverviewResponse:
         total_blocked_personal_users=total_blocked_personal_users,
         total_sessions=total_sessions,
         total_mcq_generated=total_mcq_generated,
+        average_user_rating=average_user_rating,
+        total_reviews_count=total_reviews_count,
     )

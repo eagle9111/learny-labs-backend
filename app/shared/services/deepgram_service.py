@@ -1,0 +1,161 @@
+import asyncio
+import json
+import logging
+import urllib.parse
+from typing import Optional
+from fastapi import WebSocket, WebSocketDisconnect
+import websockets
+from websockets.exceptions import ConnectionClosed
+from app.core.config import get_settings
+
+logger = logging.getLogger("learny.deepgram")
+
+class DeepgramStreamingService:
+    """
+    Service managing real-time WebSocket proxy to Deepgram Live Transcription API.
+    Streams raw audio from the frontend client to Deepgram Nova-3 Monolingual (mono channel)
+    and relays transcribed JSON results back to the client in real-time.
+    """
+
+    DEEPGRAM_WS_URL = "wss://api.deepgram.com/v1/listen"
+
+    # Language mapping for Deepgram Nova-3 Monolingual
+    LANGUAGE_MAP = {
+        "en": "en-US",
+        "english": "en-US",
+        "en-us": "en-US",
+        "ar": "ar",
+        "arabic": "ar",
+        "ar-sa": "ar",
+        "es": "es",
+        "spanish": "es",
+        "es-es": "es",
+        "fr": "fr",
+        "french": "fr",
+        "fr-fr": "fr",
+        "de": "de",
+        "german": "de",
+        "de-de": "de",
+    }
+
+    def resolve_language_code(self, lang: Optional[str]) -> str:
+        if not lang:
+            return "en-US"
+        cleaned = lang.strip().lower()
+        return self.LANGUAGE_MAP.get(cleaned, cleaned)
+
+    def build_deepgram_url(self, language: str = "en-US", model: Optional[str] = None) -> str:
+        settings = get_settings()
+        active_model = model or getattr(settings, "DEEPGRAM_MODEL", "nova-3") or "nova-3"
+        resolved_lang = self.resolve_language_code(language)
+        params = {
+            "model": active_model,
+            "language": resolved_lang,
+            "smart_format": "true",
+            "interim_results": "true",
+            "channels": "1",          # Mono audio stream
+            "endpointing": "1500",    # 1.5s pause tolerance to prevent premature cut-off mid-thought
+            "vad_events": "true",
+        }
+        query_string = urllib.parse.urlencode(params)
+        return f"{self.DEEPGRAM_WS_URL}?{query_string}"
+
+    async def stream_audio_session(
+        self,
+        client_ws: WebSocket,
+        language: str = "en-US"
+    ) -> None:
+        settings = get_settings()
+        api_key = settings.DEEPGRAM_STT
+        model = getattr(settings, "DEEPGRAM_MODEL", "nova-3") or "nova-3"
+
+        if not api_key:
+            logger.error("[DeepgramStreamingService] DEEPGRAM_STT key is missing in environment.")
+            await client_ws.send_text(json.dumps({
+                "type": "Error",
+                "message": "Deepgram STT service is not configured on the server."
+            }))
+            await client_ws.close(code=1008, reason="Deepgram API key missing")
+            return
+
+        target_url = self.build_deepgram_url(language=language, model=model)
+        headers = {
+            "Authorization": f"Token {api_key}"
+        }
+
+        logger.info(f"[DeepgramStreamingService] Connecting to Deepgram Live: {target_url}")
+
+        try:
+            async with websockets.connect(
+                target_url,
+                additional_headers=headers,
+                ping_interval=20,
+                ping_timeout=10,
+                max_size=10 * 1024 * 1024
+            ) as dg_ws:
+                # Notify client that upstream connection is established
+                await client_ws.send_text(json.dumps({
+                    "type": "Connected",
+                    "model": model,
+                    "language": self.resolve_language_code(language)
+                }))
+
+                # Task 1: Forward incoming audio chunks from Client -> Deepgram
+                async def client_to_dg():
+                    try:
+                        while True:
+                            message = await client_ws.receive()
+                            if "bytes" in message and message["bytes"]:
+                                await dg_ws.send(message["bytes"])
+                            elif "text" in message and message["text"]:
+                                # Allow client control messages (e.g., CloseStream or keepalive)
+                                try:
+                                    payload = json.loads(message["text"])
+                                    if payload.get("type") in ("CloseStream", "Stop"):
+                                        # Send Deepgram empty buffer or close frame
+                                        await dg_ws.send(b"")
+                                        break
+                                except json.JSONDecodeError:
+                                    pass
+                            elif message.get("type") == "websocket.disconnect":
+                                break
+                    except (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError):
+                        pass
+                    except Exception as e:
+                        logger.warning(f"[DeepgramStreamingService] client_to_dg warning: {e}")
+
+                # Task 2: Forward transcription events from Deepgram -> Client
+                async def dg_to_client():
+                    try:
+                        async for raw_msg in dg_ws:
+                            if isinstance(raw_msg, bytes):
+                                raw_msg = raw_msg.decode("utf-8", errors="ignore")
+                            await client_ws.send_text(raw_msg)
+                    except (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError):
+                        pass
+                    except Exception as e:
+                        logger.warning(f"[DeepgramStreamingService] dg_to_client warning: {e}")
+
+                task_client_to_dg = asyncio.create_task(client_to_dg())
+                task_dg_to_client = asyncio.create_task(dg_to_client())
+
+                done, pending = await asyncio.wait(
+                    [task_client_to_dg, task_dg_to_client],
+                    return_when=asyncio.FIRST_COMPLETED
+                )
+
+                for task in pending:
+                    task.cancel()
+
+        except Exception as e:
+            logger.error(f"[DeepgramStreamingService] Deepgram proxy error: {e}", exc_info=True)
+            try:
+                await client_ws.send_text(json.dumps({
+                    "type": "Error",
+                    "message": "Voice transcription is temporarily unavailable due to high demand. Please use text input for now."
+                }))
+            except Exception:
+                pass
+
+
+deepgram_streaming_service = DeepgramStreamingService()

@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     DEEPSEEK_API_KEY: str = ""
-    DEEPSEEK_MODEL: str = "deepseek-chat"
+    DEEPSEEK_MODEL: str = "deepseek-v4-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     PRIMARY_LLM_PROVIDER: str = "deepseek"
     FALLBACK_LLM_PROVIDER: str = "gemini"
@@ -31,6 +31,8 @@ class Settings(BaseSettings):
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
     DAILY_TOKEN_BUDGET: int = 1500000
+    DEEPGRAM_STT: str = ""
+    DEEPGRAM_MODEL: str = "nova-3"
     REDIS_URL: str = ""
     MAX_GLOBAL_USERS: int = 3000
     MAX_CONCURRENT_QUIZ_BATCHES: int = 250

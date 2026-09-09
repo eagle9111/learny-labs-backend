@@ -184,7 +184,7 @@ app.add_middleware(
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support, stt, reviews
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(support.router, prefix="/api/v1/support", tags=["support"])
@@ -198,6 +198,8 @@ app.include_router(classroom.router, prefix="/api/v1/classroom", tags=["classroo
 app.include_router(persona.router, prefix="/api/v1/persona", tags=["persona"])
 app.include_router(learning_profile.router, prefix="/api/v1/learning-profile", tags=["learning-profile"])
 app.include_router(tts.router, prefix="/api/v1/tts", tags=["tts"])
+app.include_router(stt.router, prefix="/api/v1/stt", tags=["stt"])
+app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["reviews"])
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])

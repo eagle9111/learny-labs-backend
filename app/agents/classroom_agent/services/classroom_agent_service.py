@@ -349,8 +349,13 @@ class ClassroomAgentService:
             else:
                 contents[-1].parts[-1].text = (contents[-1].parts[-1].text or "") + reminder
 
-        # When tools are enabled, ensure token budget allows complete tool JSON payloads (min 2048 tokens)
-        effective_max_tokens = max(max_output_tokens, 2048) if tools else max_output_tokens
+        # When tools are enabled or when using a reasoning provider like DeepSeek, ensure token budget allows complete payloads.
+        # DeepSeek counts reasoning tokens towards max_tokens, so 2048/600 can starve completion or tool calls.
+        is_deepseek = (settings.PRIMARY_LLM_PROVIDER or "").lower() == "deepseek"
+        if is_deepseek:
+            effective_max_tokens = 8192 if tools else max(max_output_tokens, 4096)
+        else:
+            effective_max_tokens = max(max_output_tokens, 2048) if tools else max_output_tokens
 
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
@@ -560,19 +565,20 @@ class ClassroomAgentService:
                                         args_dict = json.loads(raw_args)
                                     except Exception as parse_err:
                                         logger.warning(f"[ClassroomAgentService] Tool args JSON parse error ({parse_err}). Length={len(raw_args)}: {raw_args[:200]}")
-                                        args_dict = {}
+                                        args_dict = None
                                 elif isinstance(raw_args, dict):
                                     args_dict = raw_args
                                 else:
-                                    args_dict = {}
+                                    args_dict = None
                                 
-                                class _FC:
-                                    def __init__(self, name, args, cid, thought_sig=None):
-                                        self.name = name
-                                        self.args = args
-                                        self.id = cid
-                                        self.thought_signature = thought_sig
-                                function_calls_to_run.append(_FC(fn_name, args_dict, call_id, getattr(call, "thought_signature", None)))
+                                if args_dict is not None:
+                                    class _FC:
+                                        def __init__(self, name, args, cid, thought_sig=None):
+                                            self.name = name
+                                            self.args = args
+                                            self.id = cid
+                                            self.thought_signature = thought_sig
+                                    function_calls_to_run.append(_FC(fn_name, args_dict, call_id, getattr(call, "thought_signature", None)))
 
                 if stream_text_buffer:
                     clean_rem = re.sub(r'<\s*intent\b[^>]*>.*?(</intent>|$)', ' ', stream_text_buffer, flags=re.DOTALL | re.IGNORECASE)
@@ -600,23 +606,24 @@ class ClassroomAgentService:
             if encountered_stream_error:
                 break
 
-            # Handle broken model responses: MALFORMED_FUNCTION_CALL or MAX_TOKENS with 0 usable output.
-            # Step 1: Boost max_output_tokens to 2048 to allow complex tool calls (e.g. simulation code) to complete.
-            # Step 2: If still failing at 2048 tokens, retry WITHOUT tools as final text fallback.
+            # Handle broken model responses: MALFORMED_FUNCTION_CALL, MAX_TOKENS, or length with 0 usable output.
+            # Step 1: Boost max_output_tokens (8192 for DeepSeek, 2048 for others) to allow complex tool calls / reasoning to complete.
+            # Step 2: If still failing at max tokens, retry WITHOUT tools as final text fallback.
             _fr_str = str(stream_finish_reason) if stream_finish_reason else ''
             _is_broken = (
-                _fr_str in ('FinishReason.MALFORMED_FUNCTION_CALL', 'FinishReason.MAX_TOKENS')
+                _fr_str in ('FinishReason.MALFORMED_FUNCTION_CALL', 'FinishReason.MAX_TOKENS', 'FinishReason.LENGTH', 'length')
                 and not turn_text_chunks
                 and not function_calls_to_run
             )
             if _is_broken:
-                if (config.max_output_tokens or 0) < 2048 and config.tools is not None:
-                    logger.warning(f"[ClassroomAgentService] {_fr_str} with 0 text/tools (tokens={config.max_output_tokens}) — boosting max_output_tokens to 2048 (iteration {tool_iterations})")
+                target_boost = 8192 if is_deepseek else 2048
+                if (config.max_output_tokens or 0) < target_boost and config.tools is not None:
+                    logger.warning(f"[ClassroomAgentService] {_fr_str} with 0 text/tools (tokens={config.max_output_tokens}) — boosting max_output_tokens to {target_boost} (iteration {tool_iterations})")
                     config = types.GenerateContentConfig(
                         system_instruction=config.system_instruction,
                         tools=config.tools,
                         temperature=config.temperature,
-                        max_output_tokens=2048,
+                        max_output_tokens=target_boost,
                         thinking_config=config.thinking_config,
                     )
                     continue  # Retry with boosted token limit
@@ -626,7 +633,7 @@ class ClassroomAgentService:
                         system_instruction=config.system_instruction,
                         tools=None,
                         temperature=config.temperature,
-                        max_output_tokens=2048,
+                        max_output_tokens=target_boost,
                         thinking_config=config.thinking_config,
                     )
                     continue  # Retry without tools as fallback
