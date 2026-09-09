@@ -19,6 +19,63 @@ def _clean_code_fence(raw: str) -> str:
         text = script_match.group(1).strip()
     return text.strip()
 
+def _normalize_parameters(raw_params: Any) -> list[dict[str, Any]]:
+    if isinstance(raw_params, str):
+        try:
+            raw_params = json.loads(raw_params)
+        except Exception:
+            return []
+    if isinstance(raw_params, dict):
+        if "parameters" in raw_params and isinstance(raw_params["parameters"], list):
+            return _normalize_parameters(raw_params["parameters"])
+        if "controls" in raw_params and isinstance(raw_params["controls"], list):
+            return _normalize_parameters(raw_params["controls"])
+        
+        normalized_list = []
+        for k, v in raw_params.items():
+            if isinstance(v, dict):
+                normalized_list.append({
+                    "name": v.get("name") or k.replace("_", " ").title(),
+                    "key": str(k),
+                    "type": v.get("type", "slider"),
+                    "min": v.get("min", 0),
+                    "max": v.get("max", 100),
+                    "default": v.get("default", v.get("min", 0)),
+                    "step": v.get("step", 1),
+                    "unit": v.get("unit", "")
+                })
+            elif isinstance(v, (int, float)):
+                normalized_list.append({
+                    "name": k.replace("_", " ").title(),
+                    "key": str(k),
+                    "type": "slider",
+                    "min": 0,
+                    "max": max(100, float(v) * 2),
+                    "default": float(v),
+                    "step": 1,
+                    "unit": ""
+                })
+            elif isinstance(v, bool):
+                normalized_list.append({
+                    "name": k.replace("_", " ").title(),
+                    "key": str(k),
+                    "type": "switch",
+                    "default": v
+                })
+        return normalized_list
+    if isinstance(raw_params, list):
+        out = []
+        for p in raw_params:
+            if isinstance(p, dict):
+                name = str(p.get("name") or p.get("key") or "Parameter")
+                key = str(p.get("key") or p.get("name") or "param").lower().replace(" ", "_")
+                p_copy = dict(p)
+                p_copy["name"] = name
+                p_copy["key"] = key
+                out.append(p_copy)
+        return out
+    return []
+
 async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: str) -> tuple[dict[str, Any], list[str]]:
     title = fn_args.get("title", "Interactive Simulation")
     simulation_type = fn_args.get("simulation_type", "physics")
@@ -28,13 +85,8 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         return {"status": "error", "message": "render_simulation requires executable 2D HTML5 canvas JavaScript drawing code in the 'code' parameter."}, []
 
     parameters = fn_args.get("parameters", [])
-    
-    # Handle list, dict, or json string gracefully
-    parameters_json = "[]"
-    if isinstance(parameters, (list, dict)):
-        parameters_json = json.dumps(parameters)
-    elif isinstance(parameters, str):
-        parameters_json = parameters.strip() or "[]"
+    normalized_params = _normalize_parameters(parameters)
+    parameters_json = json.dumps(normalized_params)
 
     payload = {
         "title": title,

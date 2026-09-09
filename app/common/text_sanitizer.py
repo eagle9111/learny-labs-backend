@@ -37,6 +37,21 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
     s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
 
+    # Strip <question>...</question> tags while keeping the inner question text intact
+    s = re.sub(r'<\/?\s*question\b[^>]*>', '', s, flags=re.IGNORECASE)
+
+    # Strip system prompt structure tags if leaked
+    s = re.sub(r'<\/?\s*(?:identity|session_state|pedagogy|pipeline|mission|scope|memory|docs|time)\b[^>]*>', '', s, flags=re.IGNORECASE)
+
+    # Replace em-dashes, en-dashes, horizontal bars, and clause-connecting hyphens with natural comma pauses
+    s = re.sub(r'[\u2013\u2014\u2015\u2012]\s*', ', ', s)
+    s = re.sub(r'\s+[-–—]\s+', ', ', s)
+    s = re.sub(r'\s*--+\s*', ', ', s)
+    s = re.sub(r'(?<=[a-zA-Z])\s*-\s*(?=[a-zA-Z])', ', ', s)
+    # Clean up duplicate commas or comma before terminal punctuation
+    s = re.sub(r',\s*,+', ', ', s)
+    s = re.sub(r',\s*([.!?])', r'\1', s)
+
     # Clean space before apostrophes (e.g. "I 'm" -> "I'm", "we 're" -> "we're", "Let 's" -> "Let's")
     s = re.sub(r'([a-zA-Z0-9])\s+([\'’](?:[a-zA-Z]+|\b))', r'\1\2', s)
     # Fix split brand names (e.g. "Lear ny" -> "Learny")
@@ -45,6 +60,25 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'\s+([.,!?:;])', r'\1', s)
 
     return s.strip() if strip else s
+
+def extract_tagged_question(text: Optional[str]) -> Optional[str]:
+    """
+    Extracts the direct check question enclosed in <question>...</question> tags.
+    Returns cleaned question string without tags, or None if no tag found.
+    """
+    if not text:
+        return None
+    match = re.search(r'<\s*question\b[^>]*>(.*?)(?:<\/\s*question\s*>|$)', text, flags=re.DOTALL | re.IGNORECASE)
+    if match:
+        q = match.group(1).strip()
+        # Clean any accidental outer quotes or markdown
+        q = re.sub(r'^["\'`]+|["\'`]+$', '', q).strip()
+        # Strip any leading punctuation like stray commas
+        q = re.sub(r'^[,\s;:-]+', '', q).strip()
+        if len(q) > 3:
+            return q
+    return None
+
 
 def strip_duplicate_turn_greetings(text: str) -> str:
     """

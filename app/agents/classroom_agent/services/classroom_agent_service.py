@@ -51,6 +51,7 @@ from app.common.text_sanitizer import (
     has_unclosed_thinking_tag,
     deduplicate_consecutive_sentences,
     strip_duplicate_turn_greetings,
+    extract_tagged_question,
 )
 
 
@@ -202,7 +203,8 @@ class ClassroomAgentService:
                 system_instruction=system_instruction,
                 tools=tools,
                 db=db,
-                gender=gender
+                gender=gender,
+                turn_id=turn_id
             ):
                 if user_id:
                     now = time.monotonic()
@@ -227,7 +229,8 @@ class ClassroomAgentService:
         system_instruction: str,
         tools: list | None = None,
         db: AsyncSession | None = None,
-        gender: str | None = None
+        gender: str | None = None,
+        turn_id: str | None = None
     ) -> AsyncGenerator[str, None]:
         settings = get_settings()
 
@@ -261,7 +264,7 @@ class ClassroomAgentService:
 
             text = "Welcome back! Let's pick up exactly where we left off."
             yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
-            yield format_sse('transcript', sender='ai', text=text)
+            yield format_sse('transcript', sender='ai', text=text, turn_id=turn_id)
             
             try:
                 async with AsyncSessionLocal() as local_db:
@@ -284,7 +287,7 @@ class ClassroomAgentService:
         if not is_system_event and _INJECTION_PATTERNS.search(prompt):
             logger.warning(f"[ClassroomAgentService] Prompt injection attempt blocked for session: {session_id}")
             deflection = "Hey! Let's keep our focus on the lesson. What concept would you like to explore next?"
-            yield format_sse('transcript', sender='ai', text=deflection)
+            yield format_sse('transcript', sender='ai', text=deflection, turn_id=turn_id)
             yield format_sse('turn_complete')
             return
 
@@ -360,6 +363,7 @@ class ClassroomAgentService:
         )
 
         ai_accumulated_text = []
+        active_question_emitted = False
         tts_buffer = ""
         tts_tasks: list[asyncio.Task] = []
         turn_start_time = asyncio.get_event_loop().time()
@@ -388,7 +392,7 @@ class ClassroomAgentService:
                 logger.warning(f"[ClassroomAgentService] Hit MAX_TOOL_CALLS_PER_TURN ({MAX_TOOL_CALLS_PER_TURN}). Aborting loop to prevent hallucination drain.")
                 fallback_msg = "*I seem to be caught in a loop internally. Let's step back—could you rephrase your question?*"
                 ai_accumulated_text.append(fallback_msg)
-                yield format_sse('transcript', sender='ai', text=fallback_msg)
+                yield format_sse('transcript', sender='ai', text=fallback_msg, turn_id=turn_id)
                 break
 
             has_tool_calls = False
@@ -503,8 +507,14 @@ class ClassroomAgentService:
                             if to_emit:
                                 ai_accumulated_text.append(to_emit)
                                 turn_text_chunks.append(to_emit)
-                                yield format_sse('transcript', sender='ai', text=to_emit)
+                                yield format_sse('transcript', sender='ai', text=to_emit, turn_id=turn_id)
                                 
+                                if not active_question_emitted:
+                                    tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+                                    if tagged_q:
+                                        active_question_emitted = True
+                                        yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
+
                                 # Non-blocking streaming TTS chunking with parallel synthesis
                                 tts_buffer += to_emit
                                 tts_buffer, ready_texts = extract_tts_text_chunks(tts_buffer)
@@ -570,8 +580,13 @@ class ClassroomAgentService:
                     if clean_rem:
                         ai_accumulated_text.append(clean_rem)
                         turn_text_chunks.append(clean_rem)
-                        yield format_sse('transcript', sender='ai', text=clean_rem)
+                        yield format_sse('transcript', sender='ai', text=clean_rem, turn_id=turn_id)
                         tts_buffer += clean_rem
+                        if not active_question_emitted:
+                            tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+                            if tagged_q:
+                                active_question_emitted = True
+                                yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
                     stream_text_buffer = ""
                 
                 total_input_tokens += stream_input_tokens
@@ -739,7 +754,7 @@ class ClassroomAgentService:
                 fallback_text = "I'm ready! What concept or problem would you like to explore next?"
 
             logger.warning(f"[ClassroomAgentService] AI generated 0 text for session {session_id[:8]}... — emitting localized fallback: '{fallback_text}'")
-            yield format_sse('transcript', sender='ai', text=fallback_text)
+            yield format_sse('transcript', sender='ai', text=fallback_text, turn_id=turn_id)
             tts_buffer += fallback_text
 
         # Catch any remaining text in the TTS buffer and launch final synthesis task
@@ -792,7 +807,13 @@ class ClassroomAgentService:
         logger.info(f"📊 [AI 📈 Turn Complete] session={short_sess} | prompt_type={prompt_type} | input_tokens={total_input_tokens:,} | output_tokens={total_output_tokens:,} | total_tokens={total_toks:,} | est_cost=${cost_usd:.6f} | duration={turn_duration:.2f}s | tools_called={tools_called_this_turn}")
 
         # Signal pipeline end and turn complete
+        if not active_question_emitted:
+            tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+            if tagged_q:
+                active_question_emitted = True
+                yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
+
         yield format_sse('agent_pipeline_log', step='pipeline_end')
-        yield format_sse('turn_complete')
+        yield format_sse('turn_complete', turn_id=turn_id)
 
 classroom_agent_service = ClassroomAgentService()

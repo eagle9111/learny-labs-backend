@@ -3,6 +3,7 @@ from app.common.text_sanitizer import (
     sanitize_ai_text,
     has_unclosed_thinking_tag,
     is_internal_system_or_thinking_text,
+    extract_tagged_question,
 )
 
 def test_sanitize_ai_text_removes_think_tags():
@@ -75,4 +76,31 @@ def test_strip_duplicate_turn_greetings():
         "Welcome! I'm your Learny Labs tutor. Today we're exploring physics simulations — what they are and why we build them. "
         "Let's start simple: what do you think a physics simulation actually does?"
     )
+
+def test_extract_tagged_question():
+    text = "The ampersand gives you the address. <question>If I write *p, do you think that gives me the address, or the value inside?</question>"
+    q = extract_tagged_question(text)
+    assert q == "If I write *p, do you think that gives me the address, or the value inside?"
+
+    # Cleans leading commas/punctuation
+    text_comma = "Great! <question>, does this point to the first element?</question>"
+    assert extract_tagged_question(text_comma) == "does this point to the first element?"
+
+    # Returns None when tag is absent
+    assert extract_tagged_question("Normal sentence without tag.") is None
+
+def test_sanitize_ai_text_strips_question_tags_retaining_content():
+    raw = "The star is the opposite. <question>If I write *p, what does it grab?</question>"
+    cleaned = sanitize_ai_text(raw)
+    assert cleaned == "The star is the opposite. If I write *p, what does it grab?"
+
+def test_sanitize_ai_text_replaces_em_dashes_and_hyphens():
+    raw = "Let's get your rocket simulator working — check your board for the Fuel slider and slide it up."
+    cleaned = sanitize_ai_text(raw)
+    assert cleaned == "Let's get your rocket simulator working, check your board for the Fuel slider and slide it up."
+
+    raw_hyphen = "Let's test it - move the slider."
+    cleaned_hyphen = sanitize_ai_text(raw_hyphen)
+    assert cleaned_hyphen == "Let's test it, move the slider."
+
 

@@ -53,17 +53,22 @@ def clean_markdown_for_tts(text: str) -> str:
     # 10. Replace slashes between words to prevent Piper reading "slash"
     text = re.sub(r'\band/or\b', 'and or', text, flags=re.IGNORECASE)
     text = re.sub(r'(?<=[a-zA-Z])\s*/\s*(?=[a-zA-Z])', ' or ', text)
-    # 11. Remove bullet points, blockquotes, headers, list markers
+    # 11. Remove bullet points, blockquotes, headers, list markers, and dashes
     text = re.sub(r'[\u2022\u2023\u25E6\u2043\u2219\u00B7\u25AA\u25AB\u25CF\u25CB\u25A0\u25A1]', ' ', text)
     text = re.sub(r'^\s*[-*+]\s+', '', text, flags=re.MULTILINE)
-    text = re.sub(r'\s*[—–]\s*|\s*--+\s*', ', ', text)
+    text = re.sub(r'[\u2013\u2014\u2015\u2012]\s*', ', ', text)
+    text = re.sub(r'\s+[-–—]\s+', ', ', text)
+    text = re.sub(r'\s*--+\s*', ', ', text)
+    text = re.sub(r'(?<=[a-zA-Z])\s*-\s*(?=[a-zA-Z])', ', ', text)
     text = re.sub(r'^\s*>\s+', '', text, flags=re.MULTILINE)
     text = re.sub(r'^\s*#+\s+', '', text, flags=re.MULTILINE)
     # 12. Heal common OCR word fragmentation artifacts
     text = re.sub(r'\ble\s+ak\s+age\b', 'leakage', text, flags=re.I)
     text = re.sub(r'\bNeut\s+ron\b', 'neutron', text, flags=re.I)
-    text = re.sub(r'\bOne\s*-\s*G\s*roup\b', 'One-Group', text, flags=re.I)
-    text = re.sub(r'(\b\w+)\s+-\s+(\w+\b)', r'\1-\2', text)
+    text = re.sub(r'\bOne\s*-\s*G\s*roup\b', 'One Group', text, flags=re.I)
+    # Clean duplicate commas or comma before sentence ending
+    text = re.sub(r',\s*,+', ', ', text)
+    text = re.sub(r',\s*([.!?])', r'\1', text)
     # 13. Convert LaTeX fractions and common math symbols to spoken words
     text = re.sub(r'\\d?frac\{([^}]+)\}\{([^}]+)\}', r'\1 over \2', text)
     text = re.sub(r'\\(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\b', r'\1', text, flags=re.IGNORECASE)
