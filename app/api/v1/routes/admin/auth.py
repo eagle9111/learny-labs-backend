@@ -70,7 +70,7 @@ async def admin_refresh_token(
     response: Response,
     db: AsyncSession = Depends(get_db)
 ):
-    token = request.cookies.get("admin_refresh_token") or request.cookies.get("refresh_token")
+    token = request.cookies.get("admin_refresh_token") or request.cookies.get("refresh_token") or request.cookies.get("learny_admin_refresh_token")
     if not token:
         token = request.headers.get("X-Refresh-Token") or request.headers.get("x-refresh-token")
     if not token:

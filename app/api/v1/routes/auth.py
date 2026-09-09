@@ -281,6 +281,7 @@ async def refresh_token(
     token = (
         (body.refresh_token if body and body.refresh_token else None)
         or request.cookies.get("refresh_token")
+        or request.cookies.get("learny_refresh_token")
         or request.headers.get("X-Refresh-Token")
         or request.headers.get("x-refresh-token")
     )
