@@ -86,6 +86,14 @@ def test_extract_tagged_question():
     text_comma = "Great! <question>, does this point to the first element?</question>"
     assert extract_tagged_question(text_comma) == "does this point to the first element?"
 
+    # Rejects streaming unclosed tags when allow_unclosed=False (prevents "What" bug)
+    streaming_fragment = "Here is the simulator. <question>What "
+    assert extract_tagged_question(streaming_fragment, allow_unclosed=False) is None
+
+    # Extracts section / topic tags
+    sec_text = "<section>Rocket Thrust & Gravity</section> Let's test the simulation."
+    assert extract_tagged_question(sec_text) == "Topic: Rocket Thrust & Gravity"
+
     # Returns None when tag is absent
     assert extract_tagged_question("Normal sentence without tag.") is None
 

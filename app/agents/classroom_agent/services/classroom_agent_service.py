@@ -510,7 +510,7 @@ class ClassroomAgentService:
                                 yield format_sse('transcript', sender='ai', text=to_emit, turn_id=turn_id)
                                 
                                 if not active_question_emitted:
-                                    tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+                                    tagged_q = extract_tagged_question("".join(ai_accumulated_text), allow_unclosed=False)
                                     if tagged_q:
                                         active_question_emitted = True
                                         yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
@@ -583,7 +583,7 @@ class ClassroomAgentService:
                         yield format_sse('transcript', sender='ai', text=clean_rem, turn_id=turn_id)
                         tts_buffer += clean_rem
                         if not active_question_emitted:
-                            tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+                            tagged_q = extract_tagged_question("".join(ai_accumulated_text), allow_unclosed=False)
                             if tagged_q:
                                 active_question_emitted = True
                                 yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
@@ -808,7 +808,7 @@ class ClassroomAgentService:
 
         # Signal pipeline end and turn complete
         if not active_question_emitted:
-            tagged_q = extract_tagged_question("".join(ai_accumulated_text))
+            tagged_q = extract_tagged_question("".join(ai_accumulated_text), allow_unclosed=True)
             if tagged_q:
                 active_question_emitted = True
                 yield format_sse('active_question', question=tagged_q, turn_id=turn_id)

@@ -37,8 +37,8 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
     s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
 
-    # Strip <question>...</question> tags while keeping the inner question text intact
-    s = re.sub(r'<\/?\s*question\b[^>]*>', '', s, flags=re.IGNORECASE)
+    # Strip <question>...</question>, <section>...</section>, and <topic>...</topic> tags while keeping inner text intact
+    s = re.sub(r'<\/?\s*(?:question|section|topic)\b[^>]*>', '', s, flags=re.IGNORECASE)
 
     # Strip system prompt structure tags if leaked
     s = re.sub(r'<\/?\s*(?:identity|session_state|pedagogy|pipeline|mission|scope|memory|docs|time)\b[^>]*>', '', s, flags=re.IGNORECASE)
@@ -61,22 +61,45 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
 
     return s.strip() if strip else s
 
-def extract_tagged_question(text: Optional[str]) -> Optional[str]:
+def extract_tagged_question(text: Optional[str], allow_unclosed: bool = False) -> Optional[str]:
     """
-    Extracts the direct check question enclosed in <question>...</question> tags.
-    Returns cleaned question string without tags, or None if no tag found.
+    Extracts the direct check question or section topic enclosed in <question>...</question>
+    or <section>...</section> tags.
+    When allow_unclosed is False (during streaming), strictly requires the closing tag to prevent
+    emitting partial token fragments like "What".
+    Returns cleaned question or 'Topic: ...' string without tags, or None if no valid tag found.
     """
     if not text:
         return None
-    match = re.search(r'<\s*question\b[^>]*>(.*?)(?:<\/\s*question\s*>|$)', text, flags=re.DOTALL | re.IGNORECASE)
-    if match:
-        q = match.group(1).strip()
-        # Clean any accidental outer quotes or markdown
+
+    # 1. Closed <question>...</question> tag
+    match_q = re.search(r'<\s*question\b[^>]*>(.+?)</\s*question\s*>', text, flags=re.DOTALL | re.IGNORECASE)
+    if match_q:
+        q = match_q.group(1).strip()
         q = re.sub(r'^["\'`]+|["\'`]+$', '', q).strip()
-        # Strip any leading punctuation like stray commas
         q = re.sub(r'^[,\s;:-]+', '', q).strip()
-        if len(q) > 3:
+        if len(q) >= 10:
             return q
+
+    # 2. Closed <section>...</section> or <topic>...</topic> tag
+    match_sec = re.search(r'<\s*(?:section|topic)\b[^>]*>(.+?)</\s*(?:section|topic)\s*>', text, flags=re.DOTALL | re.IGNORECASE)
+    if match_sec:
+        sec = match_sec.group(1).strip()
+        sec = re.sub(r'^["\'`]+|["\'`]+$', '', sec).strip()
+        if len(sec) >= 3:
+            return f"Topic: {sec}"
+
+    # 3. If allow_unclosed is True (only invoked as a fallback at turn completion)
+    if allow_unclosed:
+        match_unclosed = re.search(r'<\s*question\b[^>]*>(.+)$', text, flags=re.DOTALL | re.IGNORECASE)
+        if match_unclosed:
+            q = match_unclosed.group(1).strip()
+            q = re.sub(r'^["\'`]+|["\'`]+$', '', q).strip()
+            q = re.sub(r'^[,\s;:-]+', '', q).strip()
+            # Must be a substantial complete sentence ending in question mark or terminal punctuation
+            if len(q) >= 15 and ('?' in q or q.endswith('.')):
+                return q
+
     return None
 
 
