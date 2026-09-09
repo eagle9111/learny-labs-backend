@@ -3,7 +3,7 @@ import logging
 import uuid
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status, File, UploadFile, Form
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -19,6 +19,7 @@ from app.agents.classroom_agent.tools import get_tutor_agent_tools
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
 from app.shared.services.token_budget_service import token_budget_service
+from app.shared.services.stt_service import stt_service
 
 router = APIRouter()
 
@@ -311,4 +312,25 @@ async def get_active_board_items(
         for item in items
         if item.content and str(item.content).strip() and str(item.content).strip().lower() not in ("null", "undefined", "none", "{}", "[]")
     ]
+
+@router.post("/transcribe")
+@limiter.limit("120/minute")
+async def transcribe_classroom_speech(
+    request: Request,
+    file: UploadFile = File(...),
+    language: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    High-speed audio speech-to-text endpoint for silent, continuous mobile microphone streaming.
+    Transcribes student speech turns into text without any OS system pings or timeouts.
+    """
+    try:
+        audio_bytes = await file.read()
+        mime_type = file.content_type or "audio/wav"
+        text = await stt_service.transcribe_audio(audio_bytes, mime_type, language)
+        return {"text": text}
+    except Exception as e:
+        logger.error(f"[Classroom /transcribe] Failed to transcribe audio: {e}")
+        return {"text": ""}
 
