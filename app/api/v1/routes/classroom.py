@@ -19,6 +19,7 @@ from app.agents.classroom_agent.tools import get_tutor_agent_tools
 from app.core.config import get_settings
 from app.core.rate_limiter import limiter
 from app.shared.services.token_budget_service import token_budget_service
+from app.shared.services.fair_usage_service import fair_usage_service
 
 router = APIRouter()
 
@@ -88,6 +89,19 @@ async def stream_classroom_chat_interaction(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Session completed"
+            )
+
+        # Fair usage protection – check for automated abuse patterns
+        if db_session.is_flagged:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="FAIR_USAGE_PAUSED"
+            )
+        fu_allowed, fu_reason = await fair_usage_service.check_fair_usage(db, db_session)
+        if not fu_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="FAIR_USAGE_PAUSED"
             )
 
         # Per-user daily token budget enforcement
@@ -205,6 +219,10 @@ async def trigger_proactive_idle_ping(
         if db_session.time_consumed_minutes >= db_session.max_time_minutes:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Session completed")
 
+        # Fair usage protection
+        if db_session.is_flagged:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="FAIR_USAGE_PAUSED")
+
         # Per-user daily token budget enforcement
         is_allowed, used_tokens, budget = await token_budget_service.check_budget(db, current_user.id)
         if not is_allowed:
@@ -228,33 +246,19 @@ async def trigger_proactive_idle_ping(
             tutor_voice_str = str(getattr(raw_voice, "value", raw_voice)) if raw_voice else None
 
     async def generate_static_idle_stream():
-        import random
         from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse
         from app.shared.services.tts_service import tts_service
+        from app.agents.classroom_agent.services.classroom_dialogue_service import classroom_dialogue_service
         
-        if "ar" in session_lang_str.lower():
-            phrases = [
-                "خذ وقتك! أخبرني عندما تكون جاهزًا للمتابعة.",
-                "هل ما زلت معي؟ يمكنك طرح سؤال في أي وقت.",
-                "لا داعي للعجلة، خذ وقتك بالتفكير!",
-                "عندما تكون جاهزًا، أخبرني كيف تود الاستمرار.",
-            ]
-        else:
-            phrases = [
-                "Take your time! Let me know whenever you're ready to continue.",
-                "Still with me? Feel free to ask a question whenever you're ready.",
-                "No rush at all. Take a moment to think it over!",
-                "Whenever you're ready, tell me what you'd like to do next.",
-            ]
-            
-        chosen_phrase = random.choice(phrases)
+        session_lang_code = classroom_dialogue_service.resolve_tts_language_code(session_lang_str)
+        chosen_phrase = classroom_dialogue_service.get_random_idle_ping_phrase(session_lang_str)
         
         yield format_sse('ai_state', state='THINKING')
         yield format_sse('ai_state', state='SPEAKING')
         yield format_sse('transcript', sender='ai', text=chosen_phrase)
         
         try:
-            audio_content = await tts_service.synthesize(chosen_phrase, session_lang_str, tutor_voice_str)
+            audio_content = await tts_service.synthesize(chosen_phrase, session_lang_code, tutor_voice_str)
             if audio_content == "FALLBACK_TO_WEB_TTS":
                 yield format_sse('audio_fallback', text=chosen_phrase)
             elif audio_content:

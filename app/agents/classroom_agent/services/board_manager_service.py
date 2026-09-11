@@ -1,5 +1,6 @@
 import logging
 import uuid
+from datetime import datetime, timezone
 from typing import Optional, Tuple, Dict, Any, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -71,6 +72,38 @@ class BoardManagerService:
         s_uuid = uuid.UUID(session_id)
         
         # 1. Deduplication & Unhide check
+        import re
+        # 1. Deduplication Guard:
+        # Check image URL patterns (including relative /api/v1/documents/.../pages/...)
+        img_match = re.search(r'(?:https?://[^\s)\]"]+\.(?:png|jpg|jpeg|gif|webp|svg)[^\s)\]"]*|/api/v1/documents/[^\s)\]"]+/pages/\d+)', content, re.IGNORECASE)
+        if not img_match:
+            img_match = re.search(r'!\[.*?\]\((https?://[^\s)]+|/api/v1/[^\s)]+)\)', content, re.IGNORECASE)
+
+        is_image = content_type == "image" or bool(img_match)
+
+        evicted_ids: list[str] = []
+
+        if is_image:
+            # An educational board should feature at most ONE active visual reference image card at a time.
+            # Soft-hide any prior visible image items so duplicates (e.g. whole page + cropped question) do not collide.
+            result_existing_imgs = await db.execute(select(ActiveBoardItem).filter(
+                ActiveBoardItem.session_id == s_uuid,
+                ActiveBoardItem.status == "visible",
+                ActiveBoardItem.content_type == "image"
+            ))
+            for old_img in result_existing_imgs.scalars().all():
+                if old_img.content.strip() == content.strip():
+                    logger.info("[BoardManager] Ignoring duplicate identical visible image addition")
+                    return {"status": "duplicate"}, []
+                # Soft-hide prior image card
+                old_img.status = "hidden"
+                evicted_ids.append(str(old_img.id))
+                await self.log_history_event(
+                    db, s_uuid, action="hide", content_type="image",
+                    content=old_img.content, item_id=str(old_img.id),
+                    status_before="visible", status_after="hidden"
+                )
+
         result = await db.execute(select(ActiveBoardItem).filter(
             ActiveBoardItem.session_id == s_uuid,
             ActiveBoardItem.content == content
@@ -86,18 +119,18 @@ class BoardManagerService:
                 existing.status = "visible"
                 item_data = {
                     "id": str(existing.id),
-                    "content": str(existing.content),
-                    "content_type": str(existing.content_type),
-                    "priority": str(existing.priority),
+                    "content": existing.content,
+                    "content_type": existing.content_type,
+                    "priority": existing.priority,
                     "status": "visible"
                 }
                 await self.log_history_event(
-                    db, s_uuid, action="restore", content_type=str(existing.content_type),
-                    content=str(existing.content), item_id=str(existing.id),
+                    db, s_uuid, action="restore", content_type=existing.content_type,
+                    content=existing.content, item_id=str(existing.id),
                     status_before="hidden", status_after="visible"
                 )
                 await db.commit()
-                return {"status": "added", "item": item_data}, []
+                return {"status": "added", "item": item_data}, evicted_ids
 
         # 2. Create new visible item
         new_item = ActiveBoardItem(
@@ -113,9 +146,9 @@ class BoardManagerService:
         item_id_str = str(new_item.id)
         added_data = {
             "id": item_id_str,
-            "content": str(new_item.content),
-            "content_type": str(new_item.content_type),
-            "priority": str(new_item.priority),
+            "content": new_item.content,
+            "content_type": new_item.content_type,
+            "priority": new_item.priority,
             "status": "visible"
         }
 
@@ -131,19 +164,22 @@ class BoardManagerService:
             ActiveBoardItem.status == "visible"
         ))
         visible_items = list(result_visible.scalars().all())
-        
-        total_weight = sum(self.calculate_item_grid_weight(str(item.content_type), str(item.content)) for item in visible_items)
-        evicted_ids = []
 
-        if total_weight > max_lego_units or len(visible_items) > max_limit:
+        total_weight = sum(
+            self.calculate_item_grid_weight(item.content_type, item.content)
+            for item in visible_items
+        )
+        visible_count = len(visible_items)
+
+        if total_weight > max_lego_units or visible_count > max_limit:
             priority_map = {"low": 0, "medium": 1, "high": 2}
             sorted_items = sorted(visible_items, key=lambda x: (
                 priority_map.get(str(getattr(x, 'priority', 'medium')), 1),
-                getattr(x, 'created_at')
+                getattr(x, 'created_at') or datetime.min.replace(tzinfo=timezone.utc)
             ))
             
             for item_to_hide in sorted_items:
-                if total_weight <= max_lego_units and len(visible_items) - len(evicted_ids) <= max_limit:
+                if total_weight <= max_lego_units and visible_count <= max_limit:
                     break
                 if str(item_to_hide.id) == added_data["id"]:
                     continue
@@ -151,12 +187,13 @@ class BoardManagerService:
                 item_to_hide.status = "hidden"
                 e_id = str(item_to_hide.id)
                 evicted_ids.append(e_id)
-                item_weight = self.calculate_item_grid_weight(str(item_to_hide.content_type), str(item_to_hide.content))
+                item_weight = self.calculate_item_grid_weight(item_to_hide.content_type, item_to_hide.content)
                 total_weight -= item_weight
+                visible_count -= 1
                 
                 await self.log_history_event(
-                    db, s_uuid, action="hide", content_type=str(item_to_hide.content_type),
-                    content=str(item_to_hide.content), item_id=e_id,
+                    db, s_uuid, action="hide", content_type=item_to_hide.content_type,
+                    content=item_to_hide.content, item_id=e_id,
                     status_before="visible", status_after="hidden"
                 )
                 
@@ -196,13 +233,13 @@ class BoardManagerService:
                 item.status = "hidden"
                 hidden_data = {
                     "id": str(item.id),
-                    "content": str(item.content),
-                    "content_type": str(item.content_type)
+                    "content": item.content,
+                    "content_type": item.content_type
                 }
                 await self.log_history_event(
-                    db, s_uuid, action="remove", content_type=str(item.content_type),
-                    content=str(item.content), item_id=str(item.id),
-                    status_before=str(prev_status) if prev_status else None, status_after="hidden"
+                    db, s_uuid, action="remove", content_type=item.content_type,
+                    content=item.content, item_id=str(item.id),
+                    status_before=prev_status, status_after="hidden"
                 )
                 await db.commit()
                 return hidden_data
@@ -227,12 +264,12 @@ class BoardManagerService:
             item.status = "hidden"
             cleared_items.append({
                 "id": str(item.id),
-                "content": str(item.content),
-                "content_type": str(item.content_type)
+                "content": item.content,
+                "content_type": item.content_type
             })
             await self.log_history_event(
-                db, s_uuid, action="clear", content_type=str(item.content_type),
-                content=str(item.content), item_id=str(item.id),
+                db, s_uuid, action="clear", content_type=item.content_type,
+                content=item.content, item_id=str(item.id),
                 status_before="visible", status_after="hidden"
             )
             
@@ -279,14 +316,14 @@ class BoardManagerService:
                 item.status = "visible"
                 restored_data = {
                     "id": str(item.id),
-                    "content": str(item.content),
-                    "content_type": str(item.content_type),
-                    "priority": str(item.priority)
+                    "content": item.content,
+                    "content_type": item.content_type,
+                    "priority": item.priority
                 }
                 await self.log_history_event(
-                    db, s_uuid, action="restore", content_type=str(item.content_type),
-                    content=str(item.content), item_id=str(item.id),
-                    status_before=str(prev_status) if prev_status else None, status_after="visible"
+                    db, s_uuid, action="restore", content_type=item.content_type,
+                    content=item.content, item_id=str(item.id),
+                    status_before=prev_status, status_after="visible"
                 )
                 await db.commit()
                 return restored_data
@@ -326,17 +363,17 @@ class BoardManagerService:
 
             event_type = "undo_hide" if target_status == "hidden" else "undo_show"
             await self.log_history_event(
-                db, s_uuid, action="undo", content_type=str(item.content_type),
-                content=str(item.content), item_id=str(item.id),
-                status_before=str(prev_status) if prev_status else None, status_after=target_status
+                db, s_uuid, action="undo", content_type=item.content_type,
+                content=item.content, item_id=str(item.id),
+                status_before=prev_status, status_after=target_status
             )
             await db.commit()
 
             return {
                 "id": str(item.id),
-                "content": str(item.content),
-                "content_type": str(item.content_type),
-                "priority": str(item.priority),
+                "content": item.content,
+                "content_type": item.content_type,
+                "priority": item.priority,
                 "status": target_status,
                 "event_type": event_type
             }
@@ -375,17 +412,17 @@ class BoardManagerService:
             item.status = target_status
 
             await self.log_history_event(
-                db, s_uuid, action="redo", content_type=str(item.content_type),
-                content=str(item.content), item_id=str(item.id),
-                status_before=str(prev_status) if prev_status else None, status_after=target_status
+                db, s_uuid, action="redo", content_type=item.content_type,
+                content=item.content, item_id=str(item.id),
+                status_before=prev_status, status_after=target_status
             )
             await db.commit()
 
             return {
                 "id": str(item.id),
-                "content": str(item.content),
-                "content_type": str(item.content_type),
-                "priority": str(item.priority),
+                "content": item.content,
+                "content_type": item.content_type,
+                "priority": item.priority,
                 "status": target_status
             }
         except Exception as e:

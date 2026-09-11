@@ -134,8 +134,13 @@ def normalize_table_content(content: str) -> str:
 
 def normalize_chart_content(content: str) -> str:
     """
-    Normalizes chart data into strict canonical JSON:
-    {"type": "bar"|"line"|"pie", "data": [{"name": "...", "value": 0}, ...]}
+    Normalizes chart data into strict canonical JSON supporting all chart types:
+    - cartesian: 4-quadrant math coordinate grid with numeric x and y points
+    - scatter: numeric (x, y) scatter plots
+    - line: series line graphs
+    - bar: categorical bar charts
+    - area: area under curve / shaded distributions
+    - pie: proportional circle/donut slices
     """
     cleaned = _clean_json_string(content)
     try:
@@ -143,23 +148,79 @@ def normalize_chart_content(content: str) -> str:
     except Exception:
         parsed = None
 
+    valid_types = {"line", "cartesian", "scatter", "bar", "pie", "area"}
+    type_aliases = {
+        "math": "cartesian",
+        "coordinate": "cartesian",
+        "function": "cartesian",
+        "plot": "cartesian",
+        "scatter_plot": "scatter",
+        "donut": "pie"
+    }
+
     if isinstance(parsed, dict):
-        chart_type = parsed.get("type") or parsed.get("chart_type") or "bar"
-        if chart_type not in ["bar", "line", "pie"]:
-            chart_type = "bar"
+        raw_type = str(parsed.get("type") or parsed.get("chart_type") or "bar").lower().strip()
+        chart_type = type_aliases.get(raw_type, raw_type)
+        if chart_type not in valid_types:
+            chart_type = "line" if ("data" in parsed and isinstance(parsed["data"], list) and parsed["data"] and "x" in parsed["data"][0]) else "bar"
 
-        # If data is already in format [{"name": "A", "value": 1}]
-        if "data" in parsed and isinstance(parsed["data"], list) and parsed["data"] and "name" in parsed["data"][0]:
-            clean_data = []
-            for d in parsed["data"]:
-                if isinstance(d, dict):
-                    clean_data.append({
-                        "name": str(d.get("name", "")),
-                        "value": float(d.get("value", 0))
-                    })
-            return json.dumps({"type": chart_type, "data": clean_data}, ensure_ascii=False)
+        # 1. Format with Cartesian / Scatter coordinate points: [{"x": -3, "y": 2}, ...]
+        if "data" in parsed and isinstance(parsed["data"], list) and parsed["data"]:
+            first_item = parsed["data"][0]
+            if isinstance(first_item, dict) and ("x" in first_item or "y" in first_item):
+                clean_data = []
+                for d in parsed["data"]:
+                    if isinstance(d, dict):
+                        try:
+                            num_x = float(d.get("x", 0))
+                        except (ValueError, TypeError):
+                            num_x = 0.0
+                        try:
+                            num_y = float(d.get("y", 0))
+                        except (ValueError, TypeError):
+                            num_y = 0.0
+                        clean_data.append({
+                            "x": num_x,
+                            "y": num_y,
+                            "name": str(d.get("name", d.get("label", f"({num_x:g}, {num_y:g})")))
+                        })
+                result: dict = {
+                    "type": chart_type if chart_type in ["cartesian", "scatter", "line", "area"] else "cartesian",
+                    "data": clean_data
+                }
+                if "title" in parsed:
+                    result["title"] = str(parsed["title"])
+                if "x_label" in parsed or "xAxisLabel" in parsed:
+                    result["x_label"] = str(parsed.get("x_label", parsed.get("xAxisLabel", "x")))
+                if "y_label" in parsed or "yAxisLabel" in parsed:
+                    result["y_label"] = str(parsed.get("y_label", parsed.get("yAxisLabel", "y")))
+                return json.dumps(result, ensure_ascii=False)
 
-        # If format is {"labels": ["A", "B"], "datasets": [{"data": [1, 2]}]}
+        # 2. Format with categorical items: [{"name": "A", "value": 1}]
+        if "data" in parsed and isinstance(parsed["data"], list) and parsed["data"]:
+            first_item = parsed["data"][0]
+            if isinstance(first_item, dict) and ("name" in first_item or "label" in first_item or "value" in first_item):
+                clean_data = []
+                for d in parsed["data"]:
+                    if isinstance(d, dict):
+                        lbl = d.get("name", d.get("label", ""))
+                        try:
+                            val = float(d.get("value", 0))
+                        except (ValueError, TypeError):
+                            val = 0.0
+                        clean_data.append({
+                            "name": str(lbl),
+                            "value": val
+                        })
+                result = {
+                    "type": chart_type,
+                    "data": clean_data
+                }
+                if "title" in parsed:
+                    result["title"] = str(parsed["title"])
+                return json.dumps(result, ensure_ascii=False)
+
+        # 3. Format with labels + datasets: {"labels": ["A", "B"], "datasets": [{"data": [1, 2]}]}
         labels = parsed.get("labels", [])
         datasets = parsed.get("datasets", [])
         if labels and datasets and isinstance(datasets, list) and isinstance(datasets[0], dict):
@@ -172,7 +233,13 @@ def normalize_chart_content(content: str) -> str:
                 except (ValueError, TypeError):
                     num_val = 0.0
                 clean_data.append({"name": str(lbl), "value": num_val})
-            return json.dumps({"type": chart_type, "data": clean_data}, ensure_ascii=False)
+            result = {
+                "type": chart_type,
+                "data": clean_data
+            }
+            if "title" in parsed:
+                result["title"] = str(parsed["title"])
+            return json.dumps(result, ensure_ascii=False)
 
     return json.dumps({
         "type": "bar",

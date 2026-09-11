@@ -21,7 +21,7 @@ from app.schemas.session_board_note import SessionBoardNoteResponse
 from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchImagesRequest, PaginatedSessionImagesResponse
 from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse, PaginatedSessionSimulationsResponse
 from app.schemas.session_report_schema import SessionReportResponse
-from app.common.enums import DiagramContentType
+from app.common.enums import DiagramContentType, OrgUserRole
 from app.common.text_sanitizer import sanitize_ai_text
 from app.shared.services.cloudflare_service import delete_file_from_r2
 from app.core.rate_limiter import limiter
@@ -119,14 +119,20 @@ async def get_session(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    from app.shared.services.token_budget_service import token_budget_service
-    is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
-    if not is_allowed:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Daily token limit reached ({used:,}/{budget:,} tokens used today). You cannot create or enter sessions until tomorrow."
-        )
-    result = await db.execute(select(Session).filter(Session.id == session_id, Session.user_id == current_user.id))
+    query = select(Session)
+    if current_user.role != OrgUserRole.SUPER_ADMIN:
+        from app.shared.services.token_budget_service import token_budget_service
+        is_allowed, used, budget = await token_budget_service.check_budget(db, current_user.id)
+        if not is_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Daily token limit reached ({used:,}/{budget:,} tokens used today). You cannot create or enter sessions until tomorrow."
+            )
+        query = query.filter(Session.id == session_id, Session.user_id == current_user.id)
+    else:
+        query = query.filter(Session.id == session_id)
+
+    result = await db.execute(query)
     db_session = result.scalars().first()
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")

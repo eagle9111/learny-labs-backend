@@ -36,6 +36,9 @@ class AdminSessionListItem(BaseModel):
     has_report: bool = False
     mastery_score: Optional[float] = None
     transcripts_count: int = 0
+    is_flagged: bool = False
+    flag_reason: Optional[str] = None
+    flagged_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     last_resumed_at: Optional[datetime] = None
 
@@ -48,6 +51,7 @@ class AdminSessionListResponse(BaseModel):
     total_pages: int
     total_tokens_consumed: int = 0
     total_study_minutes: float = 0.0
+    blocked_sessions_count: int = 0
 
 
 class AdminSessionDetailResponse(BaseModel):
@@ -70,6 +74,9 @@ class AdminSessionDetailResponse(BaseModel):
     time_consumed_minutes: float = 0.0
     max_time_minutes: int = 15
     auto_ping_count: int = 0
+    is_flagged: bool = False
+    flag_reason: Optional[str] = None
+    flagged_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     last_resumed_at: Optional[datetime] = None
     
@@ -83,3 +90,14 @@ class AdminSessionDetailResponse(BaseModel):
     transcripts_count: int = 0
     recent_transcripts: List[AdminSessionTranscriptItem] = []
     board_notes_count: int = 0
+
+
+class AdminSessionToggleFlagRequest(BaseModel):
+    reason: Optional[str] = None
+
+
+class AdminSessionToggleFlagResponse(BaseModel):
+    session_id: str
+    is_flagged: bool
+    flag_reason: Optional[str] = None
+    flagged_at: Optional[datetime] = None

@@ -13,11 +13,13 @@ from app.models.organization import Organization
 from app.models.session_report import SessionReport
 from app.models.session_transcript import SessionTranscript
 from app.models.session_board_note import SessionBoardNote
+from app.common.enums import AdminSessionStatusFilter
 from app.schemas.admin_session_schema import (
     AdminSessionListItem,
     AdminSessionListResponse,
     AdminSessionDetailResponse,
     AdminSessionTranscriptItem,
+    AdminSessionToggleFlagResponse,
 )
 
 
@@ -26,6 +28,7 @@ async def list_admin_sessions(
     search: Optional[str] = None,
     user_id: Optional[uuid.UUID] = None,
     org_id: Optional[uuid.UUID] = None,
+    status: AdminSessionStatusFilter = AdminSessionStatusFilter.ALL,
     page: int = 1,
     page_size: int = 15,
 ) -> AdminSessionListResponse:
@@ -40,6 +43,20 @@ async def list_admin_sessions(
     )
     totals_res = await db.execute(totals_query)
     total_tokens_consumed, total_study_minutes = totals_res.one()
+
+    # Blocked/paused sessions count aggregation
+    blocked_count_query = select(func.count(Session.id)).filter(Session.is_flagged == True)
+    if user_id:
+        blocked_count_query = blocked_count_query.filter(Session.user_id == user_id)
+    if org_id:
+        blocked_count_query = blocked_count_query.join(User, Session.user_id == User.id).filter(
+            or_(
+                User.organization_id == org_id,
+                User.organization.has(Organization.id == org_id),
+            )
+        )
+    blocked_count_res = await db.execute(blocked_count_query)
+    blocked_sessions_count = blocked_count_res.scalar() or 0
 
     # Base query joined with User
     query = (
@@ -77,6 +94,12 @@ async def list_admin_sessions(
                 func.lower(Project.name).like(term),
             )
         )
+
+    # Status filter: Active vs Blocked
+    if status == AdminSessionStatusFilter.BLOCKED:
+        query = query.filter(Session.is_flagged == True)
+    elif status == AdminSessionStatusFilter.ACTIVE:
+        query = query.filter(or_(Session.is_flagged == False, Session.is_flagged.is_(None)))
 
     # Count total matching query
     count_query = select(func.count()).select_from(query.subquery())
@@ -146,6 +169,9 @@ async def list_admin_sessions(
                 has_report=report is not None,
                 mastery_score=mastery_score,
                 transcripts_count=transcript_counts.get(s.id, 0),
+                is_flagged=bool(s.is_flagged),
+                flag_reason=s.flag_reason,
+                flagged_at=s.flagged_at,
                 created_at=s.created_at,
                 last_resumed_at=s.last_resumed_at,
             )
@@ -161,6 +187,7 @@ async def list_admin_sessions(
         total_pages=total_pages,
         total_tokens_consumed=int(total_tokens_consumed),
         total_study_minutes=round(float(total_study_minutes), 2),
+        blocked_sessions_count=blocked_sessions_count,
     )
 
 
@@ -238,6 +265,9 @@ async def get_admin_session_details(
         time_consumed_minutes=round(session.time_consumed_minutes or 0.0, 2),
         max_time_minutes=session.max_time_minutes or 15,
         auto_ping_count=session.auto_ping_count or 0,
+        is_flagged=bool(session.is_flagged),
+        flag_reason=session.flag_reason,
+        flagged_at=session.flagged_at,
         created_at=session.created_at,
         last_resumed_at=session.last_resumed_at,
         has_report=report is not None,
@@ -247,4 +277,35 @@ async def get_admin_session_details(
         transcripts_count=len(session.transcripts) if session.transcripts else 0,
         recent_transcripts=recent_transcripts,
         board_notes_count=len(session.board_notes) if session.board_notes else 0,
+    )
+
+
+async def toggle_admin_session_flag(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    reason: Optional[str] = None,
+) -> AdminSessionToggleFlagResponse:
+    result = await db.execute(select(Session).filter(Session.id == session_id))
+    session = result.scalars().first()
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if session.is_flagged:
+        session.is_flagged = False
+        session.flag_reason = None
+        session.flagged_at = None
+    else:
+        from datetime import datetime, timezone
+        session.is_flagged = True
+        session.flag_reason = reason or "admin_manual"
+        session.flagged_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    await db.commit()
+    await db.refresh(session)
+
+    return AdminSessionToggleFlagResponse(
+        session_id=str(session.id),
+        is_flagged=session.is_flagged,
+        flag_reason=session.flag_reason,
+        flagged_at=session.flagged_at,
     )

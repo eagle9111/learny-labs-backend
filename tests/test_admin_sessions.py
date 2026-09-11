@@ -60,6 +60,9 @@ async def test_list_admin_sessions():
     totals_res = MagicMock()
     totals_res.one.return_value = (1800, 12.5)
 
+    blocked_res = MagicMock()
+    blocked_res.scalar.return_value = 0
+
     count_res = MagicMock()
     count_res.scalar.return_value = 1
 
@@ -71,6 +74,7 @@ async def test_list_admin_sessions():
 
     mock_db.execute.side_effect = [
         totals_res,
+        blocked_res,
         count_res,
         sessions_res,
         tc_res,
@@ -80,6 +84,7 @@ async def test_list_admin_sessions():
     assert res.total == 1
     assert res.total_tokens_consumed == 1800
     assert res.total_study_minutes == 12.5
+    assert res.blocked_sessions_count == 0
     assert len(res.items) == 1
     assert res.items[0].name == "Newton's Laws"
     assert res.items[0].user_email == "student@learny.com"
@@ -157,3 +162,96 @@ async def test_get_admin_session_details():
     assert res.report_summary == "Great progress on core concepts"
     assert len(res.recent_transcripts) == 2
     assert res.recent_transcripts[0].role == "user"
+
+
+@pytest.mark.asyncio
+async def test_toggle_admin_session_flag():
+    from app.shared.services.admin_session_service import toggle_admin_session_flag
+
+    mock_db = AsyncMock()
+    session_id = uuid.uuid4()
+
+    mock_session = Session(
+        id=session_id,
+        user_id=uuid.uuid4(),
+        name="Test Flag Toggle",
+        learning_goal="Test",
+        is_flagged=False,
+        flag_reason=None,
+        flagged_at=None,
+    )
+
+    session_res = MagicMock()
+    session_res.scalars.return_value.first.return_value = mock_session
+    mock_db.execute.return_value = session_res
+
+    # 1. Toggle to True (banned/flagged)
+    res = await toggle_admin_session_flag(mock_db, session_id, reason="admin_manual_ban")
+    assert res.is_flagged is True
+    assert res.flag_reason == "admin_manual_ban"
+    assert res.flagged_at is not None
+
+    # 2. Toggle to False (unbanned/unflagged)
+    res2 = await toggle_admin_session_flag(mock_db, session_id)
+    assert res2.is_flagged is False
+    assert res2.flag_reason is None
+    assert res2.flagged_at is None
+
+
+@pytest.mark.asyncio
+async def test_list_admin_sessions_with_blocked_filter():
+    from app.common.enums import AdminSessionStatusFilter
+
+    mock_db = AsyncMock()
+    user_id = uuid.uuid4()
+    session_id = uuid.uuid4()
+
+    mock_session = Session(
+        id=session_id,
+        user_id=user_id,
+        name="Blocked Session",
+        learning_goal="Test blocked",
+        input_tokens=500,
+        output_tokens=100,
+        time_consumed_minutes=5.0,
+        is_flagged=True,
+        flag_reason="abuse_token_rate",
+        user=None,
+        project=None,
+        report=None,
+    )
+
+    totals_res = MagicMock()
+    totals_res.one.return_value = (600, 5.0)
+
+    blocked_res = MagicMock()
+    blocked_res.scalar.return_value = 1
+
+    count_res = MagicMock()
+    count_res.scalar.return_value = 1
+
+    sessions_res = MagicMock()
+    sessions_res.scalars.return_value.all.return_value = [mock_session]
+
+    tc_res = MagicMock()
+    tc_res.all.return_value = []
+
+    mock_db.execute.side_effect = [
+        totals_res,
+        blocked_res,
+        count_res,
+        sessions_res,
+        tc_res,
+    ]
+
+    res = await list_admin_sessions(
+        db=mock_db,
+        status=AdminSessionStatusFilter.BLOCKED,
+        page=1,
+        page_size=15,
+    )
+    assert res.total == 1
+    assert res.blocked_sessions_count == 1
+    assert len(res.items) == 1
+    assert res.items[0].is_flagged is True
+    assert res.items[0].flag_reason == "abuse_token_rate"

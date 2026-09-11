@@ -111,6 +111,8 @@ def _cookie_params(request: Request | None = None) -> dict:
         backend_host = request.headers.get("host", "").lower()
         if "learny-labs.com" in backend_host:
             domain = "learny-labs.com"
+        elif "lvh.me" in backend_host:
+            domain = "lvh.me"
 
     if domain:
         params["domain"] = domain

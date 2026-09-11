@@ -7,13 +7,17 @@ from app.db.connection import get_db
 from app.models.user import User
 from app.security.dependencies import get_current_admin_user
 from app.core.rate_limiter import limiter
+from app.common.enums import AdminSessionStatusFilter
 from app.schemas.admin_session_schema import (
     AdminSessionListResponse,
     AdminSessionDetailResponse,
+    AdminSessionToggleFlagRequest,
+    AdminSessionToggleFlagResponse,
 )
 from app.shared.services.admin_session_service import (
     list_admin_sessions,
     get_admin_session_details,
+    toggle_admin_session_flag,
 )
 
 router = APIRouter()
@@ -26,6 +30,7 @@ async def get_admin_sessions(
     search: Optional[str] = Query(None, description="Search term for session name, goal, user name/email, or project"),
     user_id: Optional[uuid.UUID] = Query(None, description="Filter sessions by user ID"),
     org_id: Optional[uuid.UUID] = Query(None, description="Filter sessions by organization ID"),
+    status: AdminSessionStatusFilter = Query(AdminSessionStatusFilter.ALL, description="Filter sessions by status (all, active, blocked)"),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(15, ge=1, le=100, description="Items per page"),
     db: AsyncSession = Depends(get_db),
@@ -40,6 +45,7 @@ async def get_admin_sessions(
         search=search,
         user_id=user_id,
         org_id=org_id,
+        status=status,
         page=page,
         page_size=page_size,
     )
@@ -61,3 +67,51 @@ async def get_admin_session_by_id(
         db=db,
         session_id=session_id,
     )
+
+
+@router.patch("/{session_id}/toggle-flag", response_model=AdminSessionToggleFlagResponse)
+@limiter.limit("30/minute")
+async def toggle_session_flag(
+    request: Request,
+    session_id: uuid.UUID,
+    payload: Optional[AdminSessionToggleFlagRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin_user),
+):
+    """
+    Toggle session flagged/banned status from paused to active and vice versa.
+    Requires Superadmin privileges.
+    """
+    reason = payload.reason if payload else None
+    return await toggle_admin_session_flag(
+        db=db,
+        session_id=session_id,
+        reason=reason,
+    )
+
+
+@router.patch("/{session_id}/unflag")
+@limiter.limit("30/minute")
+async def unflag_session(
+    request: Request,
+    session_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin_user),
+):
+    """
+    Unflag a session that was paused by the fair usage protection system.
+    Requires Superadmin privileges.
+    """
+    from app.models.session import Session as SessionModel
+    from sqlalchemy.future import select
+
+    result = await db.execute(select(SessionModel).filter(SessionModel.id == session_id))
+    session = result.scalars().first()
+    if not session:
+        from fastapi import HTTPException, status as http_status
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Session not found")
+
+    from app.shared.services.fair_usage_service import fair_usage_service
+    await fair_usage_service.unflag_session(db, session)
+
+    return {"status": "unflagged", "session_id": str(session_id)}

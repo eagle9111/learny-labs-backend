@@ -20,6 +20,7 @@ from app.shared.services.cache_service import cache_service
 from app.agents.classroom_agent.tools.tool_registry import route_tool_call
 from app.agents.classroom_agent.services.post_processing.turn_finalizer import finalize_turn
 from app.db.connection import SessionLocal as AsyncSessionLocal
+from app.agents.classroom_agent.services.classroom_dialogue_service import classroom_dialogue_service
 
 from app.core.llm import (
     llm_service,
@@ -262,13 +263,14 @@ class ClassroomAgentService:
             except Exception as e:
                 logger.error(f"[ClassroomAgentService] Failed to process session resume: {e}")
 
-            text = "Welcome back! Let's pick up exactly where we left off."
+            async with AsyncSessionLocal() as local_db:
+                session_lang_code = await resolve_tts_language(local_db, session_id)
+
+            text = classroom_dialogue_service.get_session_resume_greeting(session_lang_code)
             yield format_sse('agent_pipeline_log', step='pipeline_start', session_id=session_id, prompt=prompt)
             yield format_sse('transcript', sender='ai', text=text, turn_id=turn_id)
             
             try:
-                async with AsyncSessionLocal() as local_db:
-                    session_lang_code = await resolve_tts_language(local_db, session_id)
                 cleaned_t = clean_text_for_tts(text)
                 audio_content = await tts_service.synthesize(cleaned_t, session_lang_code, gender)
                 if audio_content == "FALLBACK_TO_WEB_TTS":
@@ -286,7 +288,9 @@ class ClassroomAgentService:
         # Prompt Injection Guard — catch clear adversarial jailbreak attempts before hitting Gemini
         if not is_system_event and _INJECTION_PATTERNS.search(prompt):
             logger.warning(f"[ClassroomAgentService] Prompt injection attempt blocked for session: {session_id}")
-            deflection = "Hey! Let's keep our focus on the lesson. What concept would you like to explore next?"
+            async with AsyncSessionLocal() as local_db:
+                guard_lang_code = await resolve_tts_language(local_db, session_id)
+            deflection = classroom_dialogue_service.get_injection_deflection(guard_lang_code)
             yield format_sse('transcript', sender='ai', text=deflection, turn_id=turn_id)
             yield format_sse('turn_complete')
             return
@@ -395,7 +399,7 @@ class ClassroomAgentService:
             tool_iterations += 1
             if tool_iterations > MAX_TOOL_CALLS_PER_TURN:
                 logger.warning(f"[ClassroomAgentService] Hit MAX_TOOL_CALLS_PER_TURN ({MAX_TOOL_CALLS_PER_TURN}). Aborting loop to prevent hallucination drain.")
-                fallback_msg = "*I seem to be caught in a loop internally. Let's step back—could you rephrase your question?*"
+                fallback_msg = classroom_dialogue_service.get_tool_loop_fallback(session_lang_code)
                 ai_accumulated_text.append(fallback_msg)
                 yield format_sse('transcript', sender='ai', text=fallback_msg, turn_id=turn_id)
                 break
@@ -502,8 +506,8 @@ class ClassroomAgentService:
                                 if len(stream_text_buffer) >= 300 or "<intent" not in stream_text_buffer.lower():
                                     intent_extracted = True
 
-                        # Thinking tag lookahead: if an open think/thought tag is forming, buffer until closed
-                        if has_unclosed_thinking_tag(stream_text_buffer) and len(stream_text_buffer) < 4000:
+                        # Tag lookahead: if an open tag (<think, <thought, <section, <question, <topic, <call) is forming, buffer until closed
+                        if (has_unclosed_thinking_tag(stream_text_buffer) or re.search(r'</?(?:section|question|topic|intent|call|think|thought)[^>]*$', stream_text_buffer, re.IGNORECASE)) and len(stream_text_buffer) < 4000:
                             continue
 
                         if stream_text_buffer:
@@ -784,7 +788,7 @@ class ClassroomAgentService:
 
         # 3. Clean full AI transcript, deduplicate any duplicate greeting blocks or sentences, and save to DB
         full_ai_text = "".join(ai_accumulated_text).strip()
-        cleaned_ai_text = strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text))
+        cleaned_ai_text = _sanitize_ai_text(strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text)))
 
         async with AsyncSessionLocal() as local_db:
             await finalize_turn(

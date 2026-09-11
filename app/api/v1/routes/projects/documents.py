@@ -9,6 +9,7 @@ from app.security.dependencies import get_current_user
 from app.models.user import User
 from app.models.project import Project
 from app.models.project_document import ProjectDocument
+from app.common.enums import OrgUserRole
 from app.schemas.session import ProjectDocumentResponse
 
 router = APIRouter()
@@ -21,7 +22,13 @@ async def get_project_documents(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    query = select(Project)
+    if current_user.role != OrgUserRole.SUPER_ADMIN:
+        query = query.filter(Project.id == project_id, Project.user_id == current_user.id)
+    else:
+        query = query.filter(Project.id == project_id)
+
+    result = await db.execute(query)
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")

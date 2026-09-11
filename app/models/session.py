@@ -2,7 +2,7 @@ import uuid
 import enum
 from datetime import datetime, timezone
 from typing import Optional
-from sqlalchemy import Column, String, Integer, Float, Enum, ForeignKey, DateTime, Index
+from sqlalchemy import Column, String, Integer, Float, Boolean, Enum, ForeignKey, DateTime, Index
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, relationship
 from app.db.connection import Base
@@ -46,6 +46,10 @@ class Session(Base):
     input_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
     output_tokens: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
     auto_ping_count: Mapped[int] = Column(Integer, default=0, nullable=False)  # type: ignore
+    
+    is_flagged: Mapped[bool] = Column(Boolean, default=False, nullable=False, server_default="false")  # type: ignore
+    flag_reason: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
+    flagged_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     
     last_resumed_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

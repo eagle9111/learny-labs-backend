@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
+from app.common.enums import OrgUserRole
 from app.models.project import Project
 from app.models.session import Session as SessionModel
 from app.models.user_learning_profile import UserLearningProfile
@@ -31,8 +32,14 @@ async def get_project_reports(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    # 1. Verify project ownership
-    result = await db.execute(select(Project).filter(Project.id == project_id, Project.user_id == current_user.id))
+    # 1. Verify project ownership or Super Admin access
+    query = select(Project)
+    if current_user.role != OrgUserRole.SUPER_ADMIN:
+        query = query.filter(Project.id == project_id, Project.user_id == current_user.id)
+    else:
+        query = query.filter(Project.id == project_id)
+
+    result = await db.execute(query)
     project = result.scalars().first()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
@@ -67,7 +74,8 @@ async def get_project_reports(
     sessions = result_sessions.scalars().all()
 
     # 6. Fetch Learning Profile
-    result_lp = await db.execute(select(UserLearningProfile).filter(UserLearningProfile.user_id == current_user.id))
+    target_user_id = project.user_id if current_user.role == OrgUserRole.SUPER_ADMIN else current_user.id
+    result_lp = await db.execute(select(UserLearningProfile).filter(UserLearningProfile.user_id == target_user_id))
     learning_profile_db = result_lp.scalars().first()
     
     lp_schema = None

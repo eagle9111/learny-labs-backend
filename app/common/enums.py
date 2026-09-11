@@ -36,6 +36,12 @@ class AdminOrgStatusFilter(str, Enum):
     NOT_ACTIVATED = "not_activated"
 
 
+class AdminSessionStatusFilter(str, Enum):
+    ALL = "all"
+    ACTIVE = "active"
+    BLOCKED = "blocked"
+
+
 class DiagramContentType(str, Enum):
     """Content types that represent visual/diagram board items."""
     JSON_TABLE = "json_table"
@@ -146,6 +152,14 @@ class HelpReportCategory(str, Enum):
     FEATURE_REQUEST = "feature_request"
     GENERAL_INQUIRY = "general_inquiry"
     ABUSE_REPORT = "abuse_report"
+    FAIR_USAGE_UNFREEZE = "fair_usage_unfreeze"
+
+
+class SessionFlagReason(str, Enum):
+    """Reasons a session may be flagged by the automated fair usage system."""
+    BURST_VELOCITY = "burst_velocity"
+    TIMER_EVASION = "timer_evasion"
+    EXTREME_TOKEN_LIFETIME = "extreme_token_lifetime"
 
 
 class PricingPlanCategory(str, Enum):

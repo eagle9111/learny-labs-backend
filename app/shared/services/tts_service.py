@@ -158,7 +158,15 @@ class TTSService:
         if not text:
             return None
 
-        lang = language_code.split("-")[0].lower()
+        raw_lang = language_code.split("-")[0].lower()
+        lang_code_map = {
+            "english": "en",
+            "spanish": "es",
+            "french": "fr",
+            "german": "de",
+            "arabic": "ar",
+        }
+        lang = lang_code_map.get(raw_lang, raw_lang)
 
         # Default Female Voices for each supported language
         lang_female_defaults = {

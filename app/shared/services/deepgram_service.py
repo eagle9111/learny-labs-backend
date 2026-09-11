@@ -53,8 +53,7 @@ class DeepgramStreamingService:
             "language": resolved_lang,
             "smart_format": "true",
             "interim_results": "true",
-            "channels": "1",          # Mono audio stream
-            "endpointing": "1500",    # 1.5s pause tolerance to prevent premature cut-off mid-thought
+            "endpointing": "800",     # 800ms pause tolerance for fast, conversational turn response
             "vad_events": "true",
         }
         query_string = urllib.parse.urlencode(params)
@@ -111,7 +110,10 @@ class DeepgramStreamingService:
                                 # Allow client control messages (e.g., CloseStream or keepalive)
                                 try:
                                     payload = json.loads(message["text"])
-                                    if payload.get("type") in ("CloseStream", "Stop"):
+                                    msg_type = payload.get("type")
+                                    if msg_type in ("KeepAlive", "Finalize"):
+                                        await dg_ws.send(json.dumps({"type": msg_type}))
+                                    elif msg_type in ("CloseStream", "Stop"):
                                         # Send Deepgram empty buffer or close frame
                                         await dg_ws.send(b"")
                                         break
@@ -130,17 +132,30 @@ class DeepgramStreamingService:
                         async for raw_msg in dg_ws:
                             if isinstance(raw_msg, bytes):
                                 raw_msg = raw_msg.decode("utf-8", errors="ignore")
+                            logger.info(f"[DeepgramStreamingService] DG -> Client: {raw_msg[:250]}")
                             await client_ws.send_text(raw_msg)
                     except (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError):
                         pass
                     except Exception as e:
                         logger.warning(f"[DeepgramStreamingService] dg_to_client warning: {e}")
 
+                # Task 3: Background heartbeat to keep Deepgram connection permanently warm
+                async def dg_keepalive():
+                    try:
+                        while True:
+                            await asyncio.sleep(5)
+                            await dg_ws.send(json.dumps({"type": "KeepAlive"}))
+                    except (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError):
+                        pass
+                    except Exception:
+                        pass
+
                 task_client_to_dg = asyncio.create_task(client_to_dg())
                 task_dg_to_client = asyncio.create_task(dg_to_client())
+                task_dg_keepalive = asyncio.create_task(dg_keepalive())
 
                 done, pending = await asyncio.wait(
-                    [task_client_to_dg, task_dg_to_client],
+                    [task_client_to_dg, task_dg_to_client, task_dg_keepalive],
                     return_when=asyncio.FIRST_COMPLETED
                 )
 

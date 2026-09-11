@@ -77,5 +77,6 @@ class SessionResponse(SessionBase):
     created_at: datetime
     
     learning_goal: str
+    is_flagged: bool = False
 
     model_config = ConfigDict(from_attributes=True)
