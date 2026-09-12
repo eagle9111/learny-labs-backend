@@ -655,6 +655,40 @@ async def delete_user_account(
         user_agent=user_agent
     ))
 
+    # GDPR Article 17 (Right to Erasure): Purge uploaded documents and session images from Cloudflare R2
+    try:
+        from app.models.project_document import ProjectDocument
+        from app.models.session import Session as SessionModel
+        from app.models.session_image import SessionImage
+        from app.shared.services.cloudflare_service import delete_file_from_r2
+        from app.shared.services.cache_service import cache_service
+
+        # 1. Purge user documents from Cloudflare R2 & Redis cache
+        res_docs = await db.execute(select(ProjectDocument).where(ProjectDocument.user_id == user.id))
+        docs = res_docs.scalars().all()
+        for doc in docs:
+            if doc.file_path:
+                try:
+                    await delete_file_from_r2(str(doc.file_path))
+                    await cache_service.delete_document(str(doc.file_path))
+                except Exception as r2_err:
+                    logger.warning(f"[delete_user_account] Failed to purge R2 doc {doc.file_path}: {r2_err}")
+
+        # 2. Purge user session images from Cloudflare R2
+        res_sessions = await db.execute(select(SessionModel.id).where(SessionModel.user_id == user.id))
+        user_session_ids = res_sessions.scalars().all()
+        if user_session_ids:
+            res_imgs = await db.execute(select(SessionImage).where(SessionImage.session_id.in_(user_session_ids)))
+            imgs = res_imgs.scalars().all()
+            for img in imgs:
+                if img.image_url:
+                    try:
+                        await delete_file_from_r2(str(img.image_url))
+                    except Exception as r2_img_err:
+                        logger.warning(f"[delete_user_account] Failed to purge R2 image {img.image_url}: {r2_img_err}")
+    except Exception as e:
+        logger.warning(f"[delete_user_account] Error during storage file erasure: {e}")
+
     await db.delete(user)
     await db.commit()
 
