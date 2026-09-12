@@ -70,13 +70,58 @@ class SessionUpdate(BaseModel):
     def validate_update_name(cls, v: Optional[str]) -> Optional[str]:
         return sanitize_session_text(v, "Session name", max_len=100)
 
-class SessionResponse(SessionBase):
+class SessionResponse(BaseModel):
     id: UUID
     project_id: Optional[UUID] = None
     user_id: UUID
     created_at: datetime
     
-    learning_goal: str
+    name: str = "Session"
+    max_time_minutes: int = 15
+    time_consumed_minutes: float = 0.0
+    learning_goal: str = ""
     is_flagged: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_validator('name', mode='before')
+    @classmethod
+    def fallback_name(cls, v: Any) -> str:
+        if not v or not str(v).strip():
+            return "Session"
+        return str(v)
+
+    @field_validator('max_time_minutes', mode='before')
+    @classmethod
+    def fallback_max_time(cls, v: Any) -> int:
+        if v is None:
+            return 15
+        try:
+            return int(v)
+        except (ValueError, TypeError):
+            return 15
+
+    @field_validator('time_consumed_minutes', mode='before')
+    @classmethod
+    def fallback_time_consumed(cls, v: Any) -> float:
+        if v is None:
+            return 0.0
+        try:
+            return float(v)
+        except (ValueError, TypeError):
+            return 0.0
+
+    @field_validator('learning_goal', mode='before')
+    @classmethod
+    def fallback_learning_goal(cls, v: Any) -> str:
+        if v is None:
+            return ""
+        return str(v)
+
+    @field_validator('is_flagged', mode='before')
+    @classmethod
+    def fallback_is_flagged(cls, v: Any) -> bool:
+        if v is None:
+            return False
+        return bool(v)
+

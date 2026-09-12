@@ -23,3 +23,7 @@ admincred
 *.sqlite
 *.sqlite3
 *.db
+
+# Deployment scripts
+deploy.sh
+

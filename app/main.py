@@ -121,6 +121,32 @@ async def lifespan(app: FastAPI):
     # Ensure all tables exist
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # Defensive schema check: ensure recently added columns in 'sessions' exist on production PostgreSQL
+        import sqlalchemy as sa
+        await conn.execute(sa.text("""
+            DO $$ 
+            BEGIN 
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='is_flagged'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN is_flagged BOOLEAN NOT NULL DEFAULT FALSE;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='flag_reason'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN flag_reason VARCHAR NULL;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='flagged_at'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN flagged_at TIMESTAMP NULL;
+                END IF;
+            END $$;
+        """))
+
     # Seed curriculum options, pricing plans, and super admin if empty on startup
     async with SessionLocal() as db:
         await seed_curriculum_options(db)

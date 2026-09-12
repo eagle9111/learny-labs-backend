@@ -22,9 +22,10 @@ def sanitize_text(v: Optional[str], field_name: str, max_len: int = 100) -> Opti
 
 class ProjectBase(BaseModel):
     name: str = "Untitled Project"
-    prior_knowledge: PriorKnowledgeLevel
-    language: TutorLanguage
-    tutor_persona: TutorPersona
+    prior_knowledge: PriorKnowledgeLevel = PriorKnowledgeLevel.NONE
+    language: TutorLanguage = TutorLanguage.ENGLISH
+    tutor_persona: Optional[TutorPersona] = TutorPersona.ENCOURAGING
+
 
 class ProjectCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
@@ -119,10 +120,10 @@ class ProjectResponse(ProjectBase):
     subject: Optional[str] = None
     grade_level: Optional[str] = None
     curriculum: Optional[str] = None
-    tutor_voice: str
-    ping_timeout_seconds: int
-    session_timeout_seconds: int
-    vad_interruption: bool
+    tutor_voice: str = "en_US-kusal-medium"
+    ping_timeout_seconds: int = 20
+    session_timeout_seconds: int = 100
+    vad_interruption: bool = True
     
     sessions: List[SessionResponse] = []
 
@@ -134,3 +135,39 @@ class ProjectResponse(ProjectBase):
         if not v or not str(v).strip():
             return "Untitled Project"
         return str(v)
+
+    @field_validator('tutor_persona', mode='before')
+    @classmethod
+    def fallback_persona(cls, v: Any) -> Any:
+        if v is None:
+            return TutorPersona.ENCOURAGING
+        return v
+
+    @field_validator('tutor_voice', mode='before')
+    @classmethod
+    def fallback_voice(cls, v: Any) -> str:
+        if not v or not str(v).strip():
+            return "en_US-kusal-medium"
+        return str(v)
+
+    @field_validator('ping_timeout_seconds', mode='before')
+    @classmethod
+    def fallback_ping(cls, v: Any) -> int:
+        if v is None:
+            return 20
+        return int(v)
+
+    @field_validator('session_timeout_seconds', mode='before')
+    @classmethod
+    def fallback_timeout(cls, v: Any) -> int:
+        if v is None:
+            return 100
+        return int(v)
+
+    @field_validator('vad_interruption', mode='before')
+    @classmethod
+    def fallback_vad(cls, v: Any) -> bool:
+        if v is None:
+            return True
+        return bool(v)
+
