@@ -360,6 +360,12 @@ async def export_session_transcripts(
         if c_text:
             clean_transcripts.append((t, c_text))
 
+    if not clean_transcripts:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No transcript records available to export"
+        )
+
     session_name_safe = re.sub(r'[^a-zA-Z0-9_-]', '_', db_session.name or "session").strip('_') or 'session'
 
     if format == "json":
