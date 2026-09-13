@@ -347,7 +347,10 @@ class ClassroomAgentService:
         # To prevent the AI from hallucinating a different language based on the conversation history or board items,
         # we append a strict reminder to the very end of the latest user prompt (the last item in contents).
         if contents and contents[-1].role == "user" and lang_str:
-            reminder = f"\n\n[SYSTEM OVERRIDE REMINDER: You MUST answer exclusively in {lang_str}. Do not use any other language.]"
+            if lang_str.lower() == "arabic":
+                reminder = "\n\n[SYSTEM OVERRIDE REMINDER: You MUST answer exclusively in Arabic using Arabic letters and script (حروف عربية). Even if the student speaks in English or prior transcript is in English, output your dialogue in Arabic. Do not use English or Latin letters.]"
+            else:
+                reminder = f"\n\n[SYSTEM OVERRIDE REMINDER: You MUST answer exclusively in {lang_str}. Do not use any other language.]"
             if not contents[-1].parts:
                 contents[-1].parts = [types.Part.from_text(text=reminder)]
             else:

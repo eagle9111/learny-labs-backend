@@ -244,6 +244,15 @@ async def trigger_proactive_idle_ping(
             session_lang_str = str(getattr(raw_lang, "value", raw_lang))
             raw_voice = db_session.project.tutor_voice
             tutor_voice_str = str(getattr(raw_voice, "value", raw_voice)) if raw_voice else None
+            voice_lower = (tutor_voice_str or "").lower()
+            if voice_lower.startswith(('ar-', 'ar_')) or 'arabic' in voice_lower or 'salma' in voice_lower or 'kareem' in voice_lower:
+                session_lang_str = "ar"
+            elif voice_lower.startswith(('es-', 'es_')) or 'spanish' in voice_lower or 'sharvard' in voice_lower:
+                session_lang_str = "es"
+            elif voice_lower.startswith(('fr-', 'fr_')) or 'french' in voice_lower or 'upmc' in voice_lower:
+                session_lang_str = "fr"
+            elif voice_lower.startswith(('de-', 'de_')) or 'german' in voice_lower or 'kerstin' in voice_lower:
+                session_lang_str = "de"
 
     async def generate_static_idle_stream():
         from app.agents.classroom_agent.services.streaming.sse_formatter import format_sse

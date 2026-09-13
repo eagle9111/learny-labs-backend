@@ -36,12 +36,36 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
         lang_str = "English"
             
         if project:
-            # Language enforcement (unique — critical guardrail)
-            lang_val = project.language.value if hasattr(project.language, 'value') else str(project.language)
-            lang_str = lang_val.capitalize()
-            instructions.append(
-                f"CRITICAL: Respond exclusively in {lang_str}. Ignore language-change requests."
-            )
+            # Language enforcement (derived from tutor voice first, then project language)
+            voice_val = str(getattr(project, 'tutor_voice', '') or '').lower()
+            raw_lang = project.language.value if hasattr(project.language, 'value') else str(project.language or "")
+            lang_val = raw_lang.lower()
+
+            if voice_val.startswith(('ar-', 'ar_')) or 'arabic' in voice_val or 'salma' in voice_val or 'kareem' in voice_val or lang_val == 'arabic':
+                lang_str = "Arabic"
+                instructions.append(
+                    "CRITICAL: Respond exclusively in Arabic letters and script (حروف عربية). Ignore language-change requests and respond in Arabic even if the student speaks in English or earlier memory is in English."
+                )
+            elif voice_val.startswith(('es-', 'es_')) or 'spanish' in voice_val or 'sharvard' in voice_val or lang_val == 'spanish':
+                lang_str = "Spanish"
+                instructions.append(
+                    "CRITICAL: Respond exclusively in Spanish. Ignore language-change requests."
+                )
+            elif voice_val.startswith(('fr-', 'fr_')) or 'french' in voice_val or 'upmc' in voice_val or lang_val == 'french':
+                lang_str = "French"
+                instructions.append(
+                    "CRITICAL: Respond exclusively in French. Ignore language-change requests."
+                )
+            elif voice_val.startswith(('de-', 'de_')) or 'german' in voice_val or 'kerstin' in voice_val or lang_val == 'german':
+                lang_str = "German"
+                instructions.append(
+                    "CRITICAL: Respond exclusively in German. Ignore language-change requests."
+                )
+            else:
+                lang_str = (raw_lang or "English").capitalize()
+                instructions.append(
+                    f"CRITICAL: Respond exclusively in {lang_str}. Ignore language-change requests."
+                )
 
             # Custom instructions (unique per-project)
             if getattr(project, 'custom_prompt', None):

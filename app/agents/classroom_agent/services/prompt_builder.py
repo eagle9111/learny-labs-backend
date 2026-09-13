@@ -6,6 +6,7 @@ Orchestrates modular pipeline services to construct a lean, context-aware prompt
 from typing import Sequence, Optional, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 from app.models.session import Session as SessionModel
 from app.models.session_memory import SessionMemory
 from app.agents.classroom_agent.services.pipelines.scope_pipeline_service import scope_pipeline_service
@@ -30,14 +31,50 @@ class TutorPromptBuilder:
         
         max_time_min = 15
         consumed_sec = 0
+        language_name = "English"
+        language_script_rule = "Speak and output your dialogue in natural English."
+
         if db and session_id:
             import uuid
             s_uuid = uuid.UUID(session_id)
-            res_sess = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+            res_sess = await db.execute(
+                select(SessionModel)
+                .options(selectinload(SessionModel.project))
+                .filter(SessionModel.id == s_uuid)
+            )
             session = res_sess.scalars().first()
             if session:
                 max_time_min = int(session.max_time_minutes)  # type: ignore
                 consumed_sec = int(float(session.time_consumed_minutes) * 60)  # type: ignore
+                if session.project:
+                    p = session.project
+                    voice_val = str(p.tutor_voice or "").lower()
+                    lang_val = str(p.language.value if hasattr(p.language, 'value') else p.language or "").lower()
+
+                    if voice_val.startswith(('ar-', 'ar_')) or 'arabic' in voice_val or 'salma' in voice_val or 'kareem' in voice_val or lang_val == 'arabic':
+                        language_name = "Arabic"
+                        language_script_rule = (
+                            "You MUST speak and output your dialogue and explanations strictly in Arabic letters and script (حروف عربية). "
+                            "Even if the student speaks in English, asks questions in English, or earlier transcript history contains English, your spoken tutor response MUST ALWAYS be in Arabic so that your voice synthesis sounds natural and fluent."
+                        )
+                    elif voice_val.startswith(('es-', 'es_')) or 'spanish' in voice_val or 'sharvard' in voice_val or lang_val == 'spanish':
+                        language_name = "Spanish"
+                        language_script_rule = (
+                            "You MUST speak and output your dialogue and explanations strictly in Spanish. "
+                            "Even if the student speaks in another language, your spoken response must be in Spanish to match your Spanish voice."
+                        )
+                    elif voice_val.startswith(('fr-', 'fr_')) or 'french' in voice_val or 'upmc' in voice_val or lang_val == 'french':
+                        language_name = "French"
+                        language_script_rule = (
+                            "You MUST speak and output your dialogue and explanations strictly in French. "
+                            "Even if the student speaks in another language, your spoken response must be in French to match your French voice."
+                        )
+                    elif voice_val.startswith(('de-', 'de_')) or 'german' in voice_val or 'kerstin' in voice_val or lang_val == 'german':
+                        language_name = "German"
+                        language_script_rule = (
+                            "You MUST speak and output your dialogue and explanations strictly in German. "
+                            "Even if the student speaks in another language, your spoken response must be in German to match your German voice."
+                        )
 
         consumed_min = round(consumed_sec / 60.0, 1)
         remaining_sec = max(0, (max_time_min * 60) - consumed_sec)
@@ -230,6 +267,7 @@ RULES: Native function calls only. Never output raw JSON/XML in speech.
 
 <voice>
 Spoken live via audio.
+- SPOKEN LANGUAGE ({language_name}): {language_script_rule}
 - Strict maximum 1 to 2 short conversational sentences (15-25 words max) per turn. Calm, natural, clear, and perfectly paced.
 - When asking your focused check question to the student, enclose the exact, complete, entire question statement in <question>...</question> tags so it displays cleanly in the student's Active Question banner. Always write the full question and always close the tag cleanly. Never output partial fragments.
   Example: "The ampersand gives you the memory address. <question>If I write *p, do you think that gives me the address, or the value inside?</question>"

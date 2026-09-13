@@ -17,16 +17,19 @@ async def resolve_tts_language(db: AsyncSession | None, session_id: str) -> str:
                 from app.models.project import Project
                 result_proj = await db.execute(select(Project).filter(Project.id == session_obj.project_id))
                 project_obj = result_proj.scalars().first()
-                if project_obj and project_obj.language:
-                    lang_val = project_obj.language.value if hasattr(project_obj.language, 'value') else str(project_obj.language)
-                    if lang_val.lower() == 'spanish':
-                        session_lang_code = 'es-ES'
-                    elif lang_val.lower() == 'french':
-                        session_lang_code = 'fr-FR'
-                    elif lang_val.lower() == 'german':
-                        session_lang_code = 'de-DE'
-                    elif lang_val.lower() == 'arabic':
+                if project_obj:
+                    voice_val = str(project_obj.tutor_voice or "").lower()
+                    lang_val = project_obj.language.value if hasattr(project_obj.language, 'value') else str(project_obj.language or "")
+                    lang_val = lang_val.lower()
+
+                    if voice_val.startswith(('ar-', 'ar_')) or 'arabic' in voice_val or 'salma' in voice_val or 'kareem' in voice_val or lang_val == 'arabic':
                         session_lang_code = 'ar-XA'
+                    elif voice_val.startswith(('es-', 'es_')) or 'spanish' in voice_val or 'sharvard' in voice_val or lang_val == 'spanish':
+                        session_lang_code = 'es-ES'
+                    elif voice_val.startswith(('fr-', 'fr_')) or 'french' in voice_val or 'upmc' in voice_val or lang_val == 'french':
+                        session_lang_code = 'fr-FR'
+                    elif voice_val.startswith(('de-', 'de_')) or 'german' in voice_val or 'kerstin' in voice_val or lang_val == 'german':
+                        session_lang_code = 'de-DE'
         except Exception as e:
             logger.warning(f"Error fetching session language for TTS: {e}")
     return session_lang_code
