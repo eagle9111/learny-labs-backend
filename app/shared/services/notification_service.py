@@ -32,6 +32,7 @@ from app.schemas.notification_schema import (
     OrgNotificationListItem,
     OrgNotificationListResponse,
 )
+from app.shared.services.storage_cleanup_service import purge_notification_storage_assets
 
 
 # ── Generic create ──
@@ -675,10 +676,14 @@ async def delete_admin_notification(
     if not n:
         raise HTTPException(status_code=404, detail="Notification not found")
 
-    n.is_deleted_by_admin = True
-    if n.is_from_admin:
-        # Also remove from users so they don't see deleted admin announcements
-        n.is_deleted_by_user = True
+    # 1. Purge any R2 attachments from this notification or its reply chain
+    await purge_notification_storage_assets(db, notification_id)
+
+    # 2. Delete any replies belonging to this notification
+    await db.execute(delete(Notification).where(Notification.parent_id == notification_id))
+
+    # 3. Permanently delete the notification (cascades to user_notification_states for all users)
+    await db.delete(n)
     await db.commit()
 
 

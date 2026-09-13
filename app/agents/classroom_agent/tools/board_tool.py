@@ -47,7 +47,6 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                     content_type=restored_item["content_type"],
                     priority=restored_item.get("priority", "medium")
                 ))
-                sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD RESTORE] Restored: {restored_item["content"]} [/BOARD RESTORE]'))
                 return {"status": "success", "result": f"Restored item {restored_item['id']}", "item": restored_item}, sse_chunks
             return {"status": "error", "message": "No hidden item found to restore"}, sse_chunks
         return {"status": "error", "message": "DB session required for restore"}, sse_chunks
@@ -111,7 +110,6 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             
             added_item = result["item"]
             sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"]))
-            sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD ADD] {added_item["content"]} [/BOARD ADD]'))
             await session_archive_service.save_classroom_board_note(db, session_id, added_item["content"])
             return {"status": "success", "result": f"Added item to board with ID {added_item['id']}"}, sse_chunks
         

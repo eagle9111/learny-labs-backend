@@ -1,4 +1,5 @@
 import os
+import asyncio
 from typing import Callable, cast
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -115,6 +116,7 @@ from app.shared.services.pricing_service import seed_default_pricing_plans_if_em
 from app.shared.services.admin_auth_service import seed_default_admin_if_empty
 
 from app.shared.services.cache_service import cache_service
+from app.shared.services.maintenance_service import run_periodic_maintenance
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -147,13 +149,35 @@ async def lifespan(app: FastAPI):
             END $$;
         """))
 
-    # Seed curriculum options, pricing plans, and super admin if empty on startup
+    # Seed curriculum options, pricing plans, super admin, and run initial storage/DB maintenance
     async with SessionLocal() as db:
         await seed_curriculum_options(db)
         await seed_default_pricing_plans_if_empty(db)
         await seed_default_admin_if_empty(db)
-        
+        await run_periodic_maintenance(db)
+
+    # Launch daily background maintenance task (runs every 24 hours)
+    async def _maintenance_worker():
+        while True:
+            try:
+                await asyncio.sleep(86400)
+                async with SessionLocal() as db:
+                    await run_periodic_maintenance(db)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logging.getLogger("learny.maintenance").warning(f"[Maintenance] Background loop error: {e}")
+
+    maintenance_task = asyncio.create_task(_maintenance_worker())
+
     yield
+
+    # Cleanly cancel background maintenance worker on shutdown
+    maintenance_task.cancel()
+    try:
+        await maintenance_task
+    except asyncio.CancelledError:
+        pass
 
     # Cleanly close Redis connection pool on shutdown
     await cache_service.close()
@@ -229,6 +253,6 @@ app.include_router(reviews.router, prefix="/api/v1/reviews", tags=["reviews"])
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 @app.api_route("/api/v1/health", methods=["GET", "HEAD"])
-def health_check():
+async def health_check():
     return {"status": "ok"}
 

@@ -190,7 +190,7 @@ def _hash_token(token: str) -> str:
 async def google_login(request: Request, request_data: GoogleLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_google_user(request_data.token, db)
     set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": refresh_token}
+    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": None}
 
 
 @router.post("/jwt/login", response_model=LoginResponse)
@@ -198,7 +198,7 @@ async def google_login(request: Request, request_data: GoogleLoginRequest, respo
 async def jwt_login(request: Request, request_data: JWTLoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
     user, access_token, refresh_token = await authenticate_jwt_user(request_data.email, request_data.password, db, request)
     set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": refresh_token}
+    return {"message": "Successfully logged in", "user": user, "access_token": access_token, "refresh_token": None}
 
 
 @router.post("/forgot-password")
@@ -237,7 +237,7 @@ async def personal_register(
 ):
     user, access_token, refresh_token = await register_personal_user(request_data, db, request)
     set_auth_cookies(request, response, access_token, refresh_token)
-    return {"message": "Account registered successfully", "user": user, "access_token": access_token, "refresh_token": refresh_token}
+    return {"message": "Account registered successfully", "user": user, "access_token": access_token, "refresh_token": None}
 
 
 @router.post("/jwt/register/organization", response_model=OrgRegistrationResponse)
@@ -254,7 +254,16 @@ async def org_register(request: Request, request_data: OrgRegistrationRequest, d
 @limiter.limit("5/minute")
 async def upload_logo(request: Request, file: UploadFile = File(...)):
     if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="File must be an image")
+        raise HTTPException(status_code=400, detail="File must be an image (PNG, JPG, WEBP).")
+    
+    file_bytes = await file.read()
+    await file.seek(0)
+
+    if len(file_bytes) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Logo file size must not exceed 2MB.")
+
+    from app.core.file_validation import validate_upload_file
+    validate_upload_file(file.content_type, len(file_bytes), file.filename, file_bytes=file_bytes)
     
     # Let the service compress and upload
     result = await upload_file_to_r2(file, folder_name="logos")
@@ -311,7 +320,7 @@ async def refresh_token(
                     new_access_token = create_access_token(subject=str(user.id))
                     new_refresh_token = create_refresh_token(subject=str(user.id))
                     set_auth_cookies(request, response, new_access_token, new_refresh_token)
-                    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": new_refresh_token}
+                    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": None}
 
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
@@ -326,7 +335,7 @@ async def refresh_token(
     await maybe_cleanup_blocklist(db)
 
     set_auth_cookies(request, response, new_access_token, new_refresh_token)
-    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": new_refresh_token}
+    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": None}
 
 
 @router.post("/logout")
@@ -337,31 +346,40 @@ async def logout(
     body: RefreshTokenRequest | None = None,
     db: AsyncSession = Depends(get_db)
 ):
-    tokens_to_block = []
+    raw_tokens: list[str] = []
     
     # 1. Access token from Authorization header
     auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
     if auth_header and auth_header.startswith("Bearer "):
-        tokens_to_block.append(auth_header.split(" ", 1)[1].strip())
+        raw_tokens.append(auth_header.split(" ", 1)[1].strip())
 
     # 2. Access and refresh tokens from cookies
     for cookie_name in ("access_token", "refresh_token", "learny_access_token", "learny_refresh_token"):
         c_val = request.cookies.get(cookie_name)
         if c_val:
-            tokens_to_block.append(c_val)
+            raw_tokens.append(c_val)
 
     # 3. Refresh token from body
     if body and body.refresh_token:
-        tokens_to_block.append(body.refresh_token)
+        raw_tokens.append(body.refresh_token)
 
-    for tok in tokens_to_block:
-        if tok:
-            t_hash = _hash_token(tok)
-            result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
-            if not result.scalars().first():
-                db.add(TokenBlocklist(jti=t_hash))
+    # Deduplicate tokens into unique hashes so we NEVER add duplicate JTIs to the session
+    unique_hashes: set[str] = set()
+    for tok in raw_tokens:
+        if tok and isinstance(tok, str):
+            tok_clean = tok.strip()
+            if tok_clean:
+                unique_hashes.add(_hash_token(tok_clean))
+
+    for t_hash in unique_hashes:
+        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
+        if not result.scalars().first():
+            db.add(TokenBlocklist(jti=t_hash, blocked_at=datetime.now(timezone.utc)))
     
-    await db.commit()
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
 
     # Delete cookies across all domain scopes and host
     clear_auth_cookies(request, response)

@@ -20,6 +20,8 @@ from app.schemas.admin_session_schema import (
     AdminSessionDetailResponse,
     AdminSessionTranscriptItem,
     AdminSessionToggleFlagResponse,
+    AdminSessionEconomicsItem,
+    AdminSessionEconomicsResponse,
 )
 
 
@@ -309,3 +311,115 @@ async def toggle_admin_session_flag(
         flag_reason=session.flag_reason,
         flagged_at=session.flagged_at,
     )
+
+
+async def get_admin_session_economics(
+    db: AsyncSession,
+    input_cost_per_m: float = 0.14,
+    output_cost_per_m: float = 0.28,
+    full_hour_session_cost: float = 1.0,
+    search: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 15,
+) -> AdminSessionEconomicsResponse:
+    """
+    Computes real-time unit economics and profitability analysis for sessions:
+    - Calculates LLM token cost based on live input/output rates per 1M tokens.
+    - Benchmarks against full-hour session target valuation.
+    - Determines net margin and profit/loss status per session and across the page.
+    """
+    page = max(1, page)
+    page_size = max(1, min(100, page_size))
+    offset = (page - 1) * page_size
+
+    # Base query joined with User
+    query = (
+        select(Session)
+        .join(User, Session.user_id == User.id)
+        .options(selectinload(Session.user))
+        .order_by(desc(Session.created_at))
+    )
+
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        query = query.filter(
+            or_(
+                func.lower(Session.name).like(term),
+                func.lower(User.email).like(term),
+            )
+        )
+
+    count_query = (
+        select(func.count(Session.id))
+        .join(User, Session.user_id == User.id)
+    )
+    if search and search.strip():
+        term = f"%{search.strip().lower()}%"
+        count_query = count_query.filter(
+            or_(
+                func.lower(Session.name).like(term),
+                func.lower(User.email).like(term),
+            )
+        )
+
+    count_res = await db.execute(count_query)
+    total = count_res.scalar() or 0
+    total_pages = max(1, (total + page_size - 1) // page_size)
+
+    paginated_query = query.offset(offset).limit(page_size)
+    res = await db.execute(paginated_query)
+    sessions = res.scalars().all()
+
+    input_rate = max(0.0, float(input_cost_per_m)) / 1_000_000.0
+    output_rate = max(0.0, float(output_cost_per_m)) / 1_000_000.0
+    hour_rate = max(0.0, float(full_hour_session_cost))
+
+    items: List[AdminSessionEconomicsItem] = []
+    for s in sessions:
+        user_email = s.user.email if s.user else "Unknown"
+        in_tokens = int(s.input_tokens or 0)
+        out_tokens = int(s.output_tokens or 0)
+        tot_tokens = in_tokens + out_tokens
+        duration_mins = float(s.time_consumed_minutes or 0.0)
+
+        tokens_cost = (in_tokens * input_rate) + (out_tokens * output_rate)
+        expected_val = (duration_mins / 60.0) * hour_rate
+        net_margin = expected_val - tokens_cost
+        is_profitable = net_margin >= 0
+
+        items.append(
+            AdminSessionEconomicsItem(
+                id=s.id,
+                name=s.name,
+                user_email=user_email,
+                time_consumed_minutes=round(duration_mins, 2),
+                input_tokens=in_tokens,
+                output_tokens=out_tokens,
+                total_tokens=tot_tokens,
+                tokens_cost=round(tokens_cost, 6),
+                expected_session_value=round(expected_val, 4),
+                net_margin=round(net_margin, 4),
+                is_profitable=is_profitable,
+                created_at=s.created_at,
+            )
+        )
+
+    total_tokens_cost = sum(it.tokens_cost for it in items)
+    total_expected_revenue = sum(it.expected_session_value for it in items)
+    total_net_margin = total_expected_revenue - total_tokens_cost
+    profitable_count = sum(1 for it in items if it.is_profitable)
+    loss_count = sum(1 for it in items if not it.is_profitable)
+
+    return AdminSessionEconomicsResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+        total_tokens_cost=round(total_tokens_cost, 4),
+        total_expected_revenue=round(total_expected_revenue, 4),
+        total_net_margin=round(total_net_margin, 4),
+        profitable_count=profitable_count,
+        loss_count=loss_count,
+    )
+

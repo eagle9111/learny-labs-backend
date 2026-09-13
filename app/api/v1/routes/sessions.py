@@ -24,6 +24,7 @@ from app.schemas.session_report_schema import SessionReportResponse
 from app.common.enums import DiagramContentType, OrgUserRole
 from app.common.text_sanitizer import sanitize_ai_text
 from app.shared.services.cloudflare_service import delete_file_from_r2
+from app.shared.services.storage_cleanup_service import purge_session_storage_assets
 from app.core.rate_limiter import limiter
 from app.shared.services.country_service import get_db_curriculum_options
 from app.models.project import Project
@@ -458,6 +459,9 @@ async def delete_session(
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
     
+    # Purge all AI-generated images for this session from Cloudflare R2 before DB deletion
+    await purge_session_storage_assets(db, db_session.id)
+
     await db.delete(db_session)
     await db.commit()
     return

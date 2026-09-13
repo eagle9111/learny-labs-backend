@@ -13,11 +13,13 @@ from app.schemas.admin_session_schema import (
     AdminSessionDetailResponse,
     AdminSessionToggleFlagRequest,
     AdminSessionToggleFlagResponse,
+    AdminSessionEconomicsResponse,
 )
 from app.shared.services.admin_session_service import (
     list_admin_sessions,
     get_admin_session_details,
     toggle_admin_session_flag,
+    get_admin_session_economics,
 )
 
 router = APIRouter()
@@ -46,6 +48,34 @@ async def get_admin_sessions(
         user_id=user_id,
         org_id=org_id,
         status=status,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/economics", response_model=AdminSessionEconomicsResponse)
+@limiter.limit("60/minute")
+async def get_session_unit_economics(
+    request: Request,
+    input_cost_per_m: float = Query(0.14, ge=0.0, description="Cost in USD per 1M input tokens"),
+    output_cost_per_m: float = Query(0.28, ge=0.0, description="Cost in USD per 1M output tokens"),
+    full_hour_session_cost: float = Query(1.0, ge=0.0, description="Target/billed cost in USD for a 60-minute session"),
+    search: Optional[str] = Query(None, description="Search term for session name or user email"),
+    page: int = Query(1, ge=1, description="Page number"),
+    page_size: int = Query(15, ge=1, le=100, description="Items per page"),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_admin_user),
+):
+    """
+    Compute unit economics and profit/loss breakdown for sessions dynamically based on token and hour rates.
+    Requires Superadmin privileges.
+    """
+    return await get_admin_session_economics(
+        db=db,
+        input_cost_per_m=input_cost_per_m,
+        output_cost_per_m=output_cost_per_m,
+        full_hour_session_cost=full_hour_session_cost,
+        search=search,
         page=page,
         page_size=page_size,
     )

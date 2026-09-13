@@ -32,6 +32,13 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'\[BOARD(?: ADD)?\][\s\S]*?\[\/BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
     s = re.sub(r'\[\/?BOARD(?: ADD)?\]', '', s, flags=re.IGNORECASE)
 
+    # Strip code node, simulation, and tool event tags if embedded in transcripts
+    s = re.sub(r'\[CODE NODE(?: CREATED)?\][\s\S]*?\[\/CODE NODE(?: CREATED)?\]', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\[\/?CODE NODE(?: CREATED)?\]', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\[SIMULATION(?: CREATED)?\][\s\S]*?\[\/SIMULATION(?: CREATED)?\]', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\[\/?SIMULATION(?: CREATED)?\]', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'\[Visual Rendered:[^\]]*\]', '', s, flags=re.IGNORECASE)
+
     # Strip pseudo call tags
     s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?>[\s\S]*?(?:<\/\s*call(?::\w+)?\s*>|$)', '', s, flags=re.IGNORECASE)
     s = re.sub(r'<\s*call(?::\w+)?(?:\s+[^>]*)?\/>', '', s, flags=re.IGNORECASE)
@@ -202,6 +209,10 @@ def is_internal_system_or_thinking_text(text: Optional[str]) -> bool:
         t.startswith("[USER_INTERRUPT") or
         t.startswith("[THINKING") or
         t.startswith("[THOUGHT") or
+        t.startswith("[CODE NODE") or
+        t.startswith("[SIMULATION") or
+        t.startswith("[BOARD") or
+        t.startswith("[Visual Rendered:") or
         t.lower().startswith("<think") or
         t.lower().startswith("<thought") or
         t.lower().startswith("<reflection")

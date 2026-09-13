@@ -111,4 +111,19 @@ def test_sanitize_ai_text_replaces_em_dashes_and_hyphens():
     cleaned_hyphen = sanitize_ai_text(raw_hyphen)
     assert cleaned_hyphen == "Let's test it, move the slider."
 
+def test_sanitize_ai_text_strips_code_node_and_simulation():
+    raw = "[CODE NODE CREATED] Launched: Variables: The Swap Puzzle (PYTHON) [/CODE NODE CREATED] Read it line by line."
+    cleaned = sanitize_ai_text(raw)
+    assert cleaned == "Read it line by line."
+
+    raw_sim = "[SIMULATION CREATED] Launched: Pendulum (PHYSICS) [/SIMULATION CREATED] Let's experiment."
+    cleaned_sim = sanitize_ai_text(raw_sim)
+    assert cleaned_sim == "Let's experiment."
+
+def test_is_internal_system_or_thinking_text_detects_tools():
+    assert is_internal_system_or_thinking_text("[CODE NODE CREATED] Launched: Foo") is True
+    assert is_internal_system_or_thinking_text("[SIMULATION CREATED] Launched: Bar") is True
+    assert is_internal_system_or_thinking_text("[BOARD ADD] Title") is True
+    assert is_internal_system_or_thinking_text("[Visual Rendered: diagram]") is True
+
 

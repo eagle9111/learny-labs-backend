@@ -23,6 +23,7 @@ from app.schemas.admin_user_schema import (
     AdminUserUpdateRequest,
     AdminUserCreateRequest,
 )
+from app.shared.services.storage_cleanup_service import purge_user_storage_assets
 
 
 async def list_admin_users(
@@ -331,6 +332,9 @@ async def delete_admin_user(
 
     if user_id == current_admin_id:
         raise HTTPException(status_code=400, detail="Cannot delete your own administrator account")
+
+    # Purge user documents and session images from Cloudflare R2 before DB cascade
+    await purge_user_storage_assets(db, user_id)
 
     await db.delete(user)
     await db.commit()

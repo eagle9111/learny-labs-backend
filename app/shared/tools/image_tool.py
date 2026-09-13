@@ -68,12 +68,10 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                     
                     added_item = result["item"]
                     sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"], title=title, description=desc))
-                    sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD ADD] {board_content} [/BOARD ADD]'))
                     await session_archive_service.save_classroom_board_note(db, session_id, board_content)
                     await session_archive_service.save_image_as_document(db, session_id, title, img_url)
             else:
                 sse_chunks.append(format_sse('board_grid_update', action='add', content=img_url, content_type='image', priority=priority, title=title, description=desc))
-                sse_chunks.append(format_sse('transcript', sender='ai', text=f'[BOARD ADD] {board_content} [/BOARD ADD]'))
                     
             return {"status": "success", "image_url": img_url, "title": title}, sse_chunks
         except Exception as e:

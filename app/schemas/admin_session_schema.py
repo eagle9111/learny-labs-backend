@@ -101,3 +101,34 @@ class AdminSessionToggleFlagResponse(BaseModel):
     is_flagged: bool
     flag_reason: Optional[str] = None
     flagged_at: Optional[datetime] = None
+
+
+class AdminSessionEconomicsItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    user_email: str
+    time_consumed_minutes: float
+    input_tokens: int
+    output_tokens: int
+    total_tokens: int
+    tokens_cost: float
+    expected_session_value: float
+    net_margin: float
+    is_profitable: bool
+    created_at: Optional[datetime] = None
+
+
+class AdminSessionEconomicsResponse(BaseModel):
+    items: List[AdminSessionEconomicsItem]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+    total_tokens_cost: float
+    total_expected_revenue: float
+    total_net_margin: float
+    profitable_count: int
+    loss_count: int
+

@@ -119,7 +119,6 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             content_type='simulation',
             priority=added_item["priority"]
         ))
-        sse_chunks.append(format_sse('transcript', sender='ai', text=f'[SIMULATION CREATED] Launched: {title} [/SIMULATION CREATED]'))
         await session_archive_service.save_classroom_board_note(db, session_id, f"Simulation: {title}")
         return {"status": "success", "result": f"Rendered simulation '{title}' with ID {added_item['id']}"}, sse_chunks
 

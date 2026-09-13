@@ -23,8 +23,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.1-flash-lite"
     DEEPSEEK_API_KEY: str = ""
-    DEEPSEEK_MODEL: str = "deepseek-v4-flash"
+    DEEPSEEK_MODEL: str = "deepseek-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
+    DEEPSEEK_ENABLE_THINKING: bool = False
     PRIMARY_LLM_PROVIDER: str = "deepseek"
     FALLBACK_LLM_PROVIDER: str = "gemini"
     BRAVE_SEARCH_API_KEY: str = ""

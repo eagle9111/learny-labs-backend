@@ -170,6 +170,12 @@ class DeepSeekProvider(BaseLLMProvider):
         if response_format:
             payload["response_format"] = response_format
 
+        # Disable thinking mode by default for zero-delay voice streaming and minimal token cost
+        if not getattr(self._settings, "DEEPSEEK_ENABLE_THINKING", False):
+            payload["thinking"] = {"type": "disabled"}
+        else:
+            payload["thinking"] = {"type": "enabled"}
+
         async with httpx.AsyncClient(timeout=120.0) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
@@ -247,7 +253,13 @@ class DeepSeekProvider(BaseLLMProvider):
             if formatted_tools:
                 payload["tools"] = formatted_tools
 
-        logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max}")
+        # Disable thinking mode by default for zero-delay voice streaming and minimal token cost
+        if not getattr(self._settings, "DEEPSEEK_ENABLE_THINKING", False):
+            payload["thinking"] = {"type": "disabled"}
+        else:
+            payload["thinking"] = {"type": "enabled"}
+
+        logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max} | thinking={payload.get('thinking', {}).get('type')}")
 
         async with httpx.AsyncClient(timeout=120.0) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:

@@ -59,7 +59,7 @@ async def admin_login(
         "message": "Admin login successful",
         "user": admin_user,
         "access_token": access_token,
-        "refresh_token": refresh_token
+        "refresh_token": None
     }
 
 
@@ -107,7 +107,7 @@ async def admin_refresh_token(
                         "message": "Admin session refreshed successfully",
                         "user": user,
                         "access_token": new_access_token,
-                        "refresh_token": new_refresh_token
+                        "refresh_token": None
                     }
 
         raise HTTPException(status_code=401, detail="Token has been revoked")
@@ -122,12 +122,15 @@ async def admin_refresh_token(
     db.add(TokenBlocklist(jti=token_hash))
     await db.commit()
 
+    from app.shared.services.token_cleanup_service import maybe_cleanup_blocklist
+    await maybe_cleanup_blocklist(db)
+
     set_admin_auth_cookies(request, response, new_access_token, new_refresh_token)
     return {
         "message": "Admin session refreshed successfully",
         "user": user,
         "access_token": new_access_token,
-        "refresh_token": new_refresh_token
+        "refresh_token": None
     }
 
 
@@ -139,14 +142,33 @@ async def get_admin_me(current_admin: User = Depends(get_current_admin_user)):
 @router.post("/logout")
 @limiter.limit("10/minute")
 async def admin_logout(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
-    token = request.cookies.get("admin_refresh_token") or request.cookies.get("refresh_token")
-    if token:
-        token_hash = _hash_token(token)
-        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
-        existing = result.scalars().first()
-        if not existing:
-            db.add(TokenBlocklist(jti=token_hash))
-            await db.commit()
+    raw_tokens: list[str] = []
+    
+    auth_header = request.headers.get("Authorization") or request.headers.get("authorization")
+    if auth_header and auth_header.startswith("Bearer "):
+        raw_tokens.append(auth_header.split(" ", 1)[1].strip())
+
+    for cookie_name in ("admin_access_token", "admin_refresh_token", "refresh_token", "access_token"):
+        c_val = request.cookies.get(cookie_name)
+        if c_val:
+            raw_tokens.append(c_val)
+
+    unique_hashes: set[str] = set()
+    for tok in raw_tokens:
+        if tok and isinstance(tok, str):
+            tok_clean = tok.strip()
+            if tok_clean:
+                unique_hashes.add(_hash_token(tok_clean))
+
+    for t_hash in unique_hashes:
+        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
+        if not result.scalars().first():
+            db.add(TokenBlocklist(jti=t_hash, blocked_at=datetime.now(timezone.utc)))
+
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
 
     # Thoroughly delete all admin and user session cookies across domain and host scopes
     params = _cookie_params(request)

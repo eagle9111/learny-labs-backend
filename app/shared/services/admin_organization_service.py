@@ -24,6 +24,7 @@ from app.schemas.admin_organization_schema import (
     AdminOrgStudentItem,
     AdminOrgStudentUpdateRequest,
 )
+from app.shared.services.storage_cleanup_service import purge_user_storage_assets
 
 
 async def list_admin_organizations(
@@ -512,6 +513,9 @@ async def delete_admin_org_student(
 
     if student.role == OrgUserRole.ORG_OWNER:
         raise HTTPException(status_code=400, detail="Cannot delete organization owner through student action")
+
+    # Purge student's documents and session images from Cloudflare R2 before DB cascade
+    await purge_user_storage_assets(db, student_id, purge_org_logo=False)
 
     await db.delete(student)
     await db.commit()

@@ -11,7 +11,7 @@ def test_llm_settings():
     settings = get_settings()
     assert settings.PRIMARY_LLM_PROVIDER == "deepseek"
     assert settings.FALLBACK_LLM_PROVIDER == "gemini"
-    assert settings.DEEPSEEK_MODEL in ["deepseek-chat", "deepseek-v4-flash"]
+    assert settings.DEEPSEEK_MODEL in ["deepseek-chat", "deepseek-v4-flash", "deepseek-flash"]
     assert settings.GEMINI_MODEL == "gemini-3.1-flash-lite"
     assert settings.DEEPSEEK_API_KEY != ""
     assert settings.GEMINI_API_KEY != ""
