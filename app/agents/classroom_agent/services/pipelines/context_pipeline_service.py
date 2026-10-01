@@ -66,14 +66,13 @@ class ContextPipelineService:
             docs_list_str = "\n".join(doc_info)
             docs_section = (
                 f"\nATTACHED STUDENT WORKSHEETS & PROJECT DOCUMENTS:\n{docs_list_str}\n\n"
-                f"CRITICAL DOCUMENT WORKFLOW INSTRUCTIONS:\n"
-                f"1. The student has uploaded the above worksheet(s) / document(s) to this project.\n"
-                f"2. Whenever the student mentions solving a problem, worksheet, homework, sheet, or asks a question about their materials, "
-                f"IMMEDIATELY invoke `read_project_document` in your very first turn to retrieve the actual text, problems, and diagrams.\n"
-                f"3. You can pass the exact filename (e.g. `filename='{getattr(documents[0], 'filename', 'sheet')}'`) or leave `filename` empty to read/search across all attached sheets.\n"
-                f"4. NEVER stall or say 'give me a second to retrieve that' without executing `read_project_document` in the SAME turn. "
-                f"Execute the tool, extract the problem statement, post the main objective / diagram to the board with `manage_board_grid`, and begin actively teaching.\n"
-                f"5. To display any page visually on the student's board, call: `manage_board_grid(action='add', content_type='image', content='/api/v1/documents/{{doc_id}}/pages/{{page_num}}', title='{{filename}} - Page {{page_num}}')`."
+                f"CRITICAL DOCUMENT & STUDY WORKFLOW INSTRUCTIONS:\n"
+                f"1. The student has uploaded the above study material(s) / worksheet(s) / book(s) to this project.\n"
+                f"2. Whenever the student asks a question about their material or wants to solve a problem, invoke `read_project_document` to understand the context, problems, formulas, and diagrams.\n"
+                f"3. UNDERSTAND CONTEXT & STUDY (NOT MEANT FOR RAW OCR DUMPS): Your job is to understand the concepts and questions in the material and actively study/teach them with the student. Do NOT just dump raw OCR text onto the board or recite lines of transcription.\n"
+                f"4. BOOKS & LARGE PDFs: You are not meant to OCR a full book end-to-end. Focus on the specific chapter, page range, or exercise the student is currently studying.\n"
+                f"5. To display any page visually on the student's board, call: `manage_board_grid(action='add', content_type='image', content='/api/v1/documents/{{doc_id}}/pages/{{page_num}}', title='{{filename}} - Page {{page_num}}')`.\n"
+                f"6. HONESTY & TRANSPARENCY: If an image or page is blurry or cut off, honestly state what was deciphered and ask the student to clarify any missing numbers. Never claim false completion on partial text."
             )
 
         return board_history, docs_section

@@ -234,38 +234,52 @@ async def _extract_single_doc(
                 mime_type = m
                 break
 
-        # If OCR text is sparse (< 50 chars) or image is visual (diagram, photo, cartoon, illustration):
-        # Use Gemini Vision as a one-time service to get full visual & text understanding
-        if not ocr_text or len(ocr_text.strip()) < 50:
-            logger.info(f"[Document Tool] Image '{filename}' has minimal local OCR text ({len(ocr_text.strip()) if ocr_text else 0} chars). Analyzing with Gemini Vision...")
+        # For image documents, call Gemini Vision if local OCR is sparse (< 250 chars) or to extract complex visual/handwritten text
+        vision_desc = ""
+        if not ocr_text or len(ocr_text.strip()) < 250:
+            logger.info(f"[Document Tool] Image '{filename}' has sparse OCR text ({len(ocr_text.strip()) if ocr_text else 0} chars). Analyzing with Gemini Vision...")
             from app.shared.services.gemini_vision_service import gemini_vision_service
             vision_desc = await gemini_vision_service.describe_image(
                 doc_bytes,
                 filename=filename,
                 mime_type=mime_type
             )
-            if vision_desc:
-                text_content = (
-                    f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                    f"Visual Image Description & OCR Transcription:\n{vision_desc}\n\n"
-                    f"Image URL: {url}\n"
-                    f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
-                )
-            else:
-                partial = f"\nExtracted Text: {ocr_text.strip()}" if ocr_text and ocr_text.strip() else ""
-                text_content = (
-                    f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                    f"Visual document (diagram, illustration, or photo).\n"
-                    f"Subject/Context hints: {name_hints}{partial}\n"
-                    f"Image URL: {url}\n"
-                    f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
-                )
-        else:
+
+        honesty_directive = (
+            "\n\n[CRITICAL AI TUTOR HONESTY & ACCURACY DIRECTIVES]:\n"
+            "1. You are a live AI Tutor, NOT a commercial OCR scanner.\n"
+            "2. Base your teaching strictly on the verified text, questions, and formulas explicitly transcribed above.\n"
+            "3. If the transcribed text contains only a few lines, is incomplete, or if parts of the worksheet are blurry or cut off, NEVER say 'I have read the entire worksheet and it's completed'!\n"
+            "4. Honestly tell the student: 'I can decipher the following parts from your image: [...], but the rest of the text or handwriting appears blurry or cut off.'\n"
+            "5. Ask the student: 'Could you type out or clarify the rest of the question so we can work through it together?'\n"
+            "6. NEVER hallucinate or invent questions, numbers, or problem steps that are not explicitly present above."
+        )
+
+        if vision_desc:
+            text_content = (
+                f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                f"Visual Image Description & OCR Transcription:\n{vision_desc}\n\n"
+                f"Image URL: {url}\n"
+                f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
+                f"{honesty_directive}"
+            )
+        elif ocr_text and len(ocr_text.strip()) >= 50:
             text_content = (
                 f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
                 f"Extracted text from image:\n{ocr_text}\n\n"
                 f"Image URL: {url}\n"
                 f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
+                f"{honesty_directive}"
+            )
+        else:
+            partial = f"\nExtracted Text: {ocr_text.strip()}" if ocr_text and ocr_text.strip() else ""
+            text_content = (
+                f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
+                f"Visual document (diagram, illustration, or photo with unreadable text).\n"
+                f"Subject/Context hints: {name_hints}{partial}\n"
+                f"Image URL: {url}\n"
+                f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
+                f"{honesty_directive}"
             )
 
     # PDF documents: parse & OCR in background thread
@@ -302,10 +316,19 @@ async def _extract_single_doc(
             except Exception as pdf_v_err:
                 logger.warning(f"[Document Tool] Gemini vision PDF page fallback error: {pdf_v_err}")
 
+        honesty_directive_pdf = (
+            "\n\n[CRITICAL AI TUTOR HONESTY & ACCURACY DIRECTIVES]:\n"
+            "1. You are an AI Tutor, not an infallible OCR machine.\n"
+            "2. If the extracted page text contains only headers, sparse lines, or partial problem statements, DO NOT pretend you read the entire page and NEVER claim 'it is completed'.\n"
+            "3. State honestly what you can read from the page, and ask the student to confirm or provide any missing numbers or lines that may be faint or unextracted.\n"
+            "4. Never invent or hallucinate missing problems or answers."
+        )
+
         text_content = (
             f"[PDF VISUAL PAGE IMAGE: {image_url}]\n"
             f"Note: Post this page directly on the student's board with `manage_board_grid(action='add', content_type='image', content='{image_url}', title='{filename} - Page {page_num}')` so the student can view the exact visual page layout, formulas, and diagrams.\n\n"
             + raw_extracted
+            + honesty_directive_pdf
         )
 
         # ── Layer 2 store: cache the fully built text for this page range ──
@@ -424,7 +447,13 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         res_payload: dict[str, Any] = {
             "status": "success",
             "content": full_content,
-            "message": f"Successfully retrieved content from: {doc_names}. Use this exact problem text, numbers, and constraints to actively teach the student and place the main objective on the blackboard."
+            "message": (
+                f"Successfully retrieved content from: {doc_names}. "
+                "CRITICAL INSTRUCTION: Understand the context, topics, and questions from these pages. "
+                "Do NOT dump or read out raw OCR text to the student! "
+                "Actively teach the student by identifying the key problem or concept, guide them step-by-step, "
+                "and display the problem/diagram cleanly on the board."
+            )
         }
         if last_image_url:
             res_payload["image_url"] = last_image_url

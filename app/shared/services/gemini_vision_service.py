@@ -45,12 +45,12 @@ class GeminiVisionService:
 
         prompt = (
             f"You are an expert visual and educational document analyzer for an AI tutoring system. "
-            f"The student has uploaded an image file: '{filename or 'study_image'}'.\n\n"
+            f"The student has uploaded an educational image or worksheet: '{filename or 'study_image'}'.\n\n"
             f"Analyze this image thoroughly and provide:\n"
-            f"1. **Exact Text & Formula Transcription**: Transcribe EVERY piece of readable text, problem numbers, headings, subtext, captions, algebraic expressions, mathematical symbols, equations, and handwritten notes verbatim.\n"
-            f"2. **Visual & Diagrammatic Elements**: Describe all visual components in detail: geometric figures, circuit diagrams, graphs (axes, scales, curves, labels, coordinates), science models, cartoon characters, illustrations, flowcharts, or tables.\n"
-            f"3. **Educational Context & Intent**: Explain the core pedagogical concept, problem scenario, or question being presented.\n\n"
-            f"Be precise, structured, and complete so the AI tutor has 100% visual and conceptual understanding to teach the student."
+            f"1. **Exact Text & Formula Transcription**: Transcribe EVERY piece of readable text, question numbers, sub-problems, headings, captions, algebraic expressions, mathematical symbols, equations, and handwritten notes verbatim.\n"
+            f"2. **Visual & Diagrammatic Elements**: Describe all visual components in detail: geometric figures, circuit diagrams, graphs (axes, scales, curves, plotted points), science models, flowcharts, or tables.\n"
+            f"3. **Completeness & Legibility Assessment**: Explicitly state if any part of the image is cropped, blurry, cut off, or illegible (e.g. 'Questions 1 and 2 are fully legible. The bottom section is cut off at the border').\n\n"
+            f"Be precise, structured, and completely faithful to the original image. Never invent or hallucinate text that is not visible."
         )
 
         settings = get_settings()
