@@ -73,6 +73,28 @@ class BoardManagerService:
         
         # 1. Deduplication & Unhide check
         import re
+
+        # Page Number Guard: Ensure requested document page numbers do not exceed document boundaries
+        page_bounds_match = re.search(r'/api/v1/documents/([a-f0-9\-]+)/pages/(\d+)', content, re.IGNORECASE)
+        if page_bounds_match:
+            try:
+                from app.models.project_document import ProjectDocument
+                doc_uuid = uuid.UUID(page_bounds_match.group(1))
+                doc_obj = await db.get(ProjectDocument, doc_uuid)
+                if doc_obj:
+                    range_match = re.search(r'pages?[-_ ]*(\d+)[-_ ]*(\d+)', doc_obj.filename, re.IGNORECASE)
+                    if range_match:
+                        max_p = int(range_match.group(2))
+                        req_p = int(page_bounds_match.group(2))
+                        if req_p > max_p:
+                            logger.warning(
+                                f"[BoardManager] Requested page {req_p} exceeds max page {max_p} "
+                                f"for '{doc_obj.filename}'. Clamping board content to page {max_p}."
+                            )
+                            content = re.sub(r'/pages/\d+', f'/pages/{max_p}', content)
+            except Exception as pe:
+                logger.error(f"[BoardManager] Failed to validate page bounds: {pe}")
+
         # 1. Deduplication Guard:
         # Check image URL patterns (including relative /api/v1/documents/.../pages/...)
         img_match = re.search(r'(?:https?://[^\s)\]"]+\.(?:png|jpg|jpeg|gif|webp|svg)[^\s)\]"]*|/api/v1/documents/[^\s)\]"]+/pages/\d+)', content, re.IGNORECASE)

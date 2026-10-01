@@ -2,6 +2,7 @@ import asyncio
 import io
 import logging
 import uuid
+import re
 from typing import Any, List, Optional
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -174,6 +175,16 @@ def _extract_pdf_content(
         total_pages = len(doc)
         if total_pages == 0:
             return f"PDF document '{filename}' is empty."
+
+        if start_page > total_pages:
+            return (
+                f"[ERROR: Page {start_page} does not exist in '{filename}'.\n"
+                f"• This document only contains {total_pages} total pages (Pages 1 to {total_pages}).\n"
+                f"• The final page of this document is Page {total_pages}.\n"
+                f"CRITICAL AI TUTOR INSTRUCTION: Inform the student immediately that the document only has {total_pages} pages. "
+                f"If you need to show the final page on the board, use Page {total_pages} (`/api/v1/documents/{{document_id}}/pages/{total_pages}`). "
+                f"NEVER claim you are displaying Page {start_page} because it does not exist.]"
+            )
 
         lower_query = (query or "").lower().strip()
         is_exploratory_query = any(k in lower_query for k in [
@@ -440,7 +451,15 @@ async def _extract_single_doc(
             start_page,
             end_page
         )
-        page_num = max(1, start_page)
+        total_pdf_pages = 1
+        try:
+            import pymupdf
+            _temp_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
+            total_pdf_pages = len(_temp_pdf)
+        except Exception:
+            pass
+
+        page_num = max(1, min(total_pdf_pages, start_page))
         image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
 
         # Multimodal Vision Analysis (DeepSeek Vision / Gemini Vision):
@@ -608,12 +627,16 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         for doc in target_docs:
             try:
                 extracted, img_url = await _extract_single_doc(doc, query, start_page, end_page, force_vision=force_vision)
+                recorded_page = start_page
                 if img_url:
                     last_image_url = img_url
+                    m_p = re.search(r'/pages/(\d+)', img_url)
+                    if m_p:
+                        recorded_page = int(m_p.group(1))
                 combined_sections.append(
                     f"### DOCUMENT: {doc.filename}\n{extracted}"
                 )
-                await document_progress_service.record_active_document_page(db, s_uuid, doc.id, start_page)
+                await document_progress_service.record_active_document_page(db, s_uuid, doc.id, recorded_page)
             except Exception as single_err:
                 logger.error(f"[Document Tool] Error reading {doc.filename}: {single_err}")
                 combined_sections.append(

@@ -1,5 +1,6 @@
 from typing import Optional, Sequence, Tuple
 import uuid
+import re
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import joinedload
@@ -71,12 +72,25 @@ class ContextPipelineService:
             for d in documents:
                 fname = getattr(d, 'filename', 'Attachment')
                 d_id = getattr(d, 'id', '')
-                doc_info.append(f"- Document: '{fname}' (ID: {d_id}) | Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}")
+                
+                # Check for explicit page range in filename (e.g., "..._40_pages-1-20.pdf")
+                range_match = re.search(r'pages?[-_ ]*(\d+)[-_ ]*(\d+)', fname, re.IGNORECASE)
+                if range_match:
+                    p_start, p_end = range_match.group(1), range_match.group(2)
+                    doc_info.append(
+                        f"- Document: '{fname}' (ID: {d_id})\n"
+                        f"  * Available Page Range: Page {p_start} to Page {p_end} (Total {p_end} pages).\n"
+                        f"  * CRITICAL: Do NOT attempt to display or read pages beyond Page {p_end}. The final page of this document is Page {p_end}.\n"
+                        f"  * Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}"
+                    )
+                else:
+                    doc_info.append(f"- Document: '{fname}' (ID: {d_id}) | Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}")
             
             docs_list_str = "\n".join(doc_info)
             docs_section = (
                 f"\nATTACHED DOCUMENTS:\n{docs_list_str}\n"
-                f"Call `read_project_document(document_id)` to examine specific pages, exercises, or formulas when the student refers to their materials."
+                f"Call `read_project_document(document_id)` to examine specific pages, exercises, or formulas when the student refers to their materials. "
+                f"Always verify page numbers against the available page count before displaying them on the board."
             )
 
             if active_doc and active_page:

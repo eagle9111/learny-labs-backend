@@ -47,9 +47,16 @@ async def _fetch_cached_doc_bytes(url: str) -> bytes:
 def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:
     import pymupdf
     pdf_doc = pymupdf.open(stream=doc_bytes, filetype="pdf")
-    if page_number < 1 or page_number > len(pdf_doc):
-        raise ValueError(f"Page number {page_number} is out of range (1 - {len(pdf_doc)})")
-    page = pdf_doc[page_number - 1]
+    total_pages = len(pdf_doc)
+    if total_pages == 0:
+        raise ValueError("PDF document has 0 pages.")
+    safe_page = min(total_pages, max(1, page_number))
+    if safe_page != page_number:
+        logger.warning(
+            f"[DocumentPagePreview] Requested page {page_number} is out of range (1 - {total_pages}). "
+            f"Clamping to page {safe_page}."
+        )
+    page = pdf_doc[safe_page - 1]
     pix = page.get_pixmap(dpi=150)
     return pix.tobytes("png")
 
