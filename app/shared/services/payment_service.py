@@ -1,10 +1,10 @@
 import uuid
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Tuple, Dict, Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func, desc, or_, and_
+from sqlalchemy import func, desc, or_, and_, update
 from sqlalchemy.orm import aliased, selectinload
 from fastapi import HTTPException, status
 
@@ -363,11 +363,17 @@ async def process_whish_callback(
         await db.commit()
         return transaction
 
-    data = status_res.get("data") or {}
-    collect_status = data.get("collectStatus", "").lower()
-    payer_phone = data.get("payerPhoneNumber")
-    dialog = status_res.get("dialog")
+    envelope_status = status_res.get("status") is True
     code = status_res.get("code")
+    dialog = status_res.get("dialog")
+    dialog_msg = dialog.get("message") if isinstance(dialog, dict) else None
+
+    data = status_res.get("data")
+    if not isinstance(data, dict):
+        data = {}
+
+    collect_status = str(data.get("collectStatus") or "").lower()
+    payer_phone = data.get("payerPhoneNumber")
 
     if payer_phone:
         transaction.payer_phone_number = str(payer_phone)
@@ -375,6 +381,7 @@ async def process_whish_callback(
     audit_events.append({
         "event": "WHISH_STATUS_CHECKED",
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "envelope_status": envelope_status,
         "collect_status": collect_status,
         "payer_phone_number": payer_phone,
         "code": code,
@@ -382,7 +389,8 @@ async def process_whish_callback(
         "raw_status_response": status_res,
     })
 
-    # Process outcome
+    # Process outcome strictly adhering to Whish Pay API specification:
+    # 1. SUCCESS: collect_status == "success"
     if collect_status == "success":
         transaction.status = PaymentStatus.SUCCESS.value
         transaction.settled_at = datetime.now(timezone.utc)
@@ -430,12 +438,19 @@ async def process_whish_callback(
         except Exception as email_err:
             logger.warning(f"[Payment] Failed to dispatch payment receipt email: {email_err}")
 
-    elif collect_status == "failed":
+    # 2. REFUNDED: collect_status == "refunded"
+    elif collect_status == "refunded":
+        transaction.status = PaymentStatus.REFUNDED.value
+        transaction.settled_at = datetime.now(timezone.utc)
+
+    # 3. FAILED:
+    # Whish returns collectStatus == "failed" (expired unpaid link)
+    # OR envelope status: false with any operation code other than "500" (rejection, invalid OTP, cancel, etc.)
+    elif collect_status == "failed" or (not envelope_status and code and str(code) != "500"):
         transaction.status = PaymentStatus.FAILED.value
         transaction.settled_at = datetime.now(timezone.utc)
-        transaction.error_code = code or "payment_failed"
-        dialog_msg = dialog.get("message") if isinstance(dialog, dict) else None
-        transaction.error_message = dialog_msg or "Payment link expired or payment failed"
+        transaction.error_code = str(code) if code else "payment_failed"
+        transaction.error_message = dialog_msg or "Payment attempt failed or expired unpaid."
 
         logger.warning(
             f"[Payment] Transaction {external_id} FAILED: code={transaction.error_code}, reason={transaction.error_message}"
@@ -456,17 +471,34 @@ async def process_whish_callback(
             user_agent=client_user_agent or "WhishGateway/v1.4.4",
         ))
 
-    elif collect_status == "refunded":
-        transaction.status = PaymentStatus.REFUNDED.value
-        transaction.settled_at = datetime.now(timezone.utc)
-
+    # 4. PENDING / TRANSIENT (collectStatus == 'pending', or envelope status: false with code 500)
     else:
-        # pending or other transient attempt state
-        audit_events.append({
-            "event": "PAYMENT_ATTEMPT_STILL_PENDING",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
-            "collect_status": collect_status,
-        })
+        # Check if transaction exceeded the maximum Whish payment validity window (20 minutes).
+        now = datetime.now(timezone.utc)
+        created_time = transaction.created_at
+        if created_time and created_time.tzinfo is None:
+            created_time = created_time.replace(tzinfo=timezone.utc)
+
+        is_stale = created_time and (now - created_time) > timedelta(minutes=20)
+        if is_stale:
+            transaction.status = PaymentStatus.FAILED.value
+            transaction.settled_at = now
+            transaction.error_code = "session_expired"
+            transaction.error_message = "Payment session expired unpaid."
+            audit_events.append({
+                "event": "PAYMENT_AUTO_EXPIRED",
+                "timestamp": now.isoformat(),
+                "reason": "Exceeded 20-minute validity window without settlement",
+            })
+        else:
+            transaction.status = PaymentStatus.PENDING.value
+            audit_events.append({
+                "event": "PAYMENT_ATTEMPT_STILL_PENDING",
+                "timestamp": now.isoformat(),
+                "collect_status": collect_status,
+                "envelope_status": envelope_status,
+                "code": code,
+            })
 
     transaction.audit_trail = audit_events
     transaction.raw_response = status_res
@@ -480,6 +512,7 @@ async def reconcile_transaction(
 ) -> PaymentReconcileResponse:
     """
     Directly reconciles transaction with Whish gateway and updates local state.
+    Returns complete credit and status info for frontend auto-refresh.
     """
     transaction = await get_transaction_by_id(db, transaction_id)
     if not transaction:
@@ -490,13 +523,18 @@ async def reconcile_transaction(
 
     # If already completed, return current state
     if transaction.status == PaymentStatus.SUCCESS.value:
+        user = await db.get(User, transaction.user_id)
+        user_credits = user.credits if user else 0
         return PaymentReconcileResponse(
             transaction_id=transaction.id,
             external_id=transaction.external_id,
             status=PaymentStatus.SUCCESS,
+            credits=transaction.credits,
             credits_awarded=transaction.credits,
+            user_current_credits=user_credits,
             payer_phone_number=transaction.payer_phone_number,
             message="Payment completed successfully.",
+            error_message=None,
         )
 
     # Sync with Whish API
@@ -505,13 +543,19 @@ async def reconcile_transaction(
     )
     current_tx = updated or transaction
 
+    user = await db.get(User, current_tx.user_id)
+    user_credits = user.credits if user else 0
+
     return PaymentReconcileResponse(
         transaction_id=current_tx.id,
         external_id=current_tx.external_id,
         status=PaymentStatus(current_tx.status),
+        credits=current_tx.credits if current_tx.status == PaymentStatus.SUCCESS.value else 0,
         credits_awarded=current_tx.credits if current_tx.status == PaymentStatus.SUCCESS.value else 0,
+        user_current_credits=user_credits,
         payer_phone_number=current_tx.payer_phone_number,
-        message=f"Payment status is {current_tx.status}.",
+        message=current_tx.error_message or f"Payment status is {current_tx.status}.",
+        error_message=current_tx.error_message,
     )
 
 
@@ -520,7 +564,33 @@ async def get_user_payment_history(
 ) -> Tuple[List[PaymentTransaction], int, int]:
     """
     Returns paginated payment transactions for a given user along with total count and current balance.
+    Automatically cleans up any stale pending transactions older than 20 minutes so they don't remain pending forever.
     """
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=20)
+
+    # Auto-expire any stale pending transactions older than 20 minutes for this user
+    try:
+        expire_stmt = (
+            update(PaymentTransaction)
+            .where(
+                PaymentTransaction.user_id == user_id,
+                PaymentTransaction.status == PaymentStatus.PENDING.value,
+                PaymentTransaction.created_at <= stale_cutoff,
+            )
+            .values(
+                status=PaymentStatus.FAILED.value,
+                error_code="session_expired",
+                error_message="Payment session expired unpaid.",
+                settled_at=now,
+            )
+        )
+        await db.execute(expire_stmt)
+        await db.commit()
+    except Exception as e:
+        logger.warning(f"[Payment History] Failed to auto-expire stale transactions: {e}")
+        await db.rollback()
+
     offset = (page - 1) * limit
 
     # Count total
@@ -578,6 +648,19 @@ async def refund_payment_transaction(
         )
 
     retrieved = bool(whish_res.get("retrieved", False))
+
+    # Confirm settlement status directly from Whish status endpoint
+    try:
+        status_res = await whish_client.get_payment_status(
+            currency=transaction.currency,
+            external_id=transaction.external_id,
+        )
+        data = status_res.get("data") if isinstance(status_res.get("data"), dict) else {}
+        collect_status = str(data.get("collectStatus") or "").lower()
+        if collect_status != "refunded":
+            logger.warning(f"[Payment Refund] Whish refund API succeeded but collectStatus is '{collect_status}'")
+    except Exception as status_err:
+        logger.warning(f"[Payment Refund] Status re-verification warning: {status_err}")
 
     # Mark refunded in database
     transaction.status = PaymentStatus.REFUNDED.value

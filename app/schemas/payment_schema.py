@@ -89,9 +89,12 @@ class PaymentReconcileResponse(BaseModel):
     transaction_id: uuid.UUID
     external_id: str
     status: PaymentStatus
-    credits_awarded: int
+    credits: int = 0
+    credits_awarded: int = 0
+    user_current_credits: int = 0
     payer_phone_number: Optional[str] = None
     message: str
+    error_message: Optional[str] = None
 
 
 class WhishBalanceResponse(BaseModel):
