@@ -18,7 +18,8 @@ from app.security.jwt_handler import (
 from app.models.user import User
 
 from app.models.user_connector import UserConnector
-from app.common.enums import Provider, OrgUserRole
+from app.models.payment_transaction import PaymentTransaction
+from app.common.enums import Provider, OrgUserRole, PaymentStatus
 import bcrypt
 from app.models.organization import Organization
 from app.models.security_audit import SecurityAuditLog
@@ -34,8 +35,8 @@ settings = get_settings()
 
 async def check_global_user_limit(db: AsyncSession) -> None:
     """
-    Ensures the total count of registered users across all roles (personal, org owners, students)
-    does not exceed the configured MAX_GLOBAL_USERS limit.
+    Ensures the total count of paying users (active users who have completed at least
+    one successful payment transaction) does not exceed the configured MAX_GLOBAL_USERS limit.
     """
     current_settings = get_settings()
     limit = getattr(current_settings, "MAX_GLOBAL_USERS", 0)
@@ -43,16 +44,19 @@ async def check_global_user_limit(db: AsyncSession) -> None:
         return
 
     count_result = await db.execute(
-        select(func.count(User.id)).filter(
+        select(func.count(func.distinct(PaymentTransaction.user_id)))
+        .join(User, User.id == PaymentTransaction.user_id)
+        .where(
+            PaymentTransaction.status == PaymentStatus.SUCCESS.value,
             User.role != OrgUserRole.SUPER_ADMIN,
-            User.is_active.is_(True)
+            User.is_active.is_(True),
         )
     )
     current_count = count_result.scalar() or 0
     if current_count >= limit:
         raise HTTPException(
             status_code=403,
-            detail=f"We have reached our early access capacity for this launch phase ({limit:,} users)! We are scaling infrastructure quickly — contact our team to request priority access or join the upcoming wave."
+            detail="We have reached our early access capacity for this launch phase! We are scaling infrastructure quickly — contact our team to request priority access or join the upcoming wave."
         )
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
