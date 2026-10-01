@@ -27,6 +27,7 @@ class UserResponse(BaseModel):
     role: str = "student"
     organization_id: UUID | None = None
     organization: OrganizationResponse | None = None
+    credits: int = 0
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -44,6 +45,7 @@ class UserResponse(BaseModel):
                     "role": getattr(data, "role", "student"),
                     "organization_id": getattr(data, "organization_id", None),
                     "organization": org,
+                    "credits": getattr(data, "credits", 0) or 0,
                 }
         return data
 

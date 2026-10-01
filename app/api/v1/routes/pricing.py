@@ -3,12 +3,18 @@ from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.connection import get_db
 from app.common.enums import PricingPlanCategory
+from app.models.user import User
+from app.security.dependencies import get_optional_current_user
 from app.schemas.pricing_schema import (
     PricingPlanPublicResponse,
     CheckoutPriceValidationRequest,
     CheckoutPriceValidationResponse,
     CreditCalculationRequest,
     CreditCalculationResponse,
+    QuizCostCalculationRequest,
+    QuizCostCalculationResponse,
+    SessionCostCalculationRequest,
+    SessionCostCalculationResponse,
 )
 from app.shared.services.pricing_service import (
     get_active_public_pricing_plans,
@@ -18,7 +24,11 @@ from app.shared.services.pricing_service import (
     get_volume_discount_percent,
     format_price,
     calculate_mcq_credits,
+    calculate_quiz_credits,
     calculate_dashboard_credits,
+    calculate_session_credits,
+    MCQ_SESSION_GROUNDING_CREDITS,
+    MCQ_DOCUMENT_GROUNDING_CREDITS,
 )
 from app.core.rate_limiter import limiter
 
@@ -97,3 +107,63 @@ async def calculate_pricing_endpoint(
         mcq_credits_cost=mcq_credits,
         dashboard_credits_cost=dashboard_credits,
     )
+
+
+@router.post("/calculate-quiz", response_model=QuizCostCalculationResponse)
+@limiter.limit("120/minute")
+async def calculate_quiz_cost_endpoint(
+    request: Request,
+    payload: QuizCostCalculationRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
+    """
+    Calculates the exact credits required for generating an MCQ quiz:
+    - Base: 25 credits per 150 questions (keep original price if nothing added)
+    - Session context attached: +5 credits
+    - PDF/document attached: +5 credits
+    - Both attached: +10 credits
+    Returns live validation against current user balance if authenticated.
+    """
+    base_credits = calculate_mcq_credits(payload.question_count)
+    session_extra = MCQ_SESSION_GROUNDING_CREDITS if payload.has_session else 0
+    doc_extra = MCQ_DOCUMENT_GROUNDING_CREDITS if payload.has_document else 0
+    total_credits = base_credits + session_extra + doc_extra
+
+    user_credits = current_user.credits if current_user else None
+    has_sufficient = (user_credits >= total_credits) if user_credits is not None else None
+
+    return QuizCostCalculationResponse(
+        question_count=payload.question_count,
+        base_credits=base_credits,
+        session_extra_credits=session_extra,
+        document_extra_credits=doc_extra,
+        total_credits=total_credits,
+        user_credits=user_credits,
+        has_sufficient_credits=has_sufficient,
+    )
+
+
+@router.post("/calculate-session", response_model=SessionCostCalculationResponse)
+@limiter.limit("120/minute")
+async def calculate_session_cost_endpoint(
+    request: Request,
+    payload: SessionCostCalculationRequest,
+    current_user: Optional[User] = Depends(get_optional_current_user),
+):
+    """
+    Calculates the exact credits required for a tutoring session:
+    - 1 credit per 1 minute of live session
+    - Keeps original price with no extra surcharge (just MCQs have extras)
+    Returns live validation against current user balance if authenticated.
+    """
+    total_credits = calculate_session_credits(payload.duration_minutes)
+    user_credits = current_user.credits if current_user else None
+    has_sufficient = (user_credits >= total_credits) if user_credits is not None else None
+
+    return SessionCostCalculationResponse(
+        duration_minutes=payload.duration_minutes,
+        total_credits=total_credits,
+        user_credits=user_credits,
+        has_sufficient_credits=has_sufficient,
+    )
+

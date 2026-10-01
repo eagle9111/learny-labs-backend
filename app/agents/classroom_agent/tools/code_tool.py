@@ -4,13 +4,15 @@ def get_code_node_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="render_code_node",
         description=(
-            "Displays a MINIMAL interactive code snippet on the student's blackboard. "
-            "RULES: 1) ONLY use plain HTML, CSS, and JavaScript — NO frameworks, NO libraries. "
-            "2) Keep total code UNDER 50 lines — write the SMALLEST possible snippet that demonstrates the concept. "
-            "3) NO full page boilerplate (<!DOCTYPE>, <html>, <head>) for simple demos — only include if truly needed for a web preview. "
-            "4) ONLY use this tool when the student EXPLICITLY asks to see code or the lesson is specifically about programming/web development. "
-            "5) For non-coding lessons, prefer text board items, diagrams, or charts instead. "
-            "6) Write clean, readable code with NO unnecessary comments or decorations."
+            "Displays an interactive code snippet on the student's blackboard. "
+            "RUNNABLE LANGUAGES (student sees a green ▶ Run button): html, javascript, typescript, react, python. "
+            "READ-ONLY VIEWER (NO Run button, NO execution — student can only read/copy): "
+            "java, c, c++, c#, kotlin, swift, go, rust, bash, sql, json, css, xml, yaml, and all others. "
+            "CRITICAL: For read-only languages, NEVER tell the student to 'click Run', 'press Run', or 'try running it'. "
+            "Instead say 'look at the code', 'study this', or 'copy it to your own IDE/compiler'. "
+            "RULES: Keep total code UNDER 50 lines. "
+            "ONLY use this tool when the student EXPLICITLY asks to see code or the lesson is about programming. "
+            "NO full page boilerplate for simple demos. Write clean, readable code."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,

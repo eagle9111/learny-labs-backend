@@ -372,8 +372,8 @@ async def test_quiz_service_crud_and_validation():
         user_id = uuid.uuid4()
         other_user_id = uuid.uuid4()
 
-        user = User(id=user_id, email=f"svc_user_{user_id.hex[:8]}@example.com", full_name="Service Test User")
-        other_user = User(id=other_user_id, email=f"other_{other_user_id.hex[:8]}@example.com", full_name="Other User")
+        user = User(id=user_id, email=f"svc_user_{user_id.hex[:8]}@example.com", full_name="Service Test User", credits=100)
+        other_user = User(id=other_user_id, email=f"other_{other_user_id.hex[:8]}@example.com", full_name="Other User", credits=100)
         db.add_all([user, other_user])
         await db.commit()
 
@@ -739,6 +739,7 @@ async def test_session_from_different_project_as_data_source():
             id=user_id,
             email=f"multi_proj_{user_id.hex[:8]}@example.com",
             full_name="Multi Project User",
+            credits=100,
         )
         db.add(user)
         await db.commit()
@@ -1028,6 +1029,32 @@ async def test_hardcore_quiz_mode_flow():
         assert grade_res.score == 1
         assert grade_res.timed_out_count == 1
         assert grade_res.percentage == 50.0
+
+        # Step 4: Add duplicate question across quizzes -> verify pool deduplicates it
+        q_dup = QuizQuestion(
+            id=uuid.uuid4(),
+            quiz_id=q3_id,
+            question_order=2,
+            question_text="Question 1?",  # Duplicate of Question 1 from Quiz 1
+            options=[{"id": "A", "text": "Opt A"}, {"id": "B", "text": "Opt B"}],
+            correct_option_id="A",
+            explanation="Explanation",
+            estimated_seconds=45,
+        )
+        db.add(q_dup)
+        await db.commit()
+
+        dedup_pool = await QuizService.get_hardcore_quiz_pool(
+            db=db,
+            project_id=project_id,
+            user_id=user_id,
+            payload=HardcoreQuizLaunchRequest(max_questions=30)
+        )
+        # Even though 4 question records exist in DB, "Question 1?" is duplicated, so pool must have exactly 3 unique questions
+        assert dedup_pool.total_available_questions == 3
+        assert len(dedup_pool.questions) == 3
+        pool_texts = [q.question_text.strip().lower() for q in dedup_pool.questions]
+        assert len(pool_texts) == len(set(pool_texts)), "Duplicate question texts found in hardcore pool!"
 
         # Cleanup
         await db.delete(user)

@@ -1,8 +1,10 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from typing import Optional
 import uuid
 
 class SessionReportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     session_id: uuid.UUID
     topics_covered: Optional[str] = ""
@@ -14,6 +16,3 @@ class SessionReportResponse(BaseModel):
     key_takeaways: Optional[str] = ""
     suggested_next_steps: Optional[str] = ""
     duration_minutes: int = 0
-
-    class Config:
-        from_attributes = True

@@ -1,5 +1,6 @@
 import hashlib
 from datetime import datetime, timezone
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from fastapi import APIRouter, Depends, Response, Request, HTTPException, File, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -326,8 +327,14 @@ async def refresh_token(
 
     user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
 
-    # Blocklist the old refresh token so it can't be reused
-    db.add(TokenBlocklist(jti=token_hash, blocked_at=datetime.now(timezone.utc)))
+    # Blocklist the old refresh token so it can't be reused.
+    # Use INSERT ... ON CONFLICT DO NOTHING to safely handle concurrent refresh
+    # calls that race to blocklist the same JTI (prevents UniqueViolationError 500s).
+    await db.execute(
+        pg_insert(TokenBlocklist)
+        .values(jti=token_hash, blocked_at=datetime.now(timezone.utc))
+        .on_conflict_do_nothing(index_elements=["jti"])
+    )
     await db.commit()
 
     # Probabilistically clean up expired tokens from the blocklist
@@ -636,3 +643,246 @@ async def delete_user_notification_endpoint(
         raise HTTPException(status_code=400, detail="Invalid notification ID")
     await delete_user_notification(db=db, user_id=current_user.id, notification_id=nid)
     return {"message": "Notification deleted"}
+
+
+@router.get("/unsubscribe")
+async def unsubscribe_get_endpoint(
+    request: Request,
+    email: str,
+    token: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Handles user clicking the unsubscribe link in a web browser.
+    Verifies cryptographic HMAC signature so attackers cannot unsubscribe other users.
+    Records the unsubscription in SecurityAuditLog and renders a sleek confirmation page.
+    """
+    from fastapi.responses import HTMLResponse
+    from app.models.security_audit import SecurityAuditLog
+    from app.security.jwt_handler import verify_unsubscribe_token
+
+    clean_email = email.strip().lower()
+
+    if not token or not verify_unsubscribe_token(clean_email, token):
+        error_html = """<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Invalid Link — Learny Labs</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background-color: #09090b;
+      color: #fafafa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .card {
+      background-color: #18181b;
+      border: 1px solid rgba(239, 68, 68, 0.2);
+      border-radius: 12px;
+      padding: 40px 32px;
+      max-width: 460px;
+      width: 100%;
+      text-align: center;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+    }
+    .icon {
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 20px auto;
+      border-radius: 50%;
+      background: rgba(239, 68, 68, 0.12);
+      color: #ef4444;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+    }
+    h1 {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 10px;
+      color: #fafafa;
+    }
+    p {
+      font-size: 14px;
+      color: #a1a1aa;
+      line-height: 1.6;
+      margin-bottom: 24px;
+    }
+    .btn {
+      display: inline-block;
+      background-color: #fafafa;
+      color: #09090b;
+      text-decoration: none;
+      padding: 11px 24px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 13px;
+      transition: opacity 0.15s ease;
+    }
+    .btn:hover {
+      opacity: 0.9;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">⚠️</div>
+    <h1>Invalid or Expired Link</h1>
+    <p>This unsubscribe request could not be authenticated. You cannot unsubscribe or modify email settings on behalf of another user.</p>
+    <a href="https://learny-labs.com" class="btn">Return to Learny Labs &rarr;</a>
+  </div>
+</body>
+</html>
+"""
+        return HTMLResponse(content=error_html, status_code=400)
+
+    client_ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "browser")
+
+    # Record unsubscription
+    audit = SecurityAuditLog(
+        user_email=clean_email,
+        event_type="EMAIL_UNSUBSCRIBED",
+        ip_address=client_ip,
+        user_agent=user_agent[:255] if user_agent else None,
+    )
+    db.add(audit)
+    await db.commit()
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Unsubscribed — Learny Labs</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      background-color: #09090b;
+      color: #fafafa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      padding: 24px;
+    }}
+    .card {{
+      background-color: #18181b;
+      border: 1px solid #27272a;
+      border-radius: 12px;
+      padding: 40px 32px;
+      max-width: 460px;
+      width: 100%;
+      text-align: center;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+    }}
+    .icon {{
+      width: 48px;
+      height: 48px;
+      margin: 0 auto 20px auto;
+      border-radius: 50%;
+      background: #27272a;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+    }}
+    h1 {{
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      margin-bottom: 10px;
+      color: #fafafa;
+    }}
+    p {{
+      font-size: 14px;
+      color: #a1a1aa;
+      line-height: 1.6;
+      margin-bottom: 24px;
+    }}
+    .email-chip {{
+      display: inline-block;
+      background: #27272a;
+      color: #fafafa;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-family: monospace;
+      margin-bottom: 20px;
+    }}
+    .btn {{
+      display: inline-block;
+      background-color: #fafafa;
+      color: #09090b;
+      text-decoration: none;
+      padding: 11px 24px;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 13px;
+      transition: opacity 0.15s ease;
+    }}
+    .btn:hover {{
+      opacity: 0.9;
+    }}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">✉️</div>
+    <h1>You are unsubscribed</h1>
+    <p>We've updated your preferences. You will no longer receive platform announcements or non-transactional emails from Learny Labs.</p>
+    <div><span class="email-chip">{clean_email}</span></div>
+    <a href="https://learny-labs.com" class="btn">Return to Learny Labs &rarr;</a>
+  </div>
+</body>
+</html>
+"""
+    return HTMLResponse(content=html, status_code=200)
+
+
+@router.post("/unsubscribe")
+async def unsubscribe_post_endpoint(
+    request: Request,
+    email: str,
+    token: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Handles RFC 8058 One-Click HTTP POST requests sent directly by email clients (Gmail, Apple Mail)
+    or client-side preference page requests.
+    Verifies cryptographic HMAC token before executing.
+    """
+    from app.models.security_audit import SecurityAuditLog
+    from app.security.jwt_handler import verify_unsubscribe_token
+
+    clean_email = email.strip().lower()
+
+    if not token or not verify_unsubscribe_token(clean_email, token):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid or forged unsubscribe token. You cannot modify preferences for another user."
+        )
+
+    client_ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "RFC8058-OneClick")
+
+    audit = SecurityAuditLog(
+        user_email=clean_email,
+        event_type="EMAIL_UNSUBSCRIBED",
+        ip_address=client_ip,
+        user_agent=f"OneClick-RFC8058: {user_agent[:200]}",
+    )
+    db.add(audit)
+    await db.commit()
+
+    return {"unsubscribed": True, "email": clean_email}

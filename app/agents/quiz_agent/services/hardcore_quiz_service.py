@@ -28,7 +28,7 @@ class HardcoreQuizService:
     """
     Core engine for the Hardcore MCQ Challenge mode:
     - Verifies 3+ quiz unlock requirements
-    - Assembles session-filtered, weakness-prioritized pools capped at 50 questions
+    - Assembles session-filtered, weakness-prioritized, deduplicated pools capped at 30 questions
     - Evaluates student performance and auto-skips on question timeouts
     """
 
@@ -40,11 +40,12 @@ class HardcoreQuizService:
         payload: HardcoreQuizLaunchRequest,
     ) -> HardcoreQuizSessionResponse:
         """
-        Assembles a randomized 50-question pool for the Hardcore Quiz Challenge mode:
+        Assembles a randomized, deduplicated 30-question pool for the Hardcore Quiz Challenge mode:
         1. Enforces minimum 3 ready quizzes in the project to unlock.
-        2. Filters by session_ids if specified.
-        3. Prioritizes questions covering student's historical mistakes & weak topics.
-        4. Shuffles and caps pool to min(50, payload.max_questions, available).
+        2. Filters by session_ids or quiz_ids if specified.
+        3. Deduplicates identical questions across quizzes by normalized text.
+        4. Prioritizes questions covering student's historical mistakes & weak topics.
+        5. Shuffles and caps pool to min(30, payload.max_questions, available).
         """
         await QuizAccessService.verify_project_access(db, project_id, user_id)
 
@@ -102,24 +103,36 @@ class HardcoreQuizService:
                 detail="No questions found across the selected quizzes to construct a Hardcore challenge."
             )
 
+        # Deduplicate questions by normalized question text so students never receive duplicate questions
+        seen_question_texts: set[str] = set()
+        deduped_questions: List[QuizQuestion] = []
+        for q in all_questions:
+            normalized_text = " ".join((q.question_text or "").strip().lower().split())
+            if normalized_text and normalized_text not in seen_question_texts:
+                seen_question_texts.add(normalized_text)
+                deduped_questions.append(q)
+            elif not normalized_text and q.id not in [dq.id for dq in deduped_questions]:
+                deduped_questions.append(q)
+
         # 4. Identify student past mistakes to prioritize weakness resolution
         past_mistakes_qids: set = set()
         for qz in target_quizzes:
             if qz.saved_answers and isinstance(qz.saved_answers, dict):
                 for qid_k, chosen_v in qz.saved_answers.items():
-                    matching_q = next((q for q in all_questions if str(q.id) == str(qid_k)), None)
+                    matching_q = next((q for q in deduped_questions if str(q.id) == str(qid_k)), None)
                     if matching_q and matching_q.correct_option_id and chosen_v != matching_q.correct_option_id:
                         past_mistakes_qids.add(matching_q.id)
 
         # Split questions into weakness-prioritized vs general
-        weakness_questions = [q for q in all_questions if q.id in past_mistakes_qids]
-        general_questions = [q for q in all_questions if q.id not in past_mistakes_qids]
+        weakness_questions = [q for q in deduped_questions if q.id in past_mistakes_qids]
+        general_questions = [q for q in deduped_questions if q.id not in past_mistakes_qids]
 
         random.shuffle(weakness_questions)
         random.shuffle(general_questions)
 
         prioritized_pool = weakness_questions + general_questions
-        max_q = min(50, max(1, payload.max_questions or 50))
+        # Cap pool to maximum 30 questions
+        max_q = min(30, max(1, payload.max_questions or 30))
         selected_questions = prioritized_pool[:max_q]
         # Shuffle final selection so weakness questions are smoothly integrated throughout the run
         random.shuffle(selected_questions)
@@ -149,7 +162,7 @@ class HardcoreQuizService:
 
         return HardcoreQuizSessionResponse(
             questions=student_questions,
-            total_available_questions=len(all_questions),
+            total_available_questions=len(deduped_questions),
             covered_quiz_ids=covered_quizzes,
             covered_session_ids=covered_sessions,
             is_unlocked=True,

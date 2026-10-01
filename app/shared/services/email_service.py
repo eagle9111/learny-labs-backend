@@ -29,6 +29,7 @@ def _send_sync_email(
     reply_to: str | None = None,
     from_name: str | None = None,
     sender_email: str | None = None,
+    headers: dict[str, str] | None = None,
 ) -> None:
     actual_sender = sender_email or _get_sender_email()
     display_from = f"{from_name} <{actual_sender}>" if from_name else f"Learny Labs <{actual_sender}>"
@@ -40,6 +41,9 @@ def _send_sync_email(
         msg["To"] = to_email
         if reply_to:
             msg["Reply-To"] = reply_to
+        if headers:
+            for k, v in headers.items():
+                msg[k] = v
 
         body_part = MIMEMultipart("alternative")
         if text_content:
@@ -59,6 +63,9 @@ def _send_sync_email(
         msg["To"] = to_email
         if reply_to:
             msg["Reply-To"] = reply_to
+        if headers:
+            for k, v in headers.items():
+                msg[k] = v
 
         if text_content:
             msg.attach(MIMEText(text_content, "plain"))
@@ -94,7 +101,7 @@ async def send_verification_email(to_email: str, code: str) -> None:
 
 Your verification code for Learny Labs is: {code}
 
-This code will remain valid for 5 days.
+This code will remain valid for 10 minutes.
 If you did not request this verification code, you can safely ignore this email.
 
 Best regards,
@@ -144,7 +151,7 @@ The Learny Labs Team
               </table>
 
               <p style="margin: 0 0 8px 0; font-size: 13px; color: #64748b; text-align: center;">
-                This code is valid for <strong style="color: #0f172a;">5 days</strong>.
+                This code is valid for <strong style="color: #0f172a;">10 minutes</strong>.
               </p>
               <p style="margin: 0; font-size: 12px; color: #94a3b8; text-align: center;">
                 If you did not request this verification, no action is needed.
@@ -183,7 +190,7 @@ Your temporary password is:
 {temporary_password}
 
 IMPORTANT SECURITY NOTE:
-Please sign in using this temporary password and change it immediately to your permanent password inside your Profile Settings (click your profile avatar -> Profile Settings -> Security).
+This temporary password is valid for 10 minutes. Please sign in using this temporary password and change it immediately to your permanent password inside your Profile Settings (click your profile avatar -> Profile Settings -> Security).
 
 If you did not request this password reset, please secure your account immediately.
 
@@ -236,7 +243,7 @@ The Learny Labs Team
               <!-- Notice Box -->
               <div style="background-color: #f8fafc; border-left: 3px solid #0f172a; padding: 12px 14px; border-radius: 6px; margin: 18px 0;">
                 <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #334155;">
-                  <strong>Action Required:</strong> Log in with this temporary password, then navigate to <strong>Profile Settings &rarr; Security</strong> to set your permanent password.
+                  <strong>Action Required:</strong> This temporary password is valid for <strong>10 minutes</strong>. Log in with this temporary password, then navigate to <strong>Profile Settings &rarr; Security</strong> to set your permanent password.
                 </p>
               </div>
 
@@ -586,6 +593,463 @@ async def send_support_inquiry_email(
         )
     except Exception as e:
         logger.warning(f"[EMAIL WARNING] Failed to send support inquiry email to {to_email}: {e}")
+
+
+async def send_payment_receipt_email(
+    to_email: str,
+    ticket_number: str,
+    plan_name: str,
+    credits: int,
+    amount_usd: float,
+    user_name: str | None = None,
+    date_str: str | None = None,
+) -> None:
+    """
+    Sends a personalized purchase confirmation receipt and thank-you letter
+    with the official transaction ticket reference number upon successful payment.
+    """
+    display_name = user_name or to_email.split("@")[0].capitalize()
+    formatted_date = date_str or datetime.now().strftime("%B %d, %Y, %I:%M %p UTC")
+    subject = f"Receipt & Thank You for Your Purchase - Ticket #{ticket_number}"
+
+    html_content = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Payment Receipt - Learny Labs</title>
+  <style>
+    body {{
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+      margin: 0;
+      padding: 0;
+      background-color: #f1f5f9;
+      color: #0f172a;
+    }}
+    .email-wrapper {{
+      max-width: 600px;
+      margin: 30px auto;
+      background: #ffffff;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -2px rgba(0, 0, 0, 0.1);
+      border: 1px solid #e2e8f0;
+    }}
+    .header {{
+      background: linear-gradient(135deg, #09090b 0%, #1e1b4b 100%);
+      color: #ffffff;
+      padding: 36px 32px;
+      text-align: center;
+    }}
+    .header h1 {{
+      margin: 0 0 8px 0;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }}
+    .header p {{
+      margin: 0;
+      color: #94a3b8;
+      font-size: 14px;
+    }}
+    .content {{
+      padding: 32px;
+    }}
+    .greeting {{
+      font-size: 16px;
+      line-height: 1.6;
+      color: #334155;
+      margin-bottom: 24px;
+    }}
+    .receipt-card {{
+      background-color: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 24px;
+      margin-bottom: 28px;
+    }}
+    .receipt-title {{
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: #64748b;
+      margin-bottom: 16px;
+      border-bottom: 1px solid #e2e8f0;
+      padding-bottom: 8px;
+    }}
+    .receipt-row {{
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 12px;
+      font-size: 14px;
+    }}
+    .receipt-label {{
+      color: #64748b;
+    }}
+    .receipt-value {{
+      font-weight: 600;
+      color: #0f172a;
+      text-align: right;
+    }}
+    .receipt-total {{
+      border-top: 2px dashed #cbd5e1;
+      margin-top: 14px;
+      padding-top: 14px;
+      font-size: 16px;
+      font-weight: 700;
+      color: #047857;
+    }}
+    .ticket-badge {{
+      display: inline-block;
+      background: #e0f2fe;
+      color: #0369a1;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 13px;
+      font-weight: 700;
+    }}
+    .credits-badge {{
+      display: inline-block;
+      background: #ecfdf5;
+      color: #059669;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-weight: 700;
+    }}
+    .thank-you-note {{
+      background: #faf5ff;
+      border: 1px solid #f3e8ff;
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 28px;
+      font-size: 14px;
+      line-height: 1.6;
+      color: #581c87;
+    }}
+    .footer {{
+      background: #f8fafc;
+      padding: 20px 32px;
+      text-align: center;
+      border-top: 1px solid #e2e8f0;
+      font-size: 13px;
+      color: #64748b;
+    }}
+    .footer a {{
+      color: #6366f1;
+      text-decoration: none;
+    }}
+  </style>
+</head>
+<body>
+  <div class="email-wrapper">
+    <div class="header">
+      <h1>Payment Confirmed</h1>
+      <p>Official Receipt &amp; Credit Deposit</p>
+    </div>
+
+    <div class="content">
+      <div class="greeting">
+        Dear <strong>{display_name}</strong>,
+        <br><br>
+        Thank you for purchasing study credits with <strong>Learny Labs</strong>! We have received your payment via Whish Pay, and your account has been credited successfully.
+      </div>
+
+      <div class="receipt-card">
+        <div class="receipt-title">Transaction Receipt</div>
+
+        <table style="width: 100%; border-collapse: collapse;">
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; font-size: 14px;">Ticket Number:</td>
+            <td style="padding: 6px 0; text-align: right; font-size: 14px;"><span class="ticket-badge">{ticket_number}</span></td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; font-size: 14px;">Package Purchased:</td>
+            <td style="padding: 6px 0; text-align: right; font-size: 14px; font-weight: 600; color: #0f172a;">{plan_name}</td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; font-size: 14px;">Credits Deposited:</td>
+            <td style="padding: 6px 0; text-align: right; font-size: 14px;"><span class="credits-badge">+{credits:,} Credits</span></td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; font-size: 14px;">Payment Method:</td>
+            <td style="padding: 6px 0; text-align: right; font-size: 14px; color: #0f172a;">Whish Pay</td>
+          </tr>
+          <tr>
+            <td style="padding: 6px 0; color: #64748b; font-size: 14px;">Date &amp; Time:</td>
+            <td style="padding: 6px 0; text-align: right; font-size: 14px; color: #0f172a;">{formatted_date}</td>
+          </tr>
+          <tr>
+            <td style="padding: 14px 0 0 0; color: #0f172a; font-weight: 700; font-size: 15px; border-top: 1px dashed #cbd5e1;">Total Amount Paid:</td>
+            <td style="padding: 14px 0 0 0; text-align: right; font-size: 17px; font-weight: 700; color: #059669; border-top: 1px dashed #cbd5e1;">${amount_usd:.2f} USD</td>
+          </tr>
+        </table>
+      </div>
+
+      <div class="thank-you-note">
+        <strong>A note from our team:</strong>
+        <p style="margin: 8px 0 0 0;">
+          Your credits are immediately available for live Socratic voice sessions and on-demand quiz generation. If you ever have any questions about your session history or need help, please reach out to us at <a href="mailto:help@learny-labs.com" style="color: #6d28d9; font-weight: 600;">help@learny-labs.com</a>.
+        </p>
+      </div>
+
+      <p style="font-size: 14px; color: #64748b; line-height: 1.5; margin: 0;">
+        Warm regards,<br>
+        <strong>The Learny Labs Team</strong>
+      </p>
+    </div>
+
+    <div class="footer">
+      Learny Labs &copy; {datetime.now().year} &bull; <a href="https://learny-labs.com">learny-labs.com</a> &bull; Support: <a href="mailto:help@learny-labs.com">help@learny-labs.com</a>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+    text_content = f"""Hello {display_name},
+
+Thank you for your purchase with Learny Labs!
+
+Payment Details:
+- Ticket Number: {ticket_number}
+- Package: {plan_name}
+- Credits Added: +{credits:,} Credits
+- Total Paid: ${amount_usd:.2f} USD
+- Date: {formatted_date}
+- Gateway: Whish Pay
+
+Your credits have been added to your account balance and are ready to use.
+
+Best regards,
+The Learny Labs Team
+help@learny-labs.com
+"""
+
+    sales_sender = "sales@learny-labs.com"
+    try:
+        await asyncio.to_thread(
+            _send_sync_email,
+            to_email=to_email,
+            subject=subject,
+            html_content=html_content,
+            text_content=text_content,
+            from_name="Learny Labs Billing",
+            sender_email=sales_sender,
+        )
+        logger.info(f"[Email] Successfully sent payment receipt for ticket {ticket_number} to {to_email}.")
+    except Exception as e:
+        logger.warning(f"[EMAIL WARNING] Failed to send payment receipt email to {to_email}: {e}")
+
+
+def build_admin_professional_email_html(
+    subject: str,
+    body: str,
+    headline: str | None = None,
+    greeting: str | None = None,
+    badge_text: str | None = None,
+    badge_type: str | None = "announcement",
+    cta_text: str | None = None,
+    cta_url: str | None = None,
+    sign_off: str | None = None,
+    sender_address: str = "noreply@learny-labs.com",
+    include_unsubscribe: bool = False,
+    recipient_email: str | None = None,
+) -> str:
+    """
+    Renders a sleek, minimal, black-and-white executive HTML email.
+    Matches the Learny Labs minimalist pro theme.
+    """
+    headline_html = ""
+    if headline and headline.strip():
+        headline_html = f"""<h2 style="margin: 0 0 16px 0; font-size: 18px; font-weight: 700; color: #09090b; line-height: 1.4; letter-spacing: -0.01em;">{headline.strip()}</h2>"""
+
+    greeting_html = ""
+    if greeting and greeting.strip():
+        greeting_html = f"""<p style="margin: 0 0 16px 0; font-size: 14px; font-weight: 600; color: #18181b;">{greeting.strip()}</p>"""
+
+    # Format body into clean paragraphs
+    formatted_body_paragraphs = []
+    for paragraph in body.strip().split("\n\n"):
+        p_clean = paragraph.strip().replace("\n", "<br>")
+        if p_clean:
+            formatted_body_paragraphs.append(
+                f"""<p style="margin: 0 0 14px 0; font-size: 14px; line-height: 1.7; color: #27272a;">{p_clean}</p>"""
+            )
+    body_content_html = "".join(formatted_body_paragraphs)
+
+    cta_html = ""
+    if cta_text and cta_text.strip() and cta_url and cta_url.strip():
+        cta_html = f"""
+        <div style="margin: 24px 0;">
+          <a href="{cta_url.strip()}" target="_blank" style="display: inline-block; background-color: #09090b; color: #ffffff; padding: 11px 22px; font-size: 13px; font-weight: 600; text-decoration: none; border-radius: 6px;">
+            {cta_text.strip()} &rarr;
+          </a>
+        </div>
+        """
+
+    sign_off_html = ""
+    if sign_off and sign_off.strip():
+        sign_off_clean = sign_off.strip().replace("\n", "<br>")
+        sign_off_html = f"""
+        <div style="margin-top: 24px; padding-top: 18px; border-top: 1px solid #f4f4f5; font-size: 13px; line-height: 1.6; color: #52525b;">
+          {sign_off_clean}
+        </div>
+        """
+
+    app_base = (
+        settings.APP_PUBLIC_URL.rstrip("/")
+        if (settings.APP_PUBLIC_URL and settings.APP_PUBLIC_URL.startswith("https://"))
+        else "https://learny-labs.com"
+    )
+    from app.security.jwt_handler import generate_unsubscribe_token
+    token = generate_unsubscribe_token(recipient_email) if recipient_email else ""
+    unsubscribe_url = (
+        f"{app_base}/unsubscribe?email={recipient_email}&token={token}"
+        if recipient_email
+        else f"{app_base}/dashboard/settings"
+    )
+
+    top_preheader_bar = ""
+    if include_unsubscribe:
+        top_preheader_bar = f"""
+        <div style="background-color: #f4f4f5; border-bottom: 1px solid #e4e4e7; padding: 9px 32px;">
+          <table width="100%" border="0" cellspacing="0" cellpadding="0">
+            <tr>
+              <td align="left" style="font-size: 11px; color: #71717a; font-weight: 500;">
+                Official Platform Communication
+              </td>
+              <td align="right" style="font-size: 11px; text-align: right;">
+                <a href="{unsubscribe_url}" target="_blank" style="color: #09090b; font-weight: 700; text-decoration: underline; letter-spacing: 0.02em;">Unsubscribe</a>
+              </td>
+            </tr>
+          </table>
+        </div>
+        """
+
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{subject}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; margin: 0; padding: 0; background-color: #f8fafc; color: #0f172a;">
+  <div style="max-width: 580px; margin: 32px auto; background-color: #ffffff; border-radius: 8px; overflow: hidden; border: 1px solid #e4e4e7;">
+    
+    <!-- Top Utility Preheader Bar (Single Unsubscribe Link) -->
+    {top_preheader_bar}
+
+    <!-- Minimalist Black & White Header -->
+    <div style="background-color: #ffffff; border-bottom: 1px solid #e4e4e7; padding: 22px 32px; text-align: left;">
+      <h1 style="margin: 0; font-size: 16px; font-weight: 800; letter-spacing: 0.05em; color: #09090b; text-transform: uppercase;">Learny Labs</h1>
+      <p style="margin: 3px 0 0 0; font-size: 11px; color: #71717a; text-transform: uppercase; letter-spacing: 0.06em;">Official Desk</p>
+    </div>
+
+    <!-- Body Content -->
+    <div style="padding: 32px 32px 24px 32px;">
+      {headline_html}
+      {greeting_html}
+      {body_content_html}
+      {cta_html}
+      {sign_off_html}
+    </div>
+
+    <!-- Minimalist Footer -->
+    <div style="background-color: #fafafa; border-top: 1px solid #f4f4f5; padding: 18px 32px; text-align: center;">
+      <p style="margin: 0; font-size: 11px; color: #a1a1aa;">&copy; {datetime.now().year} Learny Labs. All rights reserved.</p>
+    </div>
+
+  </div>
+</body>
+</html>
+"""
+    return html
+
+
+async def send_admin_professional_email(
+    to_email: str,
+    subject: str,
+    body: str,
+    headline: str | None = None,
+    greeting: str | None = None,
+    badge_text: str | None = None,
+    badge_type: str | None = None,
+    cta_text: str | None = None,
+    cta_url: str | None = None,
+    sign_off: str | None = None,
+    sender_name: str | None = "Learny Labs",
+    sender_address: str = "noreply@learny-labs.com",
+    include_unsubscribe: bool = False,
+) -> None:
+    """
+    Dispatches a minimal, black-and-white professional email sent via specified address (help@, sales@, or noreply@).
+    Includes RFC 8058 One-Click List-Unsubscribe header when include_unsubscribe is True.
+    """
+    clean_sender = sender_address.strip() if sender_address else "noreply@learny-labs.com"
+
+    html_content = build_admin_professional_email_html(
+        subject=subject,
+        body=body,
+        headline=headline,
+        greeting=greeting,
+        badge_text=badge_text,
+        badge_type=badge_type,
+        cta_text=cta_text,
+        cta_url=cta_url,
+        sign_off=sign_off,
+        sender_address=clean_sender,
+        include_unsubscribe=include_unsubscribe,
+        recipient_email=to_email,
+    )
+
+    text_parts = []
+    if greeting:
+        text_parts.append(greeting)
+    if headline:
+        text_parts.append(f"\n{headline}\n")
+    text_parts.append(body)
+    if cta_text and cta_url:
+        text_parts.append(f"\n{cta_text}: {cta_url}\n")
+    if sign_off:
+        text_parts.append(f"\n{sign_off}")
+    app_base = (
+        settings.APP_PUBLIC_URL.rstrip("/")
+        if (settings.APP_PUBLIC_URL and settings.APP_PUBLIC_URL.startswith("https://"))
+        else "https://learny-labs.com"
+    )
+    api_base = (
+        settings.API_PUBLIC_URL.rstrip("/")
+        if (settings.API_PUBLIC_URL and settings.API_PUBLIC_URL.startswith("https://"))
+        else "https://api.learny-labs.com"
+    )
+
+    from app.security.jwt_handler import generate_unsubscribe_token
+    token = generate_unsubscribe_token(to_email) if to_email else ""
+
+    if include_unsubscribe:
+        text_parts.append(f"\n---\nYou received this official announcement as a registered member of Learny Labs. To adjust your email preferences or unsubscribe, visit {app_base}/unsubscribe?email={to_email}&token={token} or reply with 'unsubscribe'.")
+
+    text_content = "\n\n".join(text_parts)
+
+    headers = {}
+    if include_unsubscribe:
+        # Full RFC 8058 compliance for Gmail & Apple Mail one-click unsubscribe
+        headers["List-Unsubscribe"] = f"<{api_base}/api/v1/auth/unsubscribe?email={to_email}&token={token}>, <mailto:help@learny-labs.com?subject=Unsubscribe>"
+        headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+
+    await asyncio.to_thread(
+        _send_sync_email,
+        to_email=to_email,
+        subject=subject,
+        html_content=html_content,
+        text_content=text_content,
+        from_name=sender_name or "Learny Labs",
+        sender_email=clean_sender,
+        headers=headers if headers else None,
+    )
+
+
 
 
 

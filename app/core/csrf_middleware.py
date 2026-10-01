@@ -10,6 +10,8 @@ _CSRF_EXEMPT_PREFIXES = (
     "/api/v1/auth/refresh",
     "/api/v1/pricing/calculate",
     "/api/v1/pricing/validate-checkout",
+    "/api/v1/payments/whish/callback",
+    "/api/v1/auth/unsubscribe",
     "/docs",
     "/openapi.json",
     "/redoc",

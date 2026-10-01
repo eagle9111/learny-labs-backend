@@ -48,6 +48,29 @@ class Settings(BaseSettings):
     ZOHO_TLS_PORT: int = 587
     ZOHO_SENDER_EMAIL: str = ""
 
+    # Whish Pay Payment Gateway
+    WHISH_CHANNEL_ID: str = ""
+    WHISH_SECRET: str = ""
+    WHISH_ENVIRONMENT: str = "sandbox"
+    WHISH_WEBSITE_URL: str = "https://learny-labs.com"
+    WHISH_USER_AGENT: str = "LearnyLabs/1.0 (https://learny-labs.com; help@learny-labs.com)"
+    API_PUBLIC_URL: str = "https://api.learny-labs.com"
+    APP_PUBLIC_URL: str = "https://learny-labs.com"
+
+    @property
+    def whish_base_url(self) -> str:
+        if self.WHISH_ENVIRONMENT.lower() == "production":
+            return "https://api.whish.money/itel-service/api"
+        return "https://partner.api.sbx.whish.money/itel-service/api"
+
+    @property
+    def whish_callback_allowed_ips(self) -> set[str]:
+        """Source IPs Whish uses to POST/GET callbacks. Allowlist all official Whish IPs."""
+        allowed = {"18.213.222.45", "52.21.189.51", "52.21.55.64", "52.4.4.47"}
+        if self.ENVIRONMENT.lower() == "development":
+            allowed.update({"127.0.0.1", "::1", "localhost", "testclient"})
+        return allowed
+
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]

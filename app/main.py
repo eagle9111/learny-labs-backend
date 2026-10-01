@@ -146,8 +146,43 @@ async def lifespan(app: FastAPI):
                 ) THEN 
                     ALTER TABLE sessions ADD COLUMN flagged_at TIMESTAMP NULL;
                 END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='users' AND column_name='credits'
+                ) THEN 
+                    ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='payment_transactions' AND column_name='user_email'
+                ) THEN 
+                    ALTER TABLE payment_transactions ADD COLUMN user_email VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN plan_name VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN ip_address VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN user_agent VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN callback_count INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE payment_transactions ADD COLUMN error_code VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN error_message VARCHAR NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN audit_trail JSON NULL;
+                    ALTER TABLE payment_transactions ADD COLUMN settled_at TIMESTAMP WITH TIME ZONE NULL;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='payment_transactions' AND column_name='idempotency_key'
+                ) THEN 
+                    ALTER TABLE payment_transactions ADD COLUMN idempotency_key VARCHAR NULL;
+                    CREATE INDEX IF NOT EXISTS ix_payment_transactions_idempotency_key ON payment_transactions (idempotency_key);
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='credit_transfers' AND column_name='idempotency_key'
+                ) THEN 
+                    ALTER TABLE credit_transfers ADD COLUMN idempotency_key VARCHAR NULL;
+                    CREATE INDEX IF NOT EXISTS ix_credit_transfers_idempotency_key ON credit_transfers (idempotency_key);
+                END IF;
             END $$;
         """))
+
 
     # Seed curriculum options, pricing plans, super admin, and run initial storage/DB maintenance
     async with SessionLocal() as db:
@@ -234,12 +269,13 @@ app.add_middleware(
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support, stt, reviews
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support, stt, reviews, payments
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(support.router, prefix="/api/v1/support", tags=["support"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
 app.include_router(pricing.router, prefix="/api/v1/pricing", tags=["pricing"])
+app.include_router(payments.router, prefix="/api/v1/payments", tags=["payments"])
 app.include_router(organization.router, prefix="/api/v1", tags=["organization"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(sessions.router, prefix="/api/v1/sessions", tags=["sessions"])

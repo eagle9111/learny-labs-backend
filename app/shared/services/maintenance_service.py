@@ -2,6 +2,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import delete
+from sqlalchemy.engine import CursorResult
 from app.models.security_audit import SecurityAuditLog
 from app.models.token_blocklist import TokenBlocklist
 from app.core.config import get_settings
@@ -19,7 +20,7 @@ async def cleanup_security_audit_logs(db: AsyncSession, retention_days: int = 90
     result = await db.execute(
         delete(SecurityAuditLog).where(SecurityAuditLog.created_at < cutoff)
     )
-    purged_count = result.rowcount or 0
+    purged_count = result.rowcount if isinstance(result, CursorResult) and result.rowcount is not None and result.rowcount > 0 else 0
     if purged_count > 0:
         logger.info(f"[Maintenance] Purged {purged_count} security audit logs older than {retention_days} days.")
     return purged_count
@@ -35,7 +36,7 @@ async def cleanup_token_blocklist(db: AsyncSession) -> int:
     result = await db.execute(
         delete(TokenBlocklist).where(TokenBlocklist.blocked_at < cutoff)
     )
-    purged_count = result.rowcount or 0
+    purged_count = result.rowcount if isinstance(result, CursorResult) and result.rowcount is not None and result.rowcount > 0 else 0
     if purged_count > 0:
         logger.info(f"[Maintenance] Purged {purged_count} expired token blocklist entries.")
     return purged_count

@@ -78,3 +78,11 @@ async def get_current_admin_user(current_user: User = Depends(get_current_user))
     if not bool(current_user.is_active):
         raise HTTPException(status_code=403, detail="Account has been deactivated")
     return current_user
+
+
+async def get_optional_current_user(request: Request, db: AsyncSession = Depends(get_db)) -> User | None:
+    try:
+        return await get_current_user(request, db)
+    except HTTPException:
+        return None
+

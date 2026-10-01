@@ -249,6 +249,38 @@ async def authenticate_jwt_user(email: str, password: str, db: AsyncSession, req
         await log_audit("LOGIN_FAILED")
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    # If the user is authenticating with a temporary password from reset_password, enforce 10-minute expiry
+    latest_reset_res = await db.execute(
+        select(SecurityAuditLog)
+        .filter(
+            SecurityAuditLog.user_email == user.email,
+            SecurityAuditLog.event_type == "PASSWORD_RESET_SUCCESS"
+        )
+        .order_by(SecurityAuditLog.created_at.desc())
+    )
+    latest_reset = latest_reset_res.scalars().first()
+    if latest_reset:
+        latest_change_res = await db.execute(
+            select(SecurityAuditLog)
+            .filter(
+                SecurityAuditLog.user_email == user.email,
+                SecurityAuditLog.event_type == "PASSWORD_CHANGED"
+            )
+            .order_by(SecurityAuditLog.created_at.desc())
+        )
+        latest_change = latest_change_res.scalars().first()
+        if not latest_change or latest_change.created_at < latest_reset.created_at:
+            reset_time = latest_reset.created_at
+            if reset_time.tzinfo is None:
+                reset_time = reset_time.replace(tzinfo=timezone.utc)
+            now = datetime.now(timezone.utc)
+            if (now - reset_time) > timedelta(minutes=10):
+                await log_audit("LOGIN_EXPIRED_TEMP_PASSWORD")
+                raise HTTPException(
+                    status_code=401,
+                    detail="Temporary password has expired (valid for 10 minutes). Please request a new password reset."
+                )
+
     await log_audit("LOGIN_SUCCESS")
     access_token = create_access_token(subject=str(user.id))
     refresh_token = create_refresh_token(subject=str(user.id))
@@ -926,7 +958,7 @@ async def request_change_email_code(
 
     import secrets
     code = f"{secrets.randbelow(900000) + 100000}"
-    expires_at = now + timedelta(days=5)
+    expires_at = now + timedelta(minutes=10)
 
     if record:
         record.code = code
@@ -1262,7 +1294,7 @@ async def request_current_email_verification_code(
 
     import secrets
     code = f"{secrets.randbelow(900000) + 100000}"
-    expires_at = now + timedelta(minutes=15)
+    expires_at = now + timedelta(minutes=10)
 
     if record:
         record.code = code

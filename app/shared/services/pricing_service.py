@@ -84,15 +84,38 @@ def calculate_dynamic_price(credits: int) -> float:
     discounted = base_price * (1.0 - (discount_pct / 100.0))
     return round(discounted, 2)
 
+MCQ_SESSION_GROUNDING_CREDITS: int = 5
+MCQ_DOCUMENT_GROUNDING_CREDITS: int = 5
+
 def calculate_mcq_credits(question_count: int) -> int:
     """
-    Calculates the credits required for a given number of MCQ questions.
+    Calculates the base credits required for a given number of MCQ questions.
     Each 150 MCQ questions cost 25 credits (6 MCQs per credit).
     Rounds up to max credits (ceiling, no decimals, e.g. 1.4 -> 2).
     """
     if not question_count or question_count <= 0:
         return 0
     return math.ceil((question_count * CREDITS_PER_MCQ_BATCH) / MCQS_PER_BATCH)
+
+def calculate_quiz_credits(
+    question_count: int,
+    has_session: bool = False,
+    has_document: bool = False,
+) -> int:
+    """
+    Calculates total credits for generating an MCQ quiz:
+    - Base: 25 credits per 150 questions (original price kept if nothing added).
+    - Session context attached: +5 credits.
+    - PDF/document context attached: +5 credits.
+    - Both attached: +10 credits.
+    """
+    base = calculate_mcq_credits(question_count)
+    extra = 0
+    if has_session:
+        extra += MCQ_SESSION_GROUNDING_CREDITS
+    if has_document:
+        extra += MCQ_DOCUMENT_GROUNDING_CREDITS
+    return base + extra
 
 def calculate_dashboard_credits(minutes: float) -> int:
     """
@@ -103,6 +126,14 @@ def calculate_dashboard_credits(minutes: float) -> int:
     if not minutes or minutes <= 0:
         return 0
     return math.ceil(minutes / float(MINUTES_PER_CREDIT))
+
+def calculate_session_credits(duration_minutes: int) -> int:
+    """
+    Calculates credits for live tutoring session:
+    1 credit per 1 minute.
+    No extra surcharge for sessions (just MCQs).
+    """
+    return calculate_dashboard_credits(float(duration_minutes))
 
 def calculate_credits_for_usd(amount_usd: float) -> int:
     """

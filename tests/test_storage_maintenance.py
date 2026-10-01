@@ -84,6 +84,19 @@ async def test_cleanup_token_blocklist():
 
 
 @pytest.mark.asyncio
+async def test_run_periodic_maintenance():
+    """Verify that run_periodic_maintenance executes successfully and returns summary counts."""
+    async with SessionLocal() as db:
+        summary = await run_periodic_maintenance(db)
+        assert "error" not in summary
+        assert "security_audit_logs_purged" in summary
+        assert "tokens_purged" in summary
+        assert isinstance(summary["security_audit_logs_purged"], int)
+        assert isinstance(summary["tokens_purged"], int)
+
+
+
+@pytest.mark.asyncio
 async def test_purge_notification_storage_assets():
     """Verify that purge_notification_storage_assets calls delete_file_from_r2 for attachment URLs."""
     async with SessionLocal() as db:

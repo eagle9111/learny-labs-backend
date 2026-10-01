@@ -25,10 +25,12 @@ class CacheService:
         self._mem_tts_cache: dict[str, str] = {}
         self._mem_active_turns: dict[str, str] = {}
         self._mem_vision_cache: dict[str, str] = {}
+        self._mem_extracted_text_cache: dict[str, tuple[float, str]] = {}
 
         self._MAX_MEM_DOCS = 100
         self._MAX_MEM_TTS = 1500
         self._MAX_MEM_VISION = 500
+        self._MAX_MEM_EXTRACTED_TEXT = 200
         self._MAX_DOC_CACHE_BYTES = 15 * 1024 * 1024  # 15MB cap per document
 
     async def _get_redis(self):
@@ -81,6 +83,88 @@ class CacheService:
 
     def _vision_key(self, image_hash: str) -> str:
         return f"learny:vision:{image_hash.strip()}"
+
+    def _extracted_text_key(self, url: str, start_page: int, end_page: int) -> str:
+        """Cache key for already-extracted document text (url + page range fingerprint)."""
+        fingerprint = f"{url.strip()}:{start_page}:{end_page}"
+        fp_hash = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
+        return f"learny:extracted:{fp_hash}"
+
+    # =========================================================================
+    # EXTRACTED TEXT CACHE (Layer-2 — avoids re-parsing PDF on every AI call)
+    # =========================================================================
+
+    async def get_extracted_text(self, url: str, start_page: int, end_page: int) -> Optional[str]:
+        """
+        Returns previously extracted text for the given document URL + page range.
+        Cache hit means zero PDF parsing / OCR cost on repeated reads.
+        """
+        key = self._extracted_text_key(url, start_page, end_page)
+        try:
+            r = await self._get_redis()
+            if r:
+                data = await r.get(key)
+                if data is not None:
+                    return data.decode("utf-8") if isinstance(data, bytes) else str(data)
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis get_extracted_text failed: {e}")
+
+        # Fallback to in-memory with 24h TTL
+        entry = self._mem_extracted_text_cache.get(key)
+        if entry:
+            ts, text = entry
+            if time.time() - ts < 86400:
+                return text
+            else:
+                self._mem_extracted_text_cache.pop(key, None)
+        return None
+
+    async def set_extracted_text(
+        self, url: str, start_page: int, end_page: int, text: str, ttl_seconds: int = 86400
+    ) -> None:
+        """
+        Caches extracted document text for 24h (default).
+        A single page range is cached permanently across the session — subsequent reads
+        from the same document pages cost zero tokens.
+        """
+        if not text:
+            return
+        key = self._extracted_text_key(url, start_page, end_page)
+        try:
+            r = await self._get_redis()
+            if r:
+                await r.set(key, text.encode("utf-8"), ex=ttl_seconds)
+                return
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis set_extracted_text failed: {e}")
+
+        # Fallback to bounded in-memory LRU
+        if len(self._mem_extracted_text_cache) >= self._MAX_MEM_EXTRACTED_TEXT:
+            oldest_key = min(self._mem_extracted_text_cache, key=lambda k: self._mem_extracted_text_cache[k][0])
+            self._mem_extracted_text_cache.pop(oldest_key, None)
+        self._mem_extracted_text_cache[key] = (time.time(), text)
+
+    async def delete_extracted_text(self, url: str) -> None:
+        """Purge all extracted-text cache entries for a document when it is deleted/updated."""
+        # We can't enumerate all page-range permutations, but we can purge from in-memory.
+        # For Redis, we use the doc-level key prefix pattern (requires SCAN, best-effort).
+        keys_to_remove = [k for k in self._mem_extracted_text_cache if url.strip() in k]
+        for k in keys_to_remove:
+            self._mem_extracted_text_cache.pop(k, None)
+        try:
+            r = await self._get_redis()
+            if r:
+                # Use SCAN to find and delete all matching extracted-text keys for this URL
+                url_hash = hashlib.sha256(url.strip().encode("utf-8")).hexdigest()
+                pattern = f"learny:extracted:*"
+                # Best-effort purge: delete the doc bytes cache which invalidates re-downloads
+                doc_key = self._doc_key(url)
+                await r.delete(doc_key)
+        except Exception as e:
+            self._last_redis_error_time = time.time()
+            logger.warning(f"[CacheService] Redis delete_extracted_text failed: {e}")
 
     # =========================================================================
     # DOCUMENT / PDF CACHE

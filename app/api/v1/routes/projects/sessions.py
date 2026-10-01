@@ -43,6 +43,25 @@ async def create_project_session(
             detail="A project can have at most 10 sessions"
         )
 
+    # Check and deduct credits (1 credit per minute, no extra surcharge)
+    from app.shared.services.pricing_service import calculate_session_credits
+    required_credits = calculate_session_credits(payload.max_time_minutes)
+
+    user_stmt = select(User).where(User.id == current_user.id).with_for_update()
+    user_res = await db.execute(user_stmt)
+    user = user_res.scalars().first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if user.role != OrgUserRole.SUPER_ADMIN and user.credits < required_credits:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Insufficient credits. Starting a {payload.max_time_minutes}-minute session requires {required_credits} credits (1 credit/min), but your balance is {user.credits} credits. Please top up your balance.",
+        )
+
+    if user.credits >= required_credits:
+        user.credits -= required_credits
+
     session = SessionModel(
         user_id=current_user.id,
         project_id=project.id,

@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Union
+import hmac
+import hashlib
 from jose import jwt, JWTError
 from app.core.config import get_settings
 
@@ -73,3 +75,27 @@ def verify_relink_ticket(ticket: str) -> str | None:
     except JWTError:
         return None
 
+
+def generate_unsubscribe_token(email: str) -> str:
+    """
+    Generates a secure, tamper-proof HMAC-SHA256 signature for unsubscribe links
+    so attackers cannot forge or unsubscribe other users' email addresses.
+    """
+    if not email:
+        return ""
+    clean_email = email.strip().lower()
+    return hmac.new(
+        settings.JWT_SECRET_KEY.encode(),
+        f"unsubscribe:{clean_email}".encode(),
+        hashlib.sha256,
+    ).hexdigest()[:32]
+
+
+def verify_unsubscribe_token(email: str, token: str) -> bool:
+    """
+    Verifies that the unsubscribe token matches the email using constant-time comparison.
+    """
+    if not email or not token:
+        return False
+    expected = generate_unsubscribe_token(email)
+    return hmac.compare_digest(expected, token.strip())

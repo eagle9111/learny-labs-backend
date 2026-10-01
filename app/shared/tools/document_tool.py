@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session import Session as SessionModel
 from app.models.project_document import ProjectDocument
+from app.shared.services.cache_service import cache_service
 
 logger = logging.getLogger(__name__)
 
@@ -108,9 +109,9 @@ def _extract_pdf_content(
             return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
             start_idx = max(0, start_page - 1)
-            # Allow extracting up to requested end_page, with safety cap of 50 pages or 40,000 characters
-            requested_pages = max(1, end_page - start_idx) if end_page > start_idx else 10
-            max_end = min(total_pages, start_idx + min(requested_pages, 50))
+            # Allow extracting up to requested end_page, with safety cap of 30 pages or 20,000 characters
+            requested_pages = max(1, end_page - start_idx) if end_page > start_idx else 3
+            max_end = min(total_pages, start_idx + min(requested_pages, 30))
             end_idx = min(max_end, max(start_idx + 1, end_page))
 
             # Sample to detect if PDF is completely or predominantly scanned
@@ -122,7 +123,7 @@ def _extract_pdf_content(
 
             total_extracted_chars = 0
             for i in range(start_idx, end_idx):
-                if total_extracted_chars >= 40000:
+                if total_extracted_chars >= 20000:  # 20k char cap to keep token usage lean
                     break
 
                 page = doc[i]
@@ -163,6 +164,11 @@ async def _extract_single_doc(
     """
     Extracts text/content from a single ProjectDocument.
     Returns (extracted_text, optional_image_url).
+
+    Two-layer cache:
+      Layer 1 – raw document bytes (TTL 30 min): avoids repeated HTTP downloads.
+      Layer 2 – extracted text per page range (TTL 24 h): avoids repeated PDF
+                 parsing / OCR on every AI tool call for the same pages.
     """
     filename = doc.filename or "document"
     url = str(doc.file_path)
@@ -170,12 +176,36 @@ async def _extract_single_doc(
     from app.core.url_validator import validate_safe_storage_url
     safe_url = validate_safe_storage_url(url)
 
-    logger.info(f"[Document Tool] Reading document: {filename} from {safe_url}")
-    async with httpx.AsyncClient(timeout=10.0) as http_client:
-        resp = await http_client.get(safe_url)
-        resp.raise_for_status()
-        doc_bytes = resp.content
-        doc_text = resp.text
+    # ── Layer 2: extracted-text cache (for PDFs with a definite page range) ──
+    # Query-based reads are intentionally excluded from text caching because the
+    # matching pages depend on document content and would require a per-query key.
+    is_pdf = lower_url.endswith('.pdf')
+    can_cache_extracted = is_pdf and not query
+    if can_cache_extracted:
+        cached_text = await cache_service.get_extracted_text(url, start_page, end_page)
+        if cached_text is not None:
+            page_num = max(1, start_page)
+            image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
+            logger.info(f"[Document Tool] Extracted-text cache HIT for {filename} pages {start_page}-{end_page}")
+            return cached_text, image_url
+
+    # ── Layer 1: raw bytes cache ──
+    doc_bytes: Optional[bytes] = await cache_service.get_document(url)
+    if doc_bytes is None:
+        logger.info(f"[Document Tool] Reading document: {filename} from {safe_url}")
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            resp = await http_client.get(safe_url)
+            resp.raise_for_status()
+            doc_bytes = resp.content
+        # Store raw bytes for 30 minutes
+        await cache_service.set_document(url, doc_bytes, ttl_seconds=1800)
+    else:
+        logger.info(f"[Document Tool] Raw-bytes cache HIT for {filename}")
+
+    # We still need the raw text for non-binary formats
+    doc_text = doc_bytes.decode("utf-8", errors="replace") if not lower_url.endswith(
+        ('.pdf', '.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif', '.docx')
+    ) else ""
 
     text_content = ""
     image_url = None
@@ -239,8 +269,8 @@ async def _extract_single_doc(
             )
 
     # PDF documents: parse & OCR in background thread
-    elif lower_url.endswith('.pdf'):
-        text_content = await asyncio.to_thread(
+    elif is_pdf:
+        raw_extracted = await asyncio.to_thread(
             _extract_pdf_content,
             doc_bytes,
             filename,
@@ -252,7 +282,7 @@ async def _extract_single_doc(
         image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
 
         # If a page is purely visual / diagram with no detected text, analyze with Gemini Vision
-        if "[Visual diagram / illustration or no text detected on this page]" in text_content:
+        if "[Visual diagram / illustration or no text detected on this page]" in raw_extracted:
             try:
                 import pymupdf
                 doc_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
@@ -265,7 +295,7 @@ async def _extract_single_doc(
                         mime_type="image/png"
                     )
                     if vision_desc:
-                        text_content = text_content.replace(
+                        raw_extracted = raw_extracted.replace(
                             "[Visual diagram / illustration or no text detected on this page]",
                             f"Visual Diagram / Content Analysis:\n{vision_desc}"
                         )
@@ -275,8 +305,13 @@ async def _extract_single_doc(
         text_content = (
             f"[PDF VISUAL PAGE IMAGE: {image_url}]\n"
             f"Note: Post this page directly on the student's board with `manage_board_grid(action='add', content_type='image', content='{image_url}', title='{filename} - Page {page_num}')` so the student can view the exact visual page layout, formulas, and diagrams.\n\n"
-            + text_content
+            + raw_extracted
         )
+
+        # ── Layer 2 store: cache the fully built text for this page range ──
+        if can_cache_extracted:
+            await cache_service.set_extracted_text(url, start_page, end_page, text_content)
+            logger.info(f"[Document Tool] Extracted-text cached for {filename} pages {start_page}-{end_page}")
 
     # Word documents (.docx)
     elif lower_url.endswith('.docx'):
@@ -298,8 +333,8 @@ async def _extract_single_doc(
         # Plain text, CSV, JSON, Markdown
         text_content = doc_text
 
-    if len(text_content) > 40000:
-        text_content = text_content[:40000] + "\n... (Truncated due to length constraints)"
+    if len(text_content) > 20000:
+        text_content = text_content[:20000] + "\n... (Truncated. Use start_page/end_page to read specific pages.)"
 
     return text_content, image_url
 
@@ -360,9 +395,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         except (ValueError, TypeError):
             start_page = 1
         try:
-            end_page = int(raw_end) if raw_end is not None else 5
+            # Default to reading only 3 pages at a time to keep token usage lean.
+            # When the user asks to "go to page X", AI should set start_page=X, end_page=X+2.
+            end_page = int(raw_end) if raw_end is not None else (start_page + 2)
         except (ValueError, TypeError):
-            end_page = 5
+            end_page = start_page + 2
 
         combined_sections = []
         last_image_url = None

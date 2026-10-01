@@ -14,10 +14,10 @@ class HardcoreQuizLaunchRequest(BaseModel):
         description="Optional list of session IDs to filter question pool (for backwards compatibility)."
     )
     max_questions: int = Field(
-        default=50,
+        default=30,
         ge=1,
         le=50,
-        description="Maximum number of randomized questions to challenge (capped at 50)"
+        description="Maximum number of randomized questions to challenge (capped at 30)"
     )
 
 

@@ -107,3 +107,31 @@ class CreditCalculationResponse(BaseModel):
     mcq_credits_cost: Optional[int] = None
     dashboard_credits_cost: Optional[int] = None
 
+
+class QuizCostCalculationRequest(BaseModel):
+    question_count: int = Field(default=10, ge=1, le=200, description="Number of MCQ questions")
+    has_session: bool = Field(default=False, description="Session context attached")
+    has_document: bool = Field(default=False, description="Document or PDF attached")
+
+
+class QuizCostCalculationResponse(BaseModel):
+    question_count: int
+    base_credits: int
+    session_extra_credits: int
+    document_extra_credits: int
+    total_credits: int
+    user_credits: Optional[int] = None
+    has_sufficient_credits: Optional[bool] = None
+
+
+class SessionCostCalculationRequest(BaseModel):
+    duration_minutes: int = Field(default=15, ge=15, le=60, description="Session duration in minutes")
+
+
+class SessionCostCalculationResponse(BaseModel):
+    duration_minutes: int
+    total_credits: int
+    user_credits: Optional[int] = None
+    has_sufficient_credits: Optional[bool] = None
+
+

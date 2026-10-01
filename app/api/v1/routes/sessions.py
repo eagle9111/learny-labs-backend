@@ -101,6 +101,24 @@ async def create_session(
             detail=f"Daily token limit reached ({used:,}/{budget:,} tokens used today). You cannot create or enter sessions until tomorrow."
         )
 
+    from app.shared.services.pricing_service import calculate_session_credits
+    required_credits = calculate_session_credits(session_data.max_time_minutes)
+
+    user_stmt = select(User).where(User.id == current_user.id).with_for_update()
+    user_res = await db.execute(user_stmt)
+    user = user_res.scalars().first()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if user.role != OrgUserRole.SUPER_ADMIN and user.credits < required_credits:
+        raise HTTPException(
+            status_code=status.HTTP_402_PAYMENT_REQUIRED,
+            detail=f"Insufficient credits. Starting a {session_data.max_time_minutes}-minute session requires {required_credits} credits (1 credit/min), but your balance is {user.credits} credits. Please top up your balance.",
+        )
+
+    if user.credits >= required_credits:
+        user.credits -= required_credits
+
     db_session = Session(
         user_id=current_user.id,
         name=session_data.name,

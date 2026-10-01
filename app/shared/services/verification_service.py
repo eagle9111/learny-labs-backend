@@ -10,7 +10,7 @@ from app.shared.services.email_service import send_verification_email
 logger = logging.getLogger(__name__)
 
 RESEND_COOLDOWN_SECONDS = 180  # 3 minutes cooldown
-CODE_EXPIRATION_DAYS = 5       # 5 days validity
+CODE_EXPIRATION_MINUTES = 10   # 10 minutes validity
 
 async def send_verification_code(email: str, db: AsyncSession, request: Request | None = None) -> dict:
     from sqlalchemy import func
@@ -81,7 +81,7 @@ async def send_verification_code(email: str, db: AsyncSession, request: Request 
 
     # Generate a cryptographically secure 6-digit numeric code
     code = f"{secrets.randbelow(1000000):06d}"
-    expires_at = now + timedelta(days=CODE_EXPIRATION_DAYS)
+    expires_at = now + timedelta(minutes=CODE_EXPIRATION_MINUTES)
 
     if record:
         record.code = code
@@ -123,7 +123,8 @@ async def send_verification_code(email: str, db: AsyncSession, request: Request 
     return {
         "message": f"Verification code sent to {normalized_email}",
         "cooldown_seconds": RESEND_COOLDOWN_SECONDS,
-        "expires_in_days": CODE_EXPIRATION_DAYS
+        "expires_in_minutes": CODE_EXPIRATION_MINUTES,
+        "expires_in_days": 0
     }
 
 

@@ -353,3 +353,151 @@ async def test_calculate_pricing_endpoint():
         assert data_dash["credits"] == 2
 
 
+@pytest.mark.asyncio
+async def test_calculate_quiz_and_session_costs():
+    from app.shared.services.pricing_service import (
+        calculate_quiz_credits,
+        calculate_session_credits,
+    )
+
+    # Unit calculations
+    # 1. 10 questions base = 2 credits
+    assert calculate_quiz_credits(10, has_session=False, has_document=False) == 2
+    # 2. 10 questions + session = 2 + 5 = 7 credits
+    assert calculate_quiz_credits(10, has_session=True, has_document=False) == 7
+    # 3. 10 questions + document = 2 + 5 = 7 credits
+    assert calculate_quiz_credits(10, has_session=False, has_document=True) == 7
+    # 4. 10 questions + session + document = 2 + 5 + 5 = 12 credits
+    assert calculate_quiz_credits(10, has_session=True, has_document=True) == 12
+
+    # Sessions: 1 credit per minute, no extra surcharge
+    assert calculate_session_credits(15) == 15
+    assert calculate_session_credits(30) == 30
+    assert calculate_session_credits(60) == 60
+
+    # API endpoints
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        # Quiz cost endpoint
+        res_quiz = await ac.post("/api/v1/pricing/calculate-quiz", json={
+            "question_count": 10,
+            "has_session": True,
+            "has_document": True,
+        })
+        assert res_quiz.status_code == 200
+        q_data = res_quiz.json()
+        assert q_data["question_count"] == 10
+        assert q_data["base_credits"] == 2
+        assert q_data["session_extra_credits"] == 5
+        assert q_data["document_extra_credits"] == 5
+        assert q_data["total_credits"] == 12
+
+        # Session cost endpoint
+        res_sess = await ac.post("/api/v1/pricing/calculate-session", json={"duration_minutes": 25})
+        assert res_sess.status_code == 200
+        s_data = res_sess.json()
+        assert s_data["duration_minutes"] == 25
+        assert s_data["total_credits"] == 25
+
+
+@pytest.mark.asyncio
+async def test_quiz_and_session_credit_deduction_and_insufficient_balance():
+    from app.models.user import User
+    from app.models.project import Project
+    from app.agents.quiz_agent.services.quiz_crud_service import QuizCrudService
+    from app.schemas.quiz_schema import CreateQuizRequest
+    from app.common.enums import QuizDifficulty, OrgUserRole
+    from fastapi import BackgroundTasks, HTTPException
+    from app.db.connection import SessionLocal
+
+    async with SessionLocal() as db:
+        user_id = uuid.uuid4()
+        # User starts with only 5 credits
+        test_user = User(
+            id=user_id,
+            email=f"credit_tester_{user_id.hex[:8]}@example.com",
+            full_name="Credit Tester",
+            role=OrgUserRole.STUDENT,
+            credits=5,
+        )
+        project_id = uuid.uuid4()
+        test_project = Project(id=project_id, user_id=user_id, name="Test Pricing Proj")
+        db.add_all([test_user, test_project])
+        await db.commit()
+
+        bg = BackgroundTasks()
+
+        # 1. Attempt creating quiz requiring 12 credits (10 MCQs + session + document = 2 + 5 + 5 = 12 credits)
+        # Expected: 402 Payment Required
+        sess_mock_id = uuid.uuid4()
+        doc_mock_id = uuid.uuid4()
+        expensive_quiz_payload = CreateQuizRequest(
+            name="Expensive Quiz",
+            prompt="Machine Learning",
+            max_questions=10,
+            difficulty=QuizDifficulty.MEDIUM,
+            session_id=sess_mock_id,
+            document_ids=[doc_mock_id],
+        )
+
+        with pytest.raises(HTTPException) as exc_info:
+            await QuizCrudService.create_quiz(
+                db=db,
+                project_id=project_id,
+                user_id=user_id,
+                payload=expensive_quiz_payload,
+                background_tasks=bg,
+            )
+        # Either session validation or credits validation fires (credits is step 4.5)
+        # If session_id doesn't exist, verify_session_access checks ownership first.
+        # So let's test with no fake session/doc, but max_questions=50 (base = ceil(50*25/150) = 9 credits > 5 credits)
+        quiz_payload_50 = CreateQuizRequest(
+            name="50 Questions Quiz",
+            prompt="Machine Learning",
+            max_questions=50,
+            difficulty=QuizDifficulty.MEDIUM,
+        )
+        with pytest.raises(HTTPException) as exc_info_credit:
+            await QuizCrudService.create_quiz(
+                db=db,
+                project_id=project_id,
+                user_id=user_id,
+                payload=quiz_payload_50,
+                background_tasks=bg,
+            )
+        assert exc_info_credit.value.status_code == 402
+        assert "Insufficient credits" in exc_info_credit.value.detail
+
+        # 2. Give user 20 credits, now create 10-question quiz (costs 2 credits)
+        test_user.credits = 20
+        await db.commit()
+
+        quiz_payload_10 = CreateQuizRequest(
+            name="10 Questions Quiz",
+            prompt="Machine Learning",
+            max_questions=10,
+            difficulty=QuizDifficulty.MEDIUM,
+        )
+        summary = await QuizCrudService.create_quiz(
+            db=db,
+            project_id=project_id,
+            user_id=user_id,
+            payload=quiz_payload_10,
+            background_tasks=bg,
+        )
+        assert summary.title == "10 Questions Quiz"
+
+        # Check that exactly 2 credits were deducted: 20 - 2 = 18
+        await db.refresh(test_user)
+        assert test_user.credits == 18
+
+        # Cleanup
+        from sqlalchemy import delete
+        from app.models.quiz import ProjectQuiz
+        await db.execute(delete(ProjectQuiz).where(ProjectQuiz.user_id == user_id))
+        await db.execute(delete(Project).where(Project.id == project_id))
+        await db.execute(delete(User).where(User.id == user_id))
+        await db.commit()
+
+
+
+

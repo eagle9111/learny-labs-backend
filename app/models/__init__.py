@@ -24,6 +24,8 @@ from app.models.curriculum_rag import CurriculumDocument
 from app.models.notification import Notification
 from app.models.user_notification_state import UserNotificationState
 from app.models.pricing_plan import PricingPlan
+from app.models.payment_transaction import PaymentTransaction
+from app.models.credit_transfer import CreditTransfer
 from app.models.app_review import AppReview
 
 __all__ = [
@@ -54,4 +56,8 @@ __all__ = [
     "Notification",
     "UserNotificationState",
     "PricingPlan",
+    "PaymentTransaction",
+    "CreditTransfer",
 ]
+
+

@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.models.user import User
 from app.models.project import Project
 from app.models.quiz import ProjectQuiz, QuizQuestion
 from app.schemas.quiz_schema import (
@@ -17,9 +18,14 @@ from app.schemas.quiz_schema import (
     QuizOptionsResponse,
     QuizQuestionResponse,
 )
-from app.common.enums import QuizDifficulty, QuizStatus
+from app.common.enums import QuizDifficulty, QuizStatus, OrgUserRole
 from app.agents.quiz_agent.services.quiz_access_service import QuizAccessService
 from app.agents.quiz_agent.services.quiz_generator_service import QuizGeneratorService
+from app.shared.services.pricing_service import (
+    calculate_quiz_credits,
+    MCQ_SESSION_GROUNDING_CREDITS,
+    MCQ_DOCUMENT_GROUNDING_CREDITS,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +113,36 @@ class QuizCrudService:
                 document_ids=payload.document_ids,
                 project_id=project_id,
             )
+
+        # 4.5. Check and deduct credits for quiz generation
+        has_session = bool(payload.session_id)
+        has_document = bool(payload.document_ids and len(payload.document_ids) > 0)
+        required_credits = calculate_quiz_credits(
+            question_count=payload.max_questions,
+            has_session=has_session,
+            has_document=has_document,
+        )
+
+        user_stmt = select(User).where(User.id == user_id).with_for_update()
+        user_res = await db.execute(user_stmt)
+        user = user_res.scalars().first()
+        if not user:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+        if user.role != OrgUserRole.SUPER_ADMIN and user.credits < required_credits:
+            extra_msg = []
+            if has_session:
+                extra_msg.append(f"+{MCQ_SESSION_GROUNDING_CREDITS} session")
+            if has_document:
+                extra_msg.append(f"+{MCQ_DOCUMENT_GROUNDING_CREDITS} PDF")
+            breakdown_str = f" ({payload.max_questions} MCQs{' ' + ' '.join(extra_msg) if extra_msg else ''})"
+            raise HTTPException(
+                status_code=status.HTTP_402_PAYMENT_REQUIRED,
+                detail=f"Insufficient credits. Generating this quiz requires {required_credits} credits{breakdown_str}, but your balance is {user.credits} credits. Please top up your balance.",
+            )
+
+        if user.credits >= required_credits:
+            user.credits -= required_credits
 
         # 5. Create Quiz Record in GENERATING state
         curriculum_val = payload.curriculum or project.curriculum or "Standard Academic"

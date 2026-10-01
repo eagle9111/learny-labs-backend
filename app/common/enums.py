@@ -181,3 +181,43 @@ class AdminReviewSortBy(str, Enum):
     OLDEST = "oldest"
     RATING_HIGH = "rating_high"
     RATING_LOW = "rating_low"
+
+
+class PaymentCurrency(str, Enum):
+    USD = "USD"
+
+
+
+class PaymentStatus(str, Enum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    REFUNDED = "refunded"
+    UNKNOWN = "unknown"
+
+
+class PaymentProvider(str, Enum):
+    WHISH = "whish"
+
+
+class PaymentFilterStatus(str, Enum):
+    ALL = "all"
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    REFUNDED = "refunded"
+
+
+class PaymentSortBy(str, Enum):
+    NEWEST = "newest"
+    OLDEST = "oldest"
+    AMOUNT_HIGH = "amount_high"
+    AMOUNT_LOW = "amount_low"
+
+
+class AdminEmailBadgeType(str, Enum):
+    ANNOUNCEMENT = "announcement"
+    REWARD = "reward"
+    SECURITY = "security"
+    INFO = "info"
+
