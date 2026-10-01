@@ -11,7 +11,7 @@ from app.schemas.payment_schema import (
     WhishCheckoutResponse,
     PaymentReconcileResponse,
     PaymentHistoryResponse,
-    PaymentTransactionResponse,
+    UserPaymentTransactionResponse,
     UserFundsResponse,
     TransferRecipientSearchItem,
     CreditTransferRequest,
@@ -41,21 +41,8 @@ def _get_client_ip(request: Request) -> Optional[str]:
     return request.client.host if request.client else None
 
 
-def _verify_whish_callback_ip(request: Request) -> None:
-    """
-    Validates that the callback originated from a known Whish source IP.
-    Blocks unauthenticated abuse of the public callback endpoints.
-    """
-    from fastapi import HTTPException
-    from app.core.config import get_settings
-    client_ip = _get_client_ip(request)
-    allowed = get_settings().whish_callback_allowed_ips
-    if client_ip not in allowed:
-        import logging
-        logging.getLogger("learny.payments").warning(
-            f"[Whish Callback] Rejected request from unauthorized IP: {client_ip}"
-        )
-        raise HTTPException(status_code=403, detail="Callback source IP not authorized.")
+
+
 
 
 @router.post(
@@ -106,7 +93,6 @@ async def whish_success_callback(
     Whish calls this unauthenticated GET callback on payment completion.
     The service queries Whish status directly to verify settlement, log all audit data, and credit user.
     """
-    _verify_whish_callback_ip(request)
     ip_addr = _get_client_ip(request)
     u_agent = request.headers.get("User-Agent")
 
@@ -133,7 +119,6 @@ async def whish_failure_callback(
     Whish calls this unauthenticated GET callback when an attempt fails.
     The attempt failure is logged with full network metadata.
     """
-    _verify_whish_callback_ip(request)
     ip_addr = _get_client_ip(request)
     u_agent = request.headers.get("User-Agent")
 
@@ -186,7 +171,7 @@ async def get_payment_history(
         db=db, user_id=current_user.id, page=page, limit=limit
     )
     return PaymentHistoryResponse(
-        items=[PaymentTransactionResponse.model_validate(item) for item in items],
+        items=[UserPaymentTransactionResponse.model_validate(item) for item in items],
         total=total,
         page=page,
         limit=limit,

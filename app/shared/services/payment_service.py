@@ -168,8 +168,12 @@ async def initiate_whish_checkout(
     success_callback = f"{api_base}/api/v1/payments/whish/callback/success?externalId={external_id}"
     failure_callback = f"{api_base}/api/v1/payments/whish/callback/failure?externalId={external_id}"
 
-    default_workspace_success = f"{app_base}/sessions?payment=success&externalId={external_id}"
-    default_workspace_failure = f"{app_base}/sessions?payment=failure&externalId={external_id}"
+    # Redirect URLs: where Whish sends the USER's browser after payment completes.
+    # Success: send to workspace dashboard with reconciliation params.
+    # Failure: send to workspace payment page with failure indicator so user can retry.
+    workspace_base = app_base.replace("://", "://workspace.") if "workspace." not in app_base else app_base
+    default_workspace_success = f"{workspace_base}/sessions?payment=success&externalId={external_id}"
+    default_workspace_failure = f"{workspace_base}/payment?payment=failure&externalId={external_id}"
 
     def _sanitize_whish_redirect_url(url: Optional[str], fallback: str) -> str:
         """
@@ -194,6 +198,7 @@ async def initiate_whish_checkout(
         None,
         default_workspace_failure,
     )
+
 
     now_iso = datetime.now(timezone.utc).isoformat()
     initial_audit_log: List[Dict[str, Any]] = [

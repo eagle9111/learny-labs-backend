@@ -60,7 +60,13 @@ class WhishPayClient:
         return f"{amount:.2f}"
 
 
-    async def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
+    async def _request_raw(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
+        """
+        Performs an HTTP request to Whish and returns the raw JSON response
+        without inspecting the Whish status envelope. Use this for endpoints
+        where status:false is a valid business response (e.g. collect/status
+        returns status:false with collectStatus:'failed' for expired payments).
+        """
         url = f"{self.base_url}{endpoint}"
         headers = self._get_headers()
 
@@ -82,6 +88,16 @@ class WhishPayClient:
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                     detail="Payment gateway is currently unreachable. Please try again shortly."
                 )
+
+        return data
+
+    async def _request(self, method: str, endpoint: str, **kwargs) -> Dict[str, Any]:
+        """
+        Performs an HTTP request and validates the Whish status envelope.
+        Raises WhishPayClientError if status is not True.
+        Use for create/refund operations where status:false means an error.
+        """
+        data = await self._request_raw(method, endpoint, **kwargs)
 
         # Inspect Whish response envelope: status, code, dialog, data
         is_success = data.get("status") is True
@@ -139,6 +155,10 @@ class WhishPayClient:
         Endpoint: POST /payment/collect/status
         Response data contains: collectStatus ('pending', 'success', 'failed', 'refunded', 'unknown'),
         and payerPhoneNumber.
+
+        Uses _request_raw because Whish returns status:false for failed/expired
+        payments which is a valid business outcome (collectStatus:'failed'),
+        not an operational error.
         """
         curr_str = currency.value if isinstance(currency, PaymentCurrency) else str(currency).upper()
         payload = {
@@ -147,7 +167,7 @@ class WhishPayClient:
         }
 
         logger.info(f"[Whish Pay] Checking status: externalId={external_id}, currency={curr_str}")
-        response = await self._request("POST", "/payment/collect/status", json=payload)
+        response = await self._request_raw("POST", "/payment/collect/status", json=payload)
         return response
 
     async def refund_payment(

@@ -31,7 +31,28 @@ class WhishCheckoutResponse(BaseModel):
         return self
 
 
+class UserPaymentTransactionResponse(BaseModel):
+    """Safe, user-facing payment transaction response. Excludes internal audit data,
+    IP addresses, phone numbers, idempotency keys, and other sensitive fields."""
+    id: uuid.UUID
+    plan_name: Optional[str] = None
+    external_id: str
+    provider: str
+    amount: float
+    currency: str
+    status: str
+    credits: int
+    invoice: Optional[str] = None
+    error_message: Optional[str] = None
+    settled_at: Optional[datetime] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class PaymentTransactionResponse(BaseModel):
+    """Full payment transaction response for admin use only.
+    Contains sensitive audit, device, and network metadata."""
     id: uuid.UUID
     user_id: uuid.UUID
     user_email: Optional[str] = None
@@ -92,11 +113,12 @@ class PaymentRefundResponse(BaseModel):
 
 
 class PaymentHistoryResponse(BaseModel):
-    items: List[PaymentTransactionResponse]
+    items: List[UserPaymentTransactionResponse]
     total: int
     page: int
     limit: int
     user_current_credits: int
+
 
 
 class UserFundsResponse(BaseModel):
