@@ -307,6 +307,8 @@ async def get_user_funds_summary(
     MCQ question counts, and lifetime purchase statistics.
     """
     refreshed_user = await db.get(User, user.id)
+    if refreshed_user:
+        await db.refresh(refreshed_user)
     credits = refreshed_user.credits if refreshed_user else 0
 
     # 1 credit = 1 min live session; 60 credits = $1.00 USD; 25 credits = 150 MCQs (6 MCQs/credit)

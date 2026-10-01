@@ -113,10 +113,12 @@ async def toggle_session_flag(
     Requires Superadmin privileges.
     """
     reason = payload.reason if payload else None
+    addon_tokens = payload.addon_tokens if payload else None
     return await toggle_admin_session_flag(
         db=db,
         session_id=session_id,
         reason=reason,
+        addon_tokens=addon_tokens,
     )
 
 
@@ -144,4 +146,9 @@ async def unflag_session(
     from app.shared.services.fair_usage_service import fair_usage_service
     await fair_usage_service.unflag_session(db, session)
 
-    return {"status": "unflagged", "session_id": str(session_id)}
+    return {
+        "status": "unflagged",
+        "session_id": str(session_id),
+        "token_allowance_addon": session.token_allowance_addon,
+        "unbanned_at": session.unbanned_at,
+    }

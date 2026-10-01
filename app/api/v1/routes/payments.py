@@ -23,6 +23,7 @@ from app.shared.services.payment_service import (
     process_whish_callback,
     reconcile_transaction,
     get_user_payment_history,
+    get_transaction_by_external_id,
 )
 from app.shared.services.credit_transfer_service import (
     get_user_funds_summary,
@@ -139,16 +140,38 @@ async def whish_failure_callback(
     summary="Check and reconcile payment transaction status",
 )
 async def get_payment_status(
-    transaction_id: uuid.UUID,
+    transaction_id: str,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Reconciles transaction with Whish gateway and returns the authoritative state.
+    Supports either transaction UUID or externalId reference (e.g. LL-xxxx).
     """
+    tx_uuid: Optional[uuid.UUID] = None
+    try:
+        tx_uuid = uuid.UUID(transaction_id)
+    except ValueError:
+        pass
+
+    if tx_uuid:
+        return await reconcile_transaction(
+            db=db,
+            transaction_id=tx_uuid,
+            requesting_user_id=current_user.id,
+        )
+
+    # Look up by external_id
+    tx = await get_transaction_by_external_id(db, transaction_id)
+    if not tx:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Payment transaction '{transaction_id}' not found",
+        )
+
     return await reconcile_transaction(
         db=db,
-        transaction_id=transaction_id,
+        transaction_id=tx.id,
         requesting_user_id=current_user.id,
     )
 

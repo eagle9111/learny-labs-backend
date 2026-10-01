@@ -148,6 +148,24 @@ async def lifespan(app: FastAPI):
                 END IF;
                 IF NOT EXISTS (
                     SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='token_allowance_addon'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN token_allowance_addon INTEGER NOT NULL DEFAULT 0;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='unbanned_token_floor'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN unbanned_token_floor INTEGER NOT NULL DEFAULT 0;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
+                    WHERE table_name='sessions' AND column_name='unbanned_at'
+                ) THEN 
+                    ALTER TABLE sessions ADD COLUMN unbanned_at TIMESTAMP NULL;
+                END IF;
+                IF NOT EXISTS (
+                    SELECT 1 FROM information_schema.columns 
                     WHERE table_name='users' AND column_name='credits'
                 ) THEN 
                     ALTER TABLE users ADD COLUMN credits INTEGER NOT NULL DEFAULT 0;

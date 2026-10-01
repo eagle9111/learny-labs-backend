@@ -39,6 +39,8 @@ class AdminSessionListItem(BaseModel):
     is_flagged: bool = False
     flag_reason: Optional[str] = None
     flagged_at: Optional[datetime] = None
+    token_allowance_addon: int = 0
+    unbanned_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     last_resumed_at: Optional[datetime] = None
 
@@ -77,6 +79,9 @@ class AdminSessionDetailResponse(BaseModel):
     is_flagged: bool = False
     flag_reason: Optional[str] = None
     flagged_at: Optional[datetime] = None
+    token_allowance_addon: int = 0
+    unbanned_token_floor: int = 0
+    unbanned_at: Optional[datetime] = None
     created_at: Optional[datetime] = None
     last_resumed_at: Optional[datetime] = None
     
@@ -94,6 +99,7 @@ class AdminSessionDetailResponse(BaseModel):
 
 class AdminSessionToggleFlagRequest(BaseModel):
     reason: Optional[str] = None
+    addon_tokens: Optional[int] = None
 
 
 class AdminSessionToggleFlagResponse(BaseModel):
@@ -101,6 +107,9 @@ class AdminSessionToggleFlagResponse(BaseModel):
     is_flagged: bool
     flag_reason: Optional[str] = None
     flagged_at: Optional[datetime] = None
+    token_allowance_addon: int = 0
+    unbanned_at: Optional[datetime] = None
+    message: Optional[str] = None
 
 
 class AdminSessionEconomicsItem(BaseModel):

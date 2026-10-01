@@ -50,6 +50,9 @@ class Session(Base):
     is_flagged: Mapped[bool] = Column(Boolean, default=False, nullable=False, server_default="false")  # type: ignore
     flag_reason: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore
     flagged_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
+    token_allowance_addon: Mapped[int] = Column(Integer, default=0, nullable=False, server_default="0")  # type: ignore
+    unbanned_token_floor: Mapped[int] = Column(Integer, default=0, nullable=False, server_default="0")  # type: ignore
+    unbanned_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     
     last_resumed_at: Mapped[Optional[datetime]] = Column(DateTime, nullable=True)  # type: ignore
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

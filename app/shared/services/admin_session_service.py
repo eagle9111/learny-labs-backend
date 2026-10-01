@@ -174,6 +174,8 @@ async def list_admin_sessions(
                 is_flagged=bool(s.is_flagged),
                 flag_reason=s.flag_reason,
                 flagged_at=s.flagged_at,
+                token_allowance_addon=s.token_allowance_addon or 0,
+                unbanned_at=s.unbanned_at,
                 created_at=s.created_at,
                 last_resumed_at=s.last_resumed_at,
             )
@@ -270,6 +272,9 @@ async def get_admin_session_details(
         is_flagged=bool(session.is_flagged),
         flag_reason=session.flag_reason,
         flagged_at=session.flagged_at,
+        token_allowance_addon=session.token_allowance_addon or 0,
+        unbanned_token_floor=session.unbanned_token_floor or 0,
+        unbanned_at=session.unbanned_at,
         created_at=session.created_at,
         last_resumed_at=session.last_resumed_at,
         has_report=report is not None,
@@ -286,30 +291,36 @@ async def toggle_admin_session_flag(
     db: AsyncSession,
     session_id: uuid.UUID,
     reason: Optional[str] = None,
+    addon_tokens: Optional[int] = None,
 ) -> AdminSessionToggleFlagResponse:
     result = await db.execute(select(Session).filter(Session.id == session_id))
     session = result.scalars().first()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    from app.shared.services.fair_usage_service import fair_usage_service, EXTREME_TOKEN_LIFETIME
+
     if session.is_flagged:
-        session.is_flagged = False
-        session.flag_reason = None
-        session.flagged_at = None
+        granted_addon = addon_tokens if addon_tokens is not None else EXTREME_TOKEN_LIFETIME
+        await fair_usage_service.unflag_session(db, session, addon_tokens=granted_addon)
+        message = f"Session unbanned successfully! Granted +{granted_addon:,} token allowance addon and reset fair-usage sliding metrics."
     else:
         from datetime import datetime, timezone
         session.is_flagged = True
         session.flag_reason = reason or "admin_manual"
         session.flagged_at = datetime.now(timezone.utc).replace(tzinfo=None)
-
-    await db.commit()
-    await db.refresh(session)
+        await db.commit()
+        await db.refresh(session)
+        message = "Session flagged and paused under fair usage protection."
 
     return AdminSessionToggleFlagResponse(
         session_id=str(session.id),
         is_flagged=session.is_flagged,
         flag_reason=session.flag_reason,
         flagged_at=session.flagged_at,
+        token_allowance_addon=session.token_allowance_addon or 0,
+        unbanned_at=session.unbanned_at,
+        message=message,
     )
 
 
