@@ -289,7 +289,10 @@ class DeepSeekProvider(BaseLLMProvider):
 
         logger.info(f"🌐 [DeepSeek API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max} | thinking={payload.get('thinking', {}).get('type')}")
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        # DeepSeek API can experience heavy latency or dropped connections.
+        # Use explicit connect and read timeouts so stalls trigger fast fallback.
+        http_timeout = httpx.Timeout(timeout=60.0, connect=8.0, read=15.0)
+        async with httpx.AsyncClient(timeout=http_timeout) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:
                 if resp.status_code != 200:
                     body = await resp.aread()

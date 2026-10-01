@@ -18,6 +18,18 @@ _board_hash_cache: dict[str, str] = {}
 
 async def build_history_contents(db: AsyncSession | None, session_id: str, prompt: str) -> list[types.Content]:
     contents = []
+
+    def append_content(role: str, text: str):
+        if contents and contents[-1].role == role:
+            contents[-1].parts.append(types.Part.from_text(text=text))
+        else:
+            contents.append(
+                types.Content(
+                    role=role,
+                    parts=[types.Part.from_text(text=text)]
+                )
+            )
+
     if db and session_id:
         try:
             s_uuid = uuid.UUID(session_id)
@@ -27,12 +39,7 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
             result_mem = await db.execute(select(SessionMemory).filter(SessionMemory.session_id == s_uuid))
             mem = result_mem.scalars().first()
             if mem and getattr(mem, 'summary'):
-                contents.append(
-                    types.Content(
-                        role="user",
-                        parts=[types.Part.from_text(text=f"Session Summary Context: {mem.summary}")]
-                    )
-                )
+                append_content("user", f"Session Summary Context: {mem.summary}")
 
             # Inject Current Board State & Hidden Undo/Redo Memory
             from app.models.active_board_item import ActiveBoardItem
@@ -83,13 +90,7 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
 
             # Always inject board context into history so the AI never loses track of what is on the board.
             # (Truncation ensures this uses very few tokens).
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=f"<board_memory_context>\n{board_context}\n</board_memory_context>")]
-                )
-            )
-
+            append_content("user", f"<board_memory_context>\n{board_context}\n</board_memory_context>")
 
             # Only keep last 4 turns — SessionMemory.summary covers older context
             result_transcripts = await db.execute(select(SessionTranscript).filter(
@@ -114,15 +115,7 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
                 formatted_text = f"<student_input>{text_content}</student_input>" if role == "user" else text_content
                 
                 # Enforce alternating role sequence required by Gemini API
-                if contents and contents[-1].role == role:
-                    contents[-1].parts.append(types.Part.from_text(text=formatted_text))
-                else:
-                    contents.append(
-                        types.Content(
-                            role=role,
-                            parts=[types.Part.from_text(text=formatted_text)]
-                        )
-                    )
+                append_content(role, formatted_text)
         except Exception as err:
             logger.error(f"[ClassroomAgentService] Failed to fetch transcripts history: {err}")
 
@@ -130,21 +123,8 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
     # ensuring the conversation history always ends with a 'user' role as required by Gemini API.
     if prompt and str(prompt).strip():
         formatted_prompt = f"<student_input>{prompt}</student_input>" if "[SYSTEM EVENT" not in prompt else prompt
-        if contents and contents[-1].role == "user":
-            contents[-1].parts.append(types.Part.from_text(text=formatted_prompt))
-        else:
-            contents.append(
-                types.Content(
-                    role="user",
-                    parts=[types.Part.from_text(text=formatted_prompt)]
-                )
-            )
+        append_content("user", formatted_prompt)
     elif len(contents) == 0:
-        contents.append(
-            types.Content(
-                role="user",
-                parts=[types.Part.from_text(text="<student_input></student_input>")]
-            )
-        )
+        append_content("user", "<student_input></student_input>")
     return contents
 

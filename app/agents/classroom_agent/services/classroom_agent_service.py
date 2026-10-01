@@ -449,26 +449,39 @@ class ClassroomAgentService:
                 stream_cache_hit_tokens = 0
                 stream_cache_miss_tokens = 0
                 last_chunk_time = asyncio.get_event_loop().time()
+                async def _get_next_chunk():
+                    return await anext(stream_iter)
+
+                next_chunk_task: asyncio.Task | None = None
 
                 while True:
+                    if next_chunk_task is None:
+                        next_chunk_task = asyncio.create_task(_get_next_chunk())
                     try:
                         chunk = await asyncio.wait_for(
-                            stream_iter.__anext__(),
+                            asyncio.shield(next_chunk_task),
                             timeout=HEARTBEAT_INTERVAL_SECONDS
                         )
+                        next_chunk_task = None
                         last_chunk_time = asyncio.get_event_loop().time()
                     except StopAsyncIteration:
+                        next_chunk_task = None
                         break
                     except asyncio.TimeoutError:
                         now_time = asyncio.get_event_loop().time()
                         if now_time - last_chunk_time >= TOTAL_STREAM_TIMEOUT_SECONDS:
                             logger.error(f"[ClassroomAgentService] ❌ LLM stream chunk timed out after {TOTAL_STREAM_TIMEOUT_SECONDS}s for session {session_id}")
+                            if next_chunk_task and not next_chunk_task.done():
+                                next_chunk_task.cancel()
                             yield format_sse('error', message="The AI took too long to respond. Please try again.")
                             has_tool_calls = False
                             break
                         # Send periodic thinking heartbeat to keep SSE connection alive and reset client watchdog
                         yield format_sse('agent_pipeline_log', step='thinking')
                         continue
+                    except Exception as chunk_err:
+                        next_chunk_task = None
+                        raise chunk_err
 
                     if first_token_time is None and (chunk.text or chunk.tool_calls):
                         first_token_time = asyncio.get_event_loop().time()

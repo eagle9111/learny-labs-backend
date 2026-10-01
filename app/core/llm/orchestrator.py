@@ -141,11 +141,28 @@ class LLMService:
                         temperature=temperature,
                         max_tokens=max_tokens,
                         tools=tools,
-                    )
+                    ).__aiter__()
+
+                    # Guard against primary provider hanging on initial connection or TTFT.
+                    # DeepSeek or other cloud APIs may stall under load without erroring.
+                    FIRST_CHUNK_TIMEOUT = 7.0
+                    try:
+                        first_chunk = await asyncio.wait_for(
+                            anext(stream_iter),
+                            timeout=FIRST_CHUNK_TIMEOUT,
+                        )
+                    except (asyncio.TimeoutError, TimeoutError):
+                        raise TimeoutError(f"{primary_name} timed out after {FIRST_CHUNK_TIMEOUT}s waiting for first stream chunk")
+
+                    if first_chunk.text or first_chunk.tool_calls:
+                        has_yielded = True
+                    yield first_chunk
+
                     async for chunk in stream_iter:
                         if chunk.text or chunk.tool_calls:
                             has_yielded = True
                         yield chunk
+
                     if has_yielded:
                         return
                     logger.warning(f"[LLM] Stream {primary_name} produced 0 text and 0 tools. Falling back to {fallback_name}.")
@@ -163,11 +180,12 @@ class LLMService:
                         await asyncio.sleep(1.0)
                         continue
                     primary_failed = True
-                    logger.warning(f"[LLM] Stream {primary_name} failed ({primary_err}). Falling back to {fallback_name}.")
+                    logger.warning(f"[LLM] Stream {primary_name} failed or timed out ({primary_err}). Falling back to {fallback_name}.")
                     break
 
         if (primary_failed or not primary_prov) and fallback_prov and fallback_prov != primary_prov:
             try:
+                logger.info(f"🔄 [LLM Fallback Triggered] Switching stream to fallback provider: {fallback_name}")
                 stream_iter = fallback_prov.stream_chat(
                     messages=messages,
                     model=None,
