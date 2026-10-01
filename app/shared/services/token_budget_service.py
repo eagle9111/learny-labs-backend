@@ -9,8 +9,8 @@ from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-# Default daily token budget per user (1.5 Million tokens / day, configurable via env)
-DEFAULT_DAILY_TOKEN_BUDGET = 1_500_000
+# Default daily token budget per user (4 Million tokens / day, configurable via env)
+DEFAULT_DAILY_TOKEN_BUDGET = 4_000_000
 
 # Max auto pings (idle_ping calls) allowed per session in Auto mode
 MAX_AUTO_PINGS_PER_SESSION = 600

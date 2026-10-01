@@ -22,7 +22,7 @@ class ToolCall(BaseModel):
 
 class ChatMessage(BaseModel):
     role: Union[LLMRole, str]
-    content: Optional[str] = None
+    content: Optional[Union[str, List[Dict[str, Any]]]] = None
     name: Optional[str] = None
     tool_call_id: Optional[str] = None
     tool_calls: Optional[List[ToolCall]] = None
@@ -41,6 +41,8 @@ class TokenUsage(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
+    prompt_cache_hit_tokens: int = 0
+    prompt_cache_miss_tokens: int = 0
 
 class LLMResponse(BaseModel):
     text: str = ""

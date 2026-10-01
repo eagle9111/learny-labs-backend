@@ -17,6 +17,9 @@ def mock_session():
     s.input_tokens = 6000
     s.output_tokens = 4000
     s.auto_ping_count = 0
+    s.unbanned_token_floor = 0
+    s.token_allowance_addon = 0
+    s.unbanned_at = None
     return s
 
 
@@ -25,6 +28,7 @@ def mock_db():
     db = AsyncMock()
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
+    db.refresh = AsyncMock()
     return db
 
 
@@ -43,12 +47,12 @@ async def test_fair_usage_normal_pace(mock_session, mock_db):
 async def test_fair_usage_burst_detection(mock_session, mock_db):
     service = FairUsageService()
 
-    # Simulate 8 quick turns (at the threshold)
-    for _ in range(8):
+    # Simulate 15 quick turns (at the threshold)
+    for _ in range(15):
         allowed, reason = await service.check_fair_usage(mock_db, mock_session)
         assert allowed is True
 
-    # 9th turn triggers burst violation
+    # 16th turn triggers burst violation
     allowed, reason = await service.check_fair_usage(mock_db, mock_session)
     assert allowed is False
     assert reason == SessionFlagReason.BURST_VELOCITY
@@ -56,23 +60,36 @@ async def test_fair_usage_burst_detection(mock_session, mock_db):
 
 
 @pytest.mark.asyncio
-async def test_fair_usage_timer_evasion(mock_session, mock_db):
+async def test_fair_usage_near_end_grace_allowance(mock_session, mock_db):
     service = FairUsageService()
-    mock_session.input_tokens = 150_000
-    mock_session.output_tokens = 100_000
-    mock_session.time_consumed_minutes = 2.0  # Under 5 mins
+    # 1.8M in ($0.252) + 0.92M out ($0.2576) = $0.5096 (~$0.51)
+    mock_session.input_tokens = 1_800_000
+    mock_session.output_tokens = 920_000
+    mock_session.max_time_minutes = 15.0
 
+    # Case A: Near completion (14.0m consumed, 1.0m remaining <= 2.0m) -> Grace up to $0.52 applies -> NOT BANNED!
+    mock_session.time_consumed_minutes = 14.0
+    allowed, reason = await service.check_fair_usage(mock_db, mock_session)
+    assert allowed is True
+    assert reason is None
+    assert mock_session.is_flagged is False
+
+    # Case B: Far from completion (5.0m consumed, 10.0m remaining > 2.0m) -> Standard $0.50 cap applies -> BANNED!
+    mock_session.time_consumed_minutes = 5.0
     allowed, reason = await service.check_fair_usage(mock_db, mock_session)
     assert allowed is False
-    assert reason == SessionFlagReason.TIMER_EVASION
+    assert reason == SessionFlagReason.EXTREME_TOKEN_LIFETIME
     assert mock_session.is_flagged is True
 
 
 @pytest.mark.asyncio
 async def test_fair_usage_extreme_tokens(mock_session, mock_db):
     service = FairUsageService()
-    mock_session.input_tokens = 1_200_000
-    mock_session.output_tokens = 900_000
+    # 2M in ($0.28) + 1M out ($0.28) = $0.56 > both $0.50 and $0.52 thresholds
+    mock_session.input_tokens = 2_000_000
+    mock_session.output_tokens = 1_000_000
+    mock_session.time_consumed_minutes = 14.0  # Even near end, $0.56 exceeds $0.52 grace limit
+    mock_session.max_time_minutes = 15.0
 
     allowed, reason = await service.check_fair_usage(mock_db, mock_session)
     assert allowed is False

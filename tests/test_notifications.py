@@ -123,9 +123,10 @@ async def test_user_inbox_isolation_and_broadcasts():
         finally:
             # Clean up test rows
             await db.rollback()
-            # Clean up users if needed
             try:
                 from sqlalchemy import delete
+                await db.execute(delete(UserNotificationState).where(UserNotificationState.user_id.in_([admin_id, user1_id, user2_id])))
+                await db.execute(delete(Notification).where(Notification.sender_user_id == admin_id))
                 await db.execute(delete(User).where(User.id.in_([admin_id, user1_id, user2_id])))
                 await db.commit()
             except Exception:

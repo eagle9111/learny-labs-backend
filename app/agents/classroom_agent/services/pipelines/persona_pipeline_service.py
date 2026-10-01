@@ -147,9 +147,8 @@ class PersonaPipelineService:
                 )
             elif "socratic" in feedback_val:
                 directives.append(
-                    "FEEDBACK STYLE: SOCRATIC. Never directly confirm or deny their answer. "
-                    "Guide them to discover correctness through a follow-up question. "
-                    "Only reveal the verdict after they have reasoned through it."
+                    "FEEDBACK STYLE: SOCRATIC. Encourage active reasoning by asking thoughtful guiding questions, "
+                    "but always validate and confirm clearly when the student asks for direct help or is stuck."
                 )
             else:
                 directives.append(f"FEEDBACK STYLE: {feedback_val.upper()}. Adapt accordingly.")

@@ -1,6 +1,8 @@
 import logging
 import uuid
 import hashlib
+import json
+import re
 from google.genai import types
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -45,12 +47,23 @@ async def build_history_contents(db: AsyncSession | None, session_id: str, promp
             visible_items = [item for item in all_board_items if item.status == "visible"]
             hidden_items = [item for item in all_board_items if item.status == "hidden"][-3:]
 
-            def format_board_item(item, truncate_limit: int = 150):
-                content_str = str(item.content)
-                if item.content_type == "json_quiz":
-                    return f"- ID:{item.id}|{item.content_type}|{content_str}"
-                elif item.content_type in ["json_chart", "image", "mermaid_diagram"] or len(content_str) > truncate_limit:
-                    return f"- ID:{item.id}|{item.content_type}|[Use read_board_item to view]"
+            def format_board_item(item, truncate_limit: int = 180):
+                content_str = str(item.content).strip()
+                if item.content_type == "image":
+                    m = re.search(r'/api/v1/documents/([a-f0-9\-]+)/pages/(\d+)', content_str, re.IGNORECASE)
+                    if m:
+                        return f"- ID:{item.id}|image|Document Page {m.group(2)} ({content_str})"
+                    return f"- ID:{item.id}|image|{content_str}"
+                elif item.content_type == "json_quiz":
+                    try:
+                        q_data = json.loads(content_str)
+                        q_text = str(q_data.get("question", ""))[:80]
+                        return f"- ID:{item.id}|json_quiz|Q: {q_text}"
+                    except Exception:
+                        return f"- ID:{item.id}|json_quiz|{content_str[:100]}"
+                elif item.content_type in ["json_chart", "mermaid_diagram"] or len(content_str) > truncate_limit:
+                    preview = content_str[:80].replace('\n', ' ')
+                    return f"- ID:{item.id}|{item.content_type}|Preview: {preview}..."
                 else:
                     return f"- ID:{item.id}|{item.content_type}|{content_str}"
 

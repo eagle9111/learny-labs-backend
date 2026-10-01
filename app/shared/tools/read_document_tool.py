@@ -6,8 +6,10 @@ def get_read_document_tool() -> types.FunctionDeclaration:
         description=(
             "Read, search, and extract text, problems, and data from attached project documents, sheets, homework, or PDFs. "
             "Reads 3 pages at a time by default to keep token usage lean. "
-            "PAGE NAVIGATION: When the student says 'go to page 4', 'start from page 10', 'let's do page 7', or similar, "
-            "set start_page to that page number and end_page to start_page+2 (e.g. start_page=4, end_page=6). "
+            "PAGE NAVIGATION & CONTINUATION: When the student asks to go to a specific page (e.g. 'go to page 18'), "
+            "set start_page to that page number and end_page to start_page+2. "
+            "When the student asks to continue (e.g. 'continue', 'next page', 'continue within the book'), "
+            "leave start_page empty or set it to current_page+1 to advance seamlessly. DO NOT restart from Page 1! "
             "Always display the page image on the board after reading using manage_board_grid with content_type='image'. "
             "If filename is omitted, it automatically reads across all available project documents."
         ),
@@ -20,7 +22,7 @@ def get_read_document_tool() -> types.FunctionDeclaration:
                 ),
                 "start_page": types.Schema(
                     type=types.Type.INTEGER,
-                    description="Start page number (1-indexed). Use when the student asks to go to a specific page. Example: if student says 'go to page 4', set start_page=4."
+                    description="Start page number (1-indexed). If omitted, automatically resumes from the current active/last studied page (e.g. Page 17). Use to navigate to a specific page or continue forward."
                 ),
                 "end_page": types.Schema(
                     type=types.Type.INTEGER,
@@ -29,6 +31,10 @@ def get_read_document_tool() -> types.FunctionDeclaration:
                 "query": types.Schema(
                     type=types.Type.STRING,
                     description="Optional keyword or problem topic to search for across the document pages. Leave empty when reading by page number."
+                ),
+                "force_vision": types.Schema(
+                    type=types.Type.BOOLEAN,
+                    description="Set to true to perform a full visual scan of the page image via DeepSeek/Gemini Vision. Use when pages have complex columns, tables, formulas, or if the student says a problem was misread."
                 ),
             },
             required=[]

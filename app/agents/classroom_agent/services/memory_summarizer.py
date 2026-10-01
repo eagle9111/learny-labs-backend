@@ -60,13 +60,16 @@ Merge rules:
 - Topics the student still struggles with, asks to repeat, or shows confusion about remain in pending.
 - Misconceptions that persist in the recent conversation remain as unresolved. Misconceptions that were corrected and the student now demonstrates accurate understanding should be removed.
 - Evaluate if the student has successfully demonstrated understanding of the CURRENT topic being discussed. If they have answered quizzes correctly or explained it well, set "advance_lesson_plan" to true.
+- Identify the exact page number of the book/document currently being studied .
 - The summary should be a concise, forward-looking 1-2 sentence narrative combining all available context.
+- CRITICAL: If the student is reading a book or academic document, DO NOT invent primary school alphabet/phonics topics. Keep topics anchored strictly to the document content.
 
 Return a valid JSON object with exactly these fields:
 - "topics_mastered": concise summary of all topics the student has understood or mastered.
 - "topics_pending": concise summary of topics still causing difficulty or explicitly requested for review.
 - "unresolved_misconceptions": concise summary of misconceptions the student still displays, or empty string if none remain.
 - "summary": 1-2 sentence overall progress narrative.
+- "last_studied_page": integer page number of the document currently or most recently open/discussed (or null if none).
 - "advance_lesson_plan": boolean true if the student mastered the current discussion topic and is ready to move on.
 
 Output strictly raw valid JSON with no markdown code blocks or additional text."""
@@ -90,6 +93,7 @@ Output strictly raw valid JSON with no markdown code blocks or additional text."
         unresolved_misc = data.get("unresolved_misconceptions", "")
         summary_text = data.get("summary", "")
         advance_plan = data.get("advance_lesson_plan", False)
+        last_page = data.get("last_studied_page")
 
         # Save to database
         if not mem:
@@ -100,6 +104,8 @@ Output strictly raw valid JSON with no markdown code blocks or additional text."
             detected_misconceptions=unresolved_misc,
             summary=summary_text
           )
+          if isinstance(last_page, int) and last_page > 0:
+            mem.current_page = last_page
           db.add(mem)
         else:
           mem.topics_mastered = topics_mastered
@@ -107,9 +113,11 @@ Output strictly raw valid JSON with no markdown code blocks or additional text."
           if unresolved_misc and unresolved_misc.lower() != "none":
             mem.detected_misconceptions = unresolved_misc
           mem.summary = summary_text
+          if isinstance(last_page, int) and last_page > 0:
+            mem.current_page = last_page
 
         await db.commit()
-        logger.info(f"[MemorySummarizer] Updated SessionMemory for session {session_id}")
+        logger.info(f"[MemorySummarizer] Updated SessionMemory for session {session_id} (page={getattr(mem, 'current_page', None)})")
         
         if advance_plan:
             from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service

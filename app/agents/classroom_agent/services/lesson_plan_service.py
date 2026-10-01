@@ -43,6 +43,33 @@ FALLBACK_PLAN = json.dumps([
     }
 ])
 
+DOCUMENT_FALLBACK_PLAN = json.dumps([
+    {
+        "step": 1,
+        "topic": "Document Overview & Core Themes",
+        "objective": "Introduce the primary thesis, context, and key arguments of the attached document",
+        "content_types": ["text", "image"]
+    },
+    {
+        "step": 2,
+        "topic": "Textual Analysis & In-Depth Study",
+        "objective": "Examine specific passages, evidence, data, and author arguments from the document",
+        "content_types": ["text", "json_table"]
+    },
+    {
+        "step": 3,
+        "topic": "Comprehension & Examination Check",
+        "objective": "Test understanding of key ideas and exam questions directly from the text",
+        "content_types": ["json_quiz"]
+    },
+    {
+        "step": 4,
+        "topic": "Synthesis & Core Takeaways",
+        "objective": "Synthesize the overarching conclusions and significance of the study material",
+        "content_types": ["text"]
+    }
+])
+
 
 class LessonPlanService:
     def __init__(self):
@@ -83,24 +110,50 @@ class LessonPlanService:
                 max_time = getattr(session, 'max_time_minutes', 15)
                 learning_goal = getattr(session, 'learning_goal', "Core principles")
 
-            system_instruction = (
-                "You are an expert curriculum designer. Based on the provided subject, grade level, "
-                "prior knowledge, session length, and learning goal, generate a structured lesson plan. "
-                "The lesson plan MUST be a JSON array of steps, where each step is an object with "
-                "'step' (integer), 'topic' (string), 'objective' (string), and 'content_types' (array of strings, e.g., 'text', 'json_quiz', 'image'). "
-                "Do NOT include any markdown formatting like ```json in the output, just the raw JSON array."
-            )
+                from app.models.project_document import ProjectDocument
+                docs_res = await local_db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == session.project_id)) if session.project_id else None
+                project_docs = docs_res.scalars().all() if docs_res else []
+                doc_titles = [d.filename for d in project_docs if getattr(d, 'filename', None)]
 
-            user_prompt = (
-                f"Subject: {subject}\n"
-                f"Grade Level: {grade_level}\n"
-                f"Student Prior Knowledge: {prior_knowledge}\n"
-                f"Session Length: {max_time} minutes\n"
-                f"Learning Goal: {learning_goal}\n\n"
-                "Generate the lesson plan."
-            )
-
-            generated_plan_json = FALLBACK_PLAN
+            if project_docs:
+                system_instruction = (
+                    "You are an expert collegiate curriculum designer. The student has uploaded specific study materials/documents: "
+                    f"{', '.join(doc_titles)}. "
+                    "The lesson plan MUST be completely and exclusively centered on analyzing, understanding, and mastering "
+                    "the contents of these attached study documents. Every single step must focus on the themes, chapters, "
+                    "arguments, formulas, or exercises in the attached documents. "
+                    "CRITICAL: Do NOT generate steps for generic language, alphabet basics, grammar, or unrelated subjects. "
+                    "The steps must reflect collegiate-level analysis of the attached documents. "
+                    "The lesson plan MUST be a JSON array of steps, where each step is an object with "
+                    "'step' (integer), 'topic' (string), 'objective' (string), and 'content_types' (array of strings, e.g., 'text', 'json_quiz', 'image'). "
+                    "Do NOT include any markdown formatting like ```json in the output, just the raw JSON array."
+                )
+                user_prompt = (
+                    f"Primary Study Documents: {', '.join(doc_titles)}\n"
+                    f"Subject Context: {subject}\n"
+                    f"Academic Grade Level: {grade_level}\n"
+                    f"Session Length: {max_time} minutes\n"
+                    f"Learning Goal: {learning_goal}\n\n"
+                    "Generate a structured collegiate lesson plan strictly based on analyzing these attached documents."
+                )
+                generated_plan_json = DOCUMENT_FALLBACK_PLAN
+            else:
+                system_instruction = (
+                    "You are an expert curriculum designer. Based on the provided subject, grade level, "
+                    "prior knowledge, session length, and learning goal, generate a structured lesson plan. "
+                    "The lesson plan MUST be a JSON array of steps, where each step is an object with "
+                    "'step' (integer), 'topic' (string), 'objective' (string), and 'content_types' (array of strings, e.g., 'text', 'json_quiz', 'image'). "
+                    "Do NOT include any markdown formatting like ```json in the output, just the raw JSON array."
+                )
+                user_prompt = (
+                    f"Subject: {subject}\n"
+                    f"Grade Level: {grade_level}\n"
+                    f"Student Prior Knowledge: {prior_knowledge}\n"
+                    f"Session Length: {max_time} minutes\n"
+                    f"Learning Goal: {learning_goal}\n\n"
+                    "Generate the lesson plan."
+                )
+                generated_plan_json = FALLBACK_PLAN
             total_steps = 4
 
             try:

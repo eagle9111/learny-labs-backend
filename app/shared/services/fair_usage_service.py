@@ -1,13 +1,12 @@
 """
 Fair Usage Protection Service.
 
-Detects automated abuse (bots, scripts, API spammers) using 3 rules that are
+Detects automated abuse (bots, scripts, API spammers) using rules that are
 mathematically impossible for a real human student to trigger.
 
 Rules:
   1. Burst Velocity   – >15 turns in a 60-second sliding window.
-  2. Timer Evasion    – >600k tokens consumed with <5 minutes timer elapsed (headless bot).
-  3. Extreme Lifetime – A single session exceeds 2,000,000 total tokens.
+  2. Session Cost Cap – 50¢ compute budget per session (with a 52¢ grace allowance near session completion).
 
 Flagged sessions are paused (not deleted). Admins can unfreeze with one click.
 """
@@ -28,14 +27,34 @@ from app.core.config import get_settings
 logger = logging.getLogger(__name__)
 
 # ── Configurable thresholds (safe defaults, override via .env if needed) ──
-MAX_TURNS_PER_WINDOW = 15          # turns allowed in the sliding window (raised from 8)
+MAX_TURNS_PER_WINDOW = 15          # turns allowed in the sliding window
 WINDOW_SECONDS = 60               # sliding window duration in seconds
-# With extracted-text caching, a real student reading the same PDF pages multiple
-# times costs ~10k-30k tokens per session (cache hits are free). 150k is well above
-# any legitimate single-session usage and only catches bots spraying novel page ranges.
-TIMER_EVASION_TOKEN_FLOOR = 150_000  # tokens needed before timer-evasion check fires (lowered from 600k, now that PDF caching is active)
-TIMER_EVASION_MAX_MINUTES = 5.0   # if time_consumed < this with TIMER_EVASION_TOKEN_FLOOR+ tokens → bot
-EXTREME_TOKEN_LIFETIME = 2_000_000  # max total tokens per session before flag
+
+# DeepSeek V3 current pricing in USD
+DEEPSEEK_INPUT_COST_PER_M = 0.14   # $0.14 per 1M input tokens
+DEEPSEEK_OUTPUT_COST_PER_M = 0.28  # $0.28 per 1M output tokens
+DEEPSEEK_INPUT_COST_PER_TOKEN = DEEPSEEK_INPUT_COST_PER_M / 1_000_000
+DEEPSEEK_OUTPUT_COST_PER_TOKEN = DEEPSEEK_OUTPUT_COST_PER_M / 1_000_000
+
+# 50 cents ($0.50) standard compute budget per session when far from completion
+SESSION_COST_LIMIT_USD = 0.50
+# 52 cents ($0.52) grace compute budget when session is near completion (so students aren't banned right at the end)
+SESSION_COST_NEAR_END_CAP_USD = 0.52
+NEAR_END_REMAINING_MINUTES = 2.0
+NEAR_END_REMAINING_RATIO = 0.15
+EXTREME_TOKEN_LIFETIME = 2_500_000  # Backward-compatibility alias for token count cap reference
+
+
+def calculate_deepseek_cost(input_tokens: int, output_tokens: int) -> float:
+    """Calculates session dollar cost using DeepSeek pricing, peak hours, and model tier."""
+    from app.core.llm.pricing import calculate_llm_cost
+    settings = get_settings()
+    return calculate_llm_cost(
+        provider="deepseek",
+        model=getattr(settings, "DEEPSEEK_MODEL", "deepseek-chat"),
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens
+    ).cost_usd
 
 
 class FairUsageService:
@@ -72,7 +91,7 @@ class FairUsageService:
         session: "Session",
     ) -> Tuple[bool, Optional[SessionFlagReason]]:
         """
-        Run all 3 fair usage rules against the session.
+        Run fair usage rules against the session.
 
         Returns:
             (is_allowed, violation_reason)
@@ -90,7 +109,7 @@ class FairUsageService:
         session_id = str(session.id)
         now = datetime.now(timezone.utc).timestamp()
 
-        # ── Rule 1: Burst Velocity ──
+        # ── Rule 1: Burst Velocity (Bot protection: >15 turns in 60s) ──
         window = self._get_window(session_id)
         self._prune_window(window, now)
         window.append(now)
@@ -101,28 +120,32 @@ class FairUsageService:
                 f"Burst velocity: {len(window)} turns in {WINDOW_SECONDS}s window (max {MAX_TURNS_PER_WINDOW})"
             )
 
-        # ── Rule 2: Timer Evasion ──
-        # Evaluated against tokens consumed since the last unban (effective_tokens).
-        # This guarantees that sessions unbanned by an admin are not instantly re-flagged
-        # by tokens accumulated before the admin unbanned them.
-        total_tokens = (session.input_tokens or 0) + (session.output_tokens or 0)
-        floor = session.unbanned_token_floor or 0
-        effective_tokens = max(0, total_tokens - floor)
+        # ── Rule 2: Session Cost Limit (50¢ Standard Cap / 52¢ Near-End Grace Cap) ──
+        # Calculate input and output token consumption based on current DeepSeek pricing ($0.14/1M in, $0.28/1M out).
+        input_tokens = int(getattr(session, "input_tokens", 0) or 0)
+        output_tokens = int(getattr(session, "output_tokens", 0) or 0)
+        session_cost_usd = calculate_deepseek_cost(input_tokens, output_tokens)
 
-        if effective_tokens > TIMER_EVASION_TOKEN_FLOOR and (session.time_consumed_minutes or 0) < TIMER_EVASION_MAX_MINUTES:
-            return await self._flag_session(
-                db, session, SessionFlagReason.TIMER_EVASION,
-                f"Timer evasion: {effective_tokens:,} new tokens consumed since unban but only "
-                f"{(session.time_consumed_minutes or 0):.1f}m timer elapsed (threshold: {TIMER_EVASION_TOKEN_FLOOR:,} tokens / {TIMER_EVASION_MAX_MINUTES}m)"
-            )
+        # Convert any admin token allowance addon into USD equivalent (blended ~$0.21/M)
+        addon_tokens = int(getattr(session, "token_allowance_addon", 0) or 0)
+        addon_cost_usd = addon_tokens * ((DEEPSEEK_INPUT_COST_PER_TOKEN + DEEPSEEK_OUTPUT_COST_PER_TOKEN) / 2)
 
-        # ── Rule 3: Extreme Token Lifetime ──
-        # Allows an additional allowance if admin pardoned or granted an addon to the session
-        allowed_lifetime = EXTREME_TOKEN_LIFETIME + (session.token_allowance_addon or 0)
-        if total_tokens > allowed_lifetime:
+        # Check if session is near completion (<= 2 minutes remaining or <= 15% time left):
+        time_consumed = float(getattr(session, "time_consumed_minutes", 0.0) or 0.0)
+        max_time = float(getattr(session, "max_time_minutes", 15.0) or 15.0)
+        remaining_minutes = max(0.0, max_time - time_consumed)
+        is_near_end = remaining_minutes <= NEAR_END_REMAINING_MINUTES or (max_time > 0 and (remaining_minutes / max_time) <= NEAR_END_REMAINING_RATIO)
+
+        # If near end, grant grace allowance up to 52 cents so the user can finish cleanly without being banned
+        base_limit = SESSION_COST_NEAR_END_CAP_USD if is_near_end else SESSION_COST_LIMIT_USD
+        allowed_cost_usd = base_limit + addon_cost_usd
+
+        if session_cost_usd >= allowed_cost_usd:
+            status_desc = f"near completion ({remaining_minutes:.1f}m remaining; 52¢ grace limit)" if is_near_end else f"far from completion ({remaining_minutes:.1f}m remaining; 50¢ limit)"
             return await self._flag_session(
                 db, session, SessionFlagReason.EXTREME_TOKEN_LIFETIME,
-                f"Extreme token lifetime: {total_tokens:,} tokens (cap {allowed_lifetime:,}, base {EXTREME_TOKEN_LIFETIME:,} + addon {session.token_allowance_addon or 0:,})"
+                f"Session cost limit reached while {status_desc}: ${session_cost_usd:.4f} >= ${allowed_cost_usd:.2f} "
+                f"({input_tokens:,} in @ ${DEEPSEEK_INPUT_COST_PER_M}/1M, {output_tokens:,} out @ ${DEEPSEEK_OUTPUT_COST_PER_M}/1M)"
             )
 
         return (True, None)
@@ -158,29 +181,21 @@ class FairUsageService:
     ) -> bool:
         """Admin action: clear the fair usage flag so the student can resume.
         
-        CRITICAL FIX:
         1. Clears in-memory sliding window for burst velocity.
-        2. Sets unbanned_token_floor to current total tokens so Rule 2 (timer evasion)
-           evaluates against post-unban tokens only.
-        3. Grants an automatic addon (+2,000,000 tokens by default) to token_allowance_addon
-           so Rule 3 (lifetime cap) does not immediately re-ban the student.
-        4. Bumps time_consumed_minutes past TIMER_EVASION_MAX_MINUTES if it was lower,
-           guaranteeing past timer-evasion false positives don't trigger.
-        5. Sets unbanned_at timestamp.
+        2. Sets unbanned_token_floor to current total tokens.
+        3. Grants an automatic addon (+2,500,000 tokens by default) to token_allowance_addon
+           so the lifetime cap does not immediately re-ban the student.
+        4. Sets unbanned_at timestamp.
         """
         now_dt = datetime.now(timezone.utc).replace(tzinfo=None)
-        current_tokens = (session.input_tokens or 0) + (session.output_tokens or 0)
+        current_tokens = int(getattr(session, "input_tokens", 0) or 0) + int(getattr(session, "output_tokens", 0) or 0)
 
         session.is_flagged = False
         session.flag_reason = None
         session.flagged_at = None
         session.unbanned_at = now_dt
         session.unbanned_token_floor = current_tokens
-        session.token_allowance_addon = (session.token_allowance_addon or 0) + addon_tokens
-
-        # Ensure timer evasion threshold won't trigger on previous low-timer runs
-        if (session.time_consumed_minutes or 0.0) < TIMER_EVASION_MAX_MINUTES:
-            session.time_consumed_minutes = float(TIMER_EVASION_MAX_MINUTES + 0.1)
+        session.token_allowance_addon = int(getattr(session, "token_allowance_addon", 0) or 0) + addon_tokens
 
         try:
             await db.commit()
@@ -188,10 +203,11 @@ class FairUsageService:
             # Clear in-memory sliding window so the student is not instantly re-flagged
             session_id_str = str(session.id)
             self._turn_windows.pop(session_id_str, None)
+            new_addon = int(getattr(session, "token_allowance_addon", 0) or 0)
+            floor_val = int(getattr(session, "unbanned_token_floor", 0) or 0)
             logger.info(
                 f"✅ [FairUsage UNFLAGGED] session={session_id_str[:8]}... by admin "
-                f"| new_lifetime_cap={EXTREME_TOKEN_LIFETIME + (session.token_allowance_addon or 0):,} "
-                f"| unban_floor={session.unbanned_token_floor:,} | granted_addon=+{addon_tokens:,}"
+                f"| addon_tokens={new_addon:,} | unban_floor={floor_val:,} | granted_addon=+{addon_tokens:,}"
             )
             return True
         except Exception as e:

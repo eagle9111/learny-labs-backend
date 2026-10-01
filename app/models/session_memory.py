@@ -20,6 +20,8 @@ class SessionMemory(Base):
     summary: Mapped[Optional[str]] = Column(Text, nullable=True, default="")  # type: ignore
     greeting_context: Mapped[Optional[str]] = Column(Text, nullable=True, default="")  # type: ignore
     last_board_hash: Mapped[Optional[str]] = Column(String(32), nullable=True, default="")  # type: ignore
+    current_document_id: Mapped[Optional[uuid.UUID]] = Column(UUID(as_uuid=True), nullable=True)  # type: ignore
+    current_page: Mapped[Optional[int]] = Column(Integer, nullable=True, default=1)  # type: ignore
     
     created_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore
     updated_at: Mapped[datetime] = Column(DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None), onupdate=lambda: datetime.now(timezone.utc).replace(tzinfo=None), nullable=False)  # type: ignore

@@ -45,10 +45,10 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'<\/?\s*call(?::\w+)?(?:\s+[^>]*)?>', '', s, flags=re.IGNORECASE)
 
     # Strip <question>...</question>, <section>...</section>, and <topic>...</topic> tags while keeping inner text intact
-    s = re.sub(r'<\/?\s*(?:question|section|topic)\b[^>]*>', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'<[\s\u061b;،,.\-_/]*\/?[\s\u061b;،,.\-_]*(?:question|section|topic)\b[^>]*>', '', s, flags=re.IGNORECASE)
 
     # Strip system prompt structure tags if leaked
-    s = re.sub(r'<\/?\s*(?:identity|session_state|pedagogy|pipeline|mission|scope|memory|docs|time)\b[^>]*>', '', s, flags=re.IGNORECASE)
+    s = re.sub(r'<[\s\u061b;،,.\-_/]*\/?[\s\u061b;،,.\-_]*(?:identity|session_state|pedagogy|pipeline|mission|scope|memory|docs|time|voice|tools)\b[^>]*>', '', s, flags=re.IGNORECASE)
 
     # Replace em-dashes, en-dashes, horizontal bars, and clause-connecting hyphens with natural comma pauses
     s = re.sub(r'[\u2013\u2014\u2015\u2012]\s*', ', ', s)
@@ -80,7 +80,7 @@ def extract_tagged_question(text: Optional[str], allow_unclosed: bool = False) -
         return None
 
     # 1. Closed <question>...</question> tag
-    match_q = re.search(r'<\s*question\b[^>]*>(.+?)</\s*question\s*>', text, flags=re.DOTALL | re.IGNORECASE)
+    match_q = re.search(r'<[\s\u061b;،,.\-_/]*question\b[^>]*>(.+?)</[\s\u061b;،,.\-_]*question\s*>', text, flags=re.DOTALL | re.IGNORECASE)
     if match_q:
         q = match_q.group(1).strip()
         q = re.sub(r'^["\'`]+|["\'`]+$', '', q).strip()
@@ -89,7 +89,7 @@ def extract_tagged_question(text: Optional[str], allow_unclosed: bool = False) -
             return q
 
     # 2. Closed <section>...</section> or <topic>...</topic> tag
-    match_sec = re.search(r'<\s*(?:section|topic)\b[^>]*>(.+?)</\s*(?:section|topic)\s*>', text, flags=re.DOTALL | re.IGNORECASE)
+    match_sec = re.search(r'<[\s\u061b;،,.\-_]*(?:section|topic)\b[^>]*>(.+?)</[\s\u061b;،,.\-_]*(?:section|topic)\s*>', text, flags=re.DOTALL | re.IGNORECASE)
     if match_sec:
         sec = match_sec.group(1).strip()
         sec = re.sub(r'^["\'`]+|["\'`]+$', '', sec).strip()

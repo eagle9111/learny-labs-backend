@@ -158,6 +158,16 @@ class BoardManagerService:
             status_before="none", status_after="visible"
         )
 
+        page_match = re.search(r'/api/v1/documents/([a-f0-9\-]+)/pages/(\d+)', content, re.IGNORECASE)
+        if page_match:
+            try:
+                from app.shared.services.document_progress_service import document_progress_service
+                await document_progress_service.record_active_document_page(
+                    db, s_uuid, page_match.group(1), int(page_match.group(2))
+                )
+            except Exception as pe:
+                logger.error(f"[BoardManager] Failed to record active document page: {pe}")
+
         # 3. Enforce Limits by soft-hiding oldest low-priority items based on Lego Grid weight & item count
         result_visible = await db.execute(select(ActiveBoardItem).filter(
             ActiveBoardItem.session_id == s_uuid,

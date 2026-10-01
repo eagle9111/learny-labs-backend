@@ -3,6 +3,7 @@ import logging
 import time
 import httpx
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, status, Request, Response
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from typing import cast, Optional
@@ -13,7 +14,12 @@ from app.models.user import User
 from app.models.project_document import ProjectDocument
 from app.schemas.session import ProjectDocumentResponse
 from app.shared.services.cloudflare_service import upload_file_to_r2, delete_file_from_r2
-from app.core.file_validation import validate_upload_file, validate_document_length, MAX_TOTAL_SIZE_BYTES
+from app.core.file_validation import (
+    validate_upload_file,
+    validate_document_length,
+    MAX_TOTAL_SIZE_BYTES,
+    MAX_PROJECT_DOCUMENTS,
+)
 from app.core.rate_limiter import limiter
 from app.models.project import Project
 from app.models.session import Session
@@ -74,6 +80,32 @@ async def upload_document(
         db_project = result.scalars().first()
         if not db_project:
             raise HTTPException(status_code=404, detail="Project not found or not owned by user")
+
+        doc_count_res = await db.execute(
+            select(func.count(ProjectDocument.id)).filter(
+                ProjectDocument.project_id == project_id,
+                ProjectDocument.user_id == current_user.id
+            )
+        )
+        current_docs_count = doc_count_res.scalar() or 0
+        if current_docs_count >= MAX_PROJECT_DOCUMENTS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Project document limit reached. A project can hold at most {MAX_PROJECT_DOCUMENTS} documents. Please delete an existing document before uploading a new one."
+            )
+    else:
+        doc_count_res = await db.execute(
+            select(func.count(ProjectDocument.id)).filter(
+                ProjectDocument.project_id.is_(None),
+                ProjectDocument.user_id == current_user.id
+            )
+        )
+        current_docs_count = doc_count_res.scalar() or 0
+        if current_docs_count >= MAX_PROJECT_DOCUMENTS:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Standalone document limit reached. You can hold at most {MAX_PROJECT_DOCUMENTS} documents. Please delete an existing document before uploading a new one."
+            )
 
     if file.size:
         file_size = file.size

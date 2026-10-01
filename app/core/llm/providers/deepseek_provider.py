@@ -30,6 +30,32 @@ def _normalize_json_schema(schema: Any) -> Any:
         return [_normalize_json_schema(item) for item in schema]
     return schema
 
+def _parse_token_usage(usage_raw: Optional[Dict[str, Any]]) -> Optional[TokenUsage]:
+    if not usage_raw:
+        return None
+    prompt_toks = usage_raw.get("prompt_tokens", 0)
+    hit_tokens = usage_raw.get("prompt_cache_hit_tokens", 0)
+    miss_tokens = usage_raw.get("prompt_cache_miss_tokens", 0)
+    if not hit_tokens and "prompt_tokens_details" in usage_raw:
+        hit_tokens = usage_raw["prompt_tokens_details"].get("cached_tokens", 0)
+    if not miss_tokens and hit_tokens and prompt_toks:
+        miss_tokens = max(0, prompt_toks - hit_tokens)
+    return TokenUsage(
+        prompt_tokens=prompt_toks,
+        completion_tokens=usage_raw.get("completion_tokens", 0),
+        total_tokens=usage_raw.get("total_tokens", 0),
+        prompt_cache_hit_tokens=hit_tokens,
+        prompt_cache_miss_tokens=miss_tokens,
+    )
+
+def _normalize_model_name(model_name: Optional[str]) -> str:
+    m = (model_name or "").lower().strip()
+    if m in ["deepseek-flash", "deepseek-v4.1-flash", "flash"]:
+        return "deepseek-chat"
+    if m in ["deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-pro", "pro"]:
+        return "deepseek-reasoner"
+    return model_name or "deepseek-chat"
+
 class DeepSeekProvider(BaseLLMProvider):
     provider_name = LLMProvider.DEEPSEEK
 
@@ -43,7 +69,8 @@ class DeepSeekProvider(BaseLLMProvider):
         return (self._settings.DEEPSEEK_BASE_URL or "https://api.deepseek.com").rstrip("/")
 
     def _get_default_model(self) -> str:
-        return self._settings.DEEPSEEK_MODEL or "deepseek-chat"
+        raw = self._settings.DEEPSEEK_MODEL or "deepseek-chat"
+        return _normalize_model_name(raw)
 
     def _format_messages_for_api(self, messages: List[ChatMessage]) -> List[Dict[str, Any]]:
         api_messages: List[Dict[str, Any]] = []
@@ -61,8 +88,14 @@ class DeepSeekProvider(BaseLLMProvider):
                 and "tool_calls" not in api_messages[-1]
                 and not msg.tool_calls
             ):
-                prev_text = api_messages[-1].get("content") or ""
-                api_messages[-1]["content"] = f"{prev_text}\n\n{content_val}".strip()
+                prev_content = api_messages[-1].get("content")
+                if isinstance(prev_content, list) or isinstance(content_val, list):
+                    prev_list = prev_content if isinstance(prev_content, list) else [{"type": "text", "text": str(prev_content or "")}]
+                    new_list = content_val if isinstance(content_val, list) else [{"type": "text", "text": str(content_val or "")}]
+                    api_messages[-1]["content"] = prev_list + new_list
+                else:
+                    prev_text = prev_content or ""
+                    api_messages[-1]["content"] = f"{prev_text}\n\n{content_val}".strip()
                 continue
 
             item: Dict[str, Any] = {"role": role_val, "content": content_val}
@@ -131,7 +164,7 @@ class DeepSeekProvider(BaseLLMProvider):
         if not api_key:
             raise ValueError("DEEPSEEK_API_KEY is not configured in backend .env file")
 
-        target_model = model or self._get_default_model()
+        target_model = _normalize_model_name(model) if model else self._get_default_model()
         url = f"{self._get_base_url()}/chat/completions"
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -202,12 +235,7 @@ class DeepSeekProvider(BaseLLMProvider):
                     )
                 )
 
-            usage_raw = data.get("usage", {})
-            usage = TokenUsage(
-                prompt_tokens=usage_raw.get("prompt_tokens", 0),
-                completion_tokens=usage_raw.get("completion_tokens", 0),
-                total_tokens=usage_raw.get("total_tokens", 0),
-            )
+            usage = _parse_token_usage(data.get("usage")) or TokenUsage()
 
             return LLMResponse(
                 text=raw_text,
@@ -230,7 +258,7 @@ class DeepSeekProvider(BaseLLMProvider):
         if not api_key:
             raise ValueError("DEEPSEEK_API_KEY is not configured in backend .env file")
 
-        target_model = model or self._get_default_model()
+        target_model = _normalize_model_name(model) if model else self._get_default_model()
         url = f"{self._get_base_url()}/chat/completions"
         headers = {
             "Authorization": f"Bearer {api_key}",
@@ -298,14 +326,10 @@ class DeepSeekProvider(BaseLLMProvider):
                     choices = data.get("choices", [])
                     if not choices:
                         # Check usage metadata in final chunk if present
-                        usage_raw = data.get("usage")
-                        if usage_raw:
+                        usage_obj = _parse_token_usage(data.get("usage"))
+                        if usage_obj:
                             yield LLMStreamChunk(
-                                usage=TokenUsage(
-                                    prompt_tokens=usage_raw.get("prompt_tokens", 0),
-                                    completion_tokens=usage_raw.get("completion_tokens", 0),
-                                    total_tokens=usage_raw.get("total_tokens", 0),
-                                ),
+                                usage=usage_obj,
                                 provider=self.provider_name.value,
                                 model=target_model,
                             )
@@ -351,14 +375,7 @@ class DeepSeekProvider(BaseLLMProvider):
                                 )
                         partial_tool_calls.clear()
 
-                    usage_obj = None
-                    usage_raw = data.get("usage")
-                    if usage_raw:
-                        usage_obj = TokenUsage(
-                            prompt_tokens=usage_raw.get("prompt_tokens", 0),
-                            completion_tokens=usage_raw.get("completion_tokens", 0),
-                            total_tokens=usage_raw.get("total_tokens", 0),
-                        )
+                    usage_obj = _parse_token_usage(data.get("usage"))
 
                     yield LLMStreamChunk(
                         text=delta_text,

@@ -7,6 +7,7 @@ logger = logging.getLogger(__name__)
 MAX_TOTAL_SIZE_MB = 50
 MAX_TOTAL_SIZE_BYTES = MAX_TOTAL_SIZE_MB * 1024 * 1024
 MAX_DOCUMENT_PAGES = 30
+MAX_PROJECT_DOCUMENTS = 10
 
 ALLOWED_TYPES = {
     "image": {

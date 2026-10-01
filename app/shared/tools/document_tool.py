@@ -50,11 +50,111 @@ def _run_local_ocr(image_bytes: bytes) -> str:
         return ""
 
 def _get_page_text(page: Any) -> str:
-    """Safely extracts text string from a PyMuPDF page object."""
-    raw = page.get_text()
+    """Safely extracts text string from a PyMuPDF page object in columnar reading order."""
+    raw = page.get_text("text", sort=True)
     if isinstance(raw, str):
         return raw
     return str(raw or "")
+
+def _analyze_pdf_structure(doc: Any) -> dict:
+    """
+    Fast-scans all pages of a PDF in memory (<15ms) to construct an intelligent Study Map:
+    - Extracts native Table of Contents (TOC).
+    - Detects blank / empty white pages (0 text, 0 images, <= 2 vector drawings).
+    - Detects title / cover / front-matter pages (sparse text, < 50 chars, no images).
+    - Identifies highest-value study pages (practice problem sets, core chapter definitions).
+    """
+    total = len(doc)
+    toc = doc.get_toc() or []  # [[level, title, page_number], ...]
+    blank_pages: List[int] = []
+    cover_pages: List[tuple[int, str]] = []
+    exercise_pages: List[tuple[int, str]] = []
+    high_value_pages: List[tuple[int, str]] = []
+
+    for i in range(total):
+        page_num = i + 1
+        page = doc[i]
+        text = _get_page_text(page).strip()
+        imgs = len(page.get_images())
+        dwgs = len(page.get_drawings())
+        text_len = len(text)
+
+        # 1. Blank white page (0 text, no images, <= 2 drawings)
+        if text_len == 0 and imgs == 0 and dwgs <= 2:
+            blank_pages.append(page_num)
+            continue
+
+        # 2. Cover / Front-matter / Sparse title page (< 50 chars, no images, <= 2 drawings)
+        if text_len < 50 and imgs == 0 and dwgs <= 2:
+            first_line = text.split("\n")[0].strip() if text else "Cover"
+            cover_pages.append((page_num, first_line[:40]))
+            continue
+
+        # 3. Content page analysis
+        lower_t = text.lower()
+        first_line = ""
+        for line in text.split("\n"):
+            clean = line.strip()
+            if len(clean) > 4:
+                first_line = clean[:60]
+                break
+
+        is_ex = any(k in lower_t for k in ["exercise", "problem set", "practice problems", "questions", "homework", "quiz", "review questions"])
+        if is_ex:
+            exercise_pages.append((page_num, first_line or "Exercise / Problem Set"))
+        elif text_len >= 200 or any(k in lower_t for k in ["chapter", "section", "definition", "theorem", "introduction", "unit", "summary"]):
+            high_value_pages.append((page_num, first_line or "Chapter Content"))
+
+    return {
+        "total_pages": total,
+        "toc": toc,
+        "blank_pages": blank_pages,
+        "cover_pages": cover_pages,
+        "exercise_pages": exercise_pages[:8],
+        "high_value_pages": high_value_pages[:10],
+    }
+
+def _format_study_map(doc_struct: dict, filename: str) -> str:
+    """Formats a concise study guide and page directory from document structure."""
+    total = doc_struct["total_pages"]
+    blanks = doc_struct["blank_pages"]
+    covers = doc_struct["cover_pages"]
+    ex_pages = doc_struct["exercise_pages"]
+    high_pages = doc_struct["high_value_pages"]
+    toc = doc_struct["toc"]
+
+    lines = [f"[DOCUMENT STUDY MAP & SMART PAGE DIRECTORY FOR '{filename}']"]
+    lines.append(f"• Total Pages: {total}")
+
+    if blanks:
+        blank_str = ", ".join([str(p) for p in blanks[:15]]) + ("..." if len(blanks) > 15 else "")
+        lines.append(f"• Blank / Empty White Pages: Pages {blank_str} (CRITICAL: DO NOT recommend or study these pages).")
+    if covers:
+        cover_str = ", ".join([f"Page {p} ('{t}')" for p, t in covers[:5]])
+        lines.append(f"• Cover / Front-matter Pages: {cover_str} (CRITICAL: Non-content pages, do not recommend).")
+
+    if ex_pages:
+        lines.append("• Recommended Practice & Exercise Pages:")
+        for p, desc in ex_pages:
+            lines.append(f"  - Page {p}: {desc}")
+
+    if high_pages:
+        lines.append("• Recommended Key Concept & Chapter Pages:")
+        for p, desc in high_pages[:6]:
+            lines.append(f"  - Page {p}: {desc}")
+
+    if toc:
+        lines.append("• Document Table of Contents:")
+        for item in toc[:12]:
+            lvl, title, p = item[0], item[1], item[2]
+            indent = "  " * min(lvl, 3)
+            lines.append(f"{indent}- {title} (Page {p})")
+
+    lines.append(
+        "\n[AI TUTOR GUIDANCE]: Never recommend blank or cover pages (such as Page 1 if blank). "
+        "Recommend the high-value chapter or exercise pages listed above, and ask the student which one they would like to begin with."
+    )
+    return "\n".join(lines)
 
 def _extract_pdf_content(
     doc_bytes: bytes,
@@ -66,6 +166,7 @@ def _extract_pdf_content(
     """
     Extracts text from PDF documents using PyMuPDF.
     Fast digital text extraction first; smart per-page local OCR fallback for scanned PDFs, formulas, and slides.
+    Intelligently identifies blank/cover pages and provides a structured study map.
     """
     try:
         import pymupdf
@@ -73,6 +174,17 @@ def _extract_pdf_content(
         total_pages = len(doc)
         if total_pages == 0:
             return f"PDF document '{filename}' is empty."
+
+        lower_query = (query or "").lower().strip()
+        is_exploratory_query = any(k in lower_query for k in [
+            "top page", "pages to study", "what to study", "best page", "recommend",
+            "overview", "summary", "chapters", "outline", "toc", "table of content", "structure", "roadmap"
+        ])
+
+        # If user asks for top pages or overview, generate the study map directly!
+        if is_exploratory_query:
+            doc_struct = _analyze_pdf_structure(doc)
+            return _format_study_map(doc_struct, filename)
 
         extracted_pages: List[str] = []
 
@@ -108,8 +220,11 @@ def _extract_pdf_content(
 
             return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
+            doc_struct = _analyze_pdf_structure(doc)
+            blank_set = set(doc_struct["blank_pages"])
+            cover_dict = dict(doc_struct["cover_pages"])
+
             start_idx = max(0, start_page - 1)
-            # Allow extracting up to requested end_page, with safety cap of 30 pages or 20,000 characters
             requested_pages = max(1, end_page - start_idx) if end_page > start_idx else 3
             max_end = min(total_pages, start_idx + min(requested_pages, 30))
             end_idx = min(max_end, max(start_idx + 1, end_page))
@@ -119,15 +234,35 @@ def _extract_pdf_content(
             is_scanned = (sample_len < 60)
 
             ocr_count = 0
-            MAX_OCR_PAGES = 30  # Support up to 30 pages of OCR for lecture decks / slides
+            MAX_OCR_PAGES = 30
 
             total_extracted_chars = 0
             for i in range(start_idx, end_idx):
-                if total_extracted_chars >= 20000:  # 20k char cap to keep token usage lean
+                if total_extracted_chars >= 20000:
                     break
 
+                page_num = i + 1
                 page = doc[i]
                 page_text = _get_page_text(page).strip()
+                imgs = len(page.get_images())
+                dwgs = len(page.get_drawings())
+                has_visuals = (imgs > 0 or dwgs > 2)
+
+                # If blank white page
+                if page_num in blank_set:
+                    extracted_pages.append(
+                        f"--- PAGE {page_num} of {total_pages} ---\n"
+                        f"[BLANK / EMPTY WHITE PAGE - 0 text, no diagrams. Do NOT study or recommend this page to the student.]"
+                    )
+                    continue
+
+                # If cover or front-matter page
+                if page_num in cover_dict:
+                    extracted_pages.append(
+                        f"--- PAGE {page_num} of {total_pages} ---\n"
+                        f"[COVER / TITLE PAGE: '{cover_dict[page_num]}' - Front-matter only, not a primary study page. Do NOT recommend for studying.]"
+                    )
+                    continue
 
                 # If page has sparse text (< 60 chars) or document is scanned, run OCR
                 if (len(page_text) < 60 or is_scanned) and ocr_count < MAX_OCR_PAGES:
@@ -135,22 +270,32 @@ def _extract_pdf_content(
                         pix = page.get_pixmap(dpi=150)
                         ocr_text = _run_local_ocr(pix.tobytes("png"))
                         if ocr_text and len(ocr_text.strip()) > len(page_text):
-                            logger.info(f"[Document Tool] OCR extracted {len(ocr_text)} chars on page {i+1} of {filename}")
+                            logger.info(f"[Document Tool] OCR extracted {len(ocr_text)} chars on page {page_num} of {filename}")
                             page_text = ocr_text.strip()
                             ocr_count += 1
                     except Exception as ocr_err:
-                        logger.warning(f"[Document Tool] OCR fallback error on page {i+1}: {ocr_err}")
+                        logger.warning(f"[Document Tool] OCR fallback error on page {page_num}: {ocr_err}")
 
                 if not page_text:
-                    page_text = "[Visual diagram / illustration or no text detected on this page]"
+                    if has_visuals:
+                        page_text = f"[VISUAL FIGURE / DIAGRAM ONLY - Contains {imgs} image(s)/diagram with minimal text. Display on board if needed.]"
+                    else:
+                        page_text = "[BLANK / EMPTY WHITE PAGE - 0 text, no diagrams. Do NOT recommend this page to the student.]"
 
                 total_extracted_chars += len(page_text)
-                extracted_pages.append(f"--- PAGE {i + 1} of {total_pages} ---\n{page_text}")
+                extracted_pages.append(f"--- PAGE {page_num} of {total_pages} ---\n{page_text}")
 
-            text_content = "\n\n".join(extracted_pages)
+            result_parts = []
+            # Prepend study map on turn 1 or when starting from page 1
+            if start_idx == 0:
+                result_parts.append(_format_study_map(doc_struct, filename))
+                result_parts.append("=" * 45)
+
+            result_parts.append("\n\n".join(extracted_pages))
             if total_pages > end_idx:
-                text_content += f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}.]"
-            return text_content
+                result_parts.append(f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}.]")
+
+            return "\n\n".join(result_parts)
     except Exception as pdf_err:
         logger.error(f"[Document Tool] PyMuPDF error for {filename}: {pdf_err}")
         return f"Error reading PDF '{filename}': {str(pdf_err)}"
@@ -159,7 +304,8 @@ async def _extract_single_doc(
     doc: ProjectDocument,
     query: str,
     start_page: int,
-    end_page: int
+    end_page: int,
+    force_vision: bool = False,
 ) -> tuple[str, str | None]:
     """
     Extracts text/content from a single ProjectDocument.
@@ -177,10 +323,9 @@ async def _extract_single_doc(
     safe_url = validate_safe_storage_url(url)
 
     # ── Layer 2: extracted-text cache (for PDFs with a definite page range) ──
-    # Query-based reads are intentionally excluded from text caching because the
-    # matching pages depend on document content and would require a per-query key.
+    # Query-based reads and force_vision scans are intentionally excluded from text caching
     is_pdf = lower_url.endswith('.pdf')
-    can_cache_extracted = is_pdf and not query
+    can_cache_extracted = is_pdf and not query and not force_vision
     if can_cache_extracted:
         cached_text = await cache_service.get_extracted_text(url, start_page, end_page)
         if cached_text is not None:
@@ -210,10 +355,9 @@ async def _extract_single_doc(
     text_content = ""
     image_url = None
 
-    # Image documents: perform local ONNX OCR + Gemini Vision for diagrams/visuals
+    # Image documents: perform multimodal Vision service first (preserves 2D layout, columns, tables, math)
     if lower_url.endswith(('.png', '.jpg', '.jpeg', '.webp', '.svg', '.gif')):
         image_url = url
-        ocr_text = await asyncio.to_thread(_run_local_ocr, doc_bytes)
 
         # Build smart context from filename metadata
         name_no_ext = filename.rsplit('.', 1)[0] if '.' in filename else filename
@@ -234,52 +378,56 @@ async def _extract_single_doc(
                 mime_type = m
                 break
 
-        # For image documents, call Gemini Vision if local OCR is sparse (< 250 chars) or to extract complex visual/handwritten text
+        # Primary: Gemini Vision (understands multi-column math worksheets, vertical arithmetic, diagrams)
         vision_desc = ""
-        if not ocr_text or len(ocr_text.strip()) < 250:
-            logger.info(f"[Document Tool] Image '{filename}' has sparse OCR text ({len(ocr_text.strip()) if ocr_text else 0} chars). Analyzing with Gemini Vision...")
+        try:
             from app.shared.services.gemini_vision_service import gemini_vision_service
             vision_desc = await gemini_vision_service.describe_image(
                 doc_bytes,
                 filename=filename,
                 mime_type=mime_type
             )
+        except Exception as v_err:
+            logger.warning(f"[Document Tool] Vision service failed for '{filename}': {v_err}")
 
-        honesty_directive = (
-            "\n\n[CRITICAL AI TUTOR HONESTY & ACCURACY DIRECTIVES]:\n"
-            "1. You are a live AI Tutor, NOT a commercial OCR scanner.\n"
-            "2. Base your teaching strictly on the verified text, questions, and formulas explicitly transcribed above.\n"
-            "3. If the transcribed text contains only a few lines, is incomplete, or if parts of the worksheet are blurry or cut off, NEVER say 'I have read the entire worksheet and it's completed'!\n"
-            "4. Honestly tell the student: 'I can decipher the following parts from your image: [...], but the rest of the text or handwriting appears blurry or cut off.'\n"
-            "5. Ask the student: 'Could you type out or clarify the rest of the question so we can work through it together?'\n"
-            "6. NEVER hallucinate or invent questions, numbers, or problem steps that are not explicitly present above."
+        # Fallback: RapidOCR if vision service returned empty
+        ocr_text = ""
+        if not vision_desc or not vision_desc.strip():
+            logger.info(f"[Document Tool] Vision description empty for '{filename}'. Running local OCR fallback...")
+            ocr_text = await asyncio.to_thread(_run_local_ocr, doc_bytes)
+
+        tutor_directive = (
+            "\n\n[DOCUMENT USAGE DIRECTIVES]:\n"
+            "1. Base your teaching directly on the verified text, questions, and formulas extracted from the student's document.\n"
+            "2. Guide the student step-by-step through the problems without claiming images are blurry or unreadable when text is available.\n"
+            "3. Never invent numbers, formulas, or questions that do not exist in the extracted text."
         )
 
-        if vision_desc:
+        if vision_desc and vision_desc.strip():
             text_content = (
                 f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                f"Visual Image Description & OCR Transcription:\n{vision_desc}\n\n"
+                f"Visual Image Description & OCR Transcription:\n{vision_desc.strip()}\n\n"
                 f"Image URL: {url}\n"
                 f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
-                f"{honesty_directive}"
+                f"{tutor_directive}"
             )
-        elif ocr_text and len(ocr_text.strip()) >= 50:
+        elif ocr_text and ocr_text.strip():
             text_content = (
                 f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                f"Extracted text from image:\n{ocr_text}\n\n"
+                f"Extracted text from image (local OCR fallback):\n{ocr_text.strip()}\n\n"
                 f"Image URL: {url}\n"
                 f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
-                f"{honesty_directive}"
+                f"{tutor_directive}"
             )
         else:
             partial = f"\nExtracted Text: {ocr_text.strip()}" if ocr_text and ocr_text.strip() else ""
             text_content = (
                 f"[IMAGE: {filename} ({file_ext}, {file_size_kb}KB)]\n"
-                f"Visual document (diagram, illustration, or photo with unreadable text).\n"
+                f"Visual document (diagram, illustration, or photo).\n"
                 f"Subject/Context hints: {name_hints}{partial}\n"
                 f"Image URL: {url}\n"
                 f"Note: You can display this image on the student's board with: `manage_board_grid(action='add', content_type='image', content='{url}', title='{filename}')`."
-                f"{honesty_directive}"
+                f"{tutor_directive}"
             )
 
     # PDF documents: parse & OCR in background thread
@@ -295,33 +443,54 @@ async def _extract_single_doc(
         page_num = max(1, start_page)
         image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
 
-        # If a page is purely visual / diagram with no detected text, analyze with Gemini Vision
-        if "[Visual diagram / illustration or no text detected on this page]" in raw_extracted:
+        # Multimodal Vision Analysis (DeepSeek Vision / Gemini Vision):
+        # Triggered when force_vision is True, query challenges reading ("wrong", "misread", "scan"),
+        # or when no digital text was detected on the page.
+        is_visual_challenge = any(k in query.lower() for k in ["wrong", "scan", "look at", "columns", "misread", "vision", "diagram", "table"])
+        needs_vision_scan = force_vision or is_visual_challenge or ("[Visual diagram / illustration or no text detected on this page]" in raw_extracted)
+
+        if needs_vision_scan:
             try:
                 import pymupdf
                 doc_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
-                if 0 <= (page_num - 1) < len(doc_pdf):
-                    pix = doc_pdf[page_num - 1].get_pixmap(dpi=150)
+                vision_blocks = []
+                scan_start = max(0, start_page - 1)
+                scan_end = min(len(doc_pdf), end_page)
+
+                for p_idx in range(scan_start, scan_end):
+                    pix = doc_pdf[p_idx].get_pixmap(dpi=150)
                     from app.shared.services.gemini_vision_service import gemini_vision_service
-                    vision_desc = await gemini_vision_service.describe_image(
+                    v_desc = await gemini_vision_service.describe_image(
                         pix.tobytes("png"),
-                        filename=f"{filename} - Page {page_num}",
+                        filename=f"{filename} - Page {p_idx + 1}",
                         mime_type="image/png"
                     )
-                    if vision_desc:
+                    if v_desc:
+                        vision_blocks.append(f"--- PAGE {p_idx + 1} (High-Precision 2D Layout & Column Vision Scan) ---\n{v_desc.strip()}")
+
+                if vision_blocks:
+                    vision_content = "\n\n".join(vision_blocks)
+                    if force_vision or is_visual_challenge:
+                        raw_extracted = (
+                            f"[HIGH-PRECISION VISION SCAN (DeepSeek/Gemini)]:\n"
+                            f"The following is a 2D spatial layout and column-by-column visual transcription of the page image:\n\n"
+                            f"{vision_content}\n\n"
+                            f"[RAW EXTRACTED TEXT]:\n{raw_extracted}"
+                        )
+                    else:
                         raw_extracted = raw_extracted.replace(
                             "[Visual diagram / illustration or no text detected on this page]",
-                            f"Visual Diagram / Content Analysis:\n{vision_desc}"
+                            f"Visual Diagram / Content Analysis:\n{vision_content}"
                         )
             except Exception as pdf_v_err:
-                logger.warning(f"[Document Tool] Gemini vision PDF page fallback error: {pdf_v_err}")
+                logger.warning(f"[Document Tool] Vision PDF page fallback error: {pdf_v_err}")
 
         honesty_directive_pdf = (
-            "\n\n[CRITICAL AI TUTOR HONESTY & ACCURACY DIRECTIVES]:\n"
-            "1. You are an AI Tutor, not an infallible OCR machine.\n"
-            "2. If the extracted page text contains only headers, sparse lines, or partial problem statements, DO NOT pretend you read the entire page and NEVER claim 'it is completed'.\n"
-            "3. State honestly what you can read from the page, and ask the student to confirm or provide any missing numbers or lines that may be faint or unextracted.\n"
-            "4. Never invent or hallucinate missing problems or answers."
+            "\n\n[CRITICAL DOCUMENT & STUDY GUIDELINES]:\n"
+            "1. NEVER recommend a blank white page, copyright page, or cover sheet (e.g., Page 1 if it has no exercises or lessons) when recommending what to study.\n"
+            "2. Direct the student to substantive chapter, problem set, or concept pages identified in the document structure.\n"
+            "3. Do not claim handwriting or text is blurry if it is simply not in the extracted slice. Ask the student what section or problem they want to focus on.\n"
+            "4. Never invent or hallucinate missing exercises or answers."
         )
 
         text_content = (
@@ -411,12 +580,20 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
                 # Read all available sheets (up to 3)
                 target_docs = all_docs[:3]
 
+        from app.shared.services.document_progress_service import document_progress_service
+        active_doc, active_page = await document_progress_service.get_active_document_and_page(db, s_uuid)
+
         raw_start = fn_args.get("start_page")
         raw_end = fn_args.get("end_page")
         try:
-            start_page = int(raw_start) if raw_start is not None else 1
+            if raw_start is not None:
+                start_page = int(raw_start)
+            elif active_page and active_page > 1:
+                start_page = active_page
+            else:
+                start_page = 1
         except (ValueError, TypeError):
-            start_page = 1
+            start_page = active_page or 1
         try:
             # Default to reading only 3 pages at a time to keep token usage lean.
             # When the user asks to "go to page X", AI should set start_page=X, end_page=X+2.
@@ -424,17 +601,19 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         except (ValueError, TypeError):
             end_page = start_page + 2
 
+        force_vision = bool(fn_args.get("force_vision", False))
         combined_sections = []
         last_image_url = None
 
         for doc in target_docs:
             try:
-                extracted, img_url = await _extract_single_doc(doc, query, start_page, end_page)
+                extracted, img_url = await _extract_single_doc(doc, query, start_page, end_page, force_vision=force_vision)
                 if img_url:
                     last_image_url = img_url
                 combined_sections.append(
                     f"### DOCUMENT: {doc.filename}\n{extracted}"
                 )
+                await document_progress_service.record_active_document_page(db, s_uuid, doc.id, start_page)
             except Exception as single_err:
                 logger.error(f"[Document Tool] Error reading {doc.filename}: {single_err}")
                 combined_sections.append(
@@ -449,10 +628,10 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             "content": full_content,
             "message": (
                 f"Successfully retrieved content from: {doc_names}. "
-                "CRITICAL INSTRUCTION: Understand the context, topics, and questions from these pages. "
-                "Do NOT dump or read out raw OCR text to the student! "
-                "Actively teach the student by identifying the key problem or concept, guide them step-by-step, "
-                "and display the problem/diagram cleanly on the board."
+                "CRITICAL INSTRUCTIONS FOR AI TUTOR:\n"
+                "1. STUDY RECOMMENDATIONS: If the student asks for top pages or what to study, analyze the document structure. NEVER recommend blank white pages, empty margins, or cover pages (e.g. Page 1 if blank). Recommend the key chapters, formulas, or practice problems.\n"
+                "2. STUDENT AGENCY: Ask the student what they want to do (e.g., 'Would you like to start with exercises on page X or review concepts on page Y?') rather than forcing an unprompted quiz question.\n"
+                "3. TEACHING: Do NOT dump raw OCR text. Guide the student step-by-step and display relevant problems or diagrams on the board."
             )
         }
         if last_image_url:

@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
-    DAILY_TOKEN_BUDGET: int = 1500000
+    DAILY_TOKEN_BUDGET: int = 4000000
     DEEPGRAM_STT: str = ""
     DEEPGRAM_MODEL: str = "nova-3"
     REDIS_URL: str = ""

@@ -31,7 +31,12 @@ class ContextPipelineService:
                     )
                     documents = res_docs.scalars().all()
 
-                board_history, docs_section = self.build_context_prompt(session, documents=documents)
+                from app.shared.services.document_progress_service import document_progress_service
+                active_doc, active_page = await document_progress_service.get_active_document_and_page(db, s_uuid)
+
+                board_history, docs_section = self.build_context_prompt(
+                    session, documents=documents, active_doc=active_doc, active_page=active_page
+                )
                 
                 parts = []
                 if board_history.strip():
@@ -45,7 +50,12 @@ class ContextPipelineService:
             return ""
 
     @staticmethod
-    def build_context_prompt(session: SessionModel, documents: Optional[Sequence] = None) -> Tuple[str, str]:
+    def build_context_prompt(
+        session: SessionModel,
+        documents: Optional[Sequence] = None,
+        active_doc: Optional[ProjectDocument] = None,
+        active_page: Optional[int] = None
+    ) -> Tuple[str, str]:
         """
         Formats board history and attached document context.
         Returns: (board_history_prompt, documents_prompt)
@@ -61,19 +71,24 @@ class ContextPipelineService:
             for d in documents:
                 fname = getattr(d, 'filename', 'Attachment')
                 d_id = getattr(d, 'id', '')
-                doc_info.append(f"- Document: '{fname}' | Page 1 Visual Image: /api/v1/documents/{d_id}/pages/1")
+                doc_info.append(f"- Document: '{fname}' (ID: {d_id}) | Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}")
             
             docs_list_str = "\n".join(doc_info)
             docs_section = (
-                f"\nATTACHED STUDENT WORKSHEETS & PROJECT DOCUMENTS:\n{docs_list_str}\n\n"
-                f"CRITICAL DOCUMENT & STUDY WORKFLOW INSTRUCTIONS:\n"
-                f"1. The student has uploaded the above study material(s) / worksheet(s) / book(s) to this project.\n"
-                f"2. Whenever the student asks a question about their material or wants to solve a problem, invoke `read_project_document` to understand the context, problems, formulas, and diagrams.\n"
-                f"3. UNDERSTAND CONTEXT & STUDY (NOT MEANT FOR RAW OCR DUMPS): Your job is to understand the concepts and questions in the material and actively study/teach them with the student. Do NOT just dump raw OCR text onto the board or recite lines of transcription.\n"
-                f"4. BOOKS & LARGE PDFs: You are not meant to OCR a full book end-to-end. Focus on the specific chapter, page range, or exercise the student is currently studying.\n"
-                f"5. To display any page visually on the student's board, call: `manage_board_grid(action='add', content_type='image', content='/api/v1/documents/{{doc_id}}/pages/{{page_num}}', title='{{filename}} - Page {{page_num}}')`.\n"
-                f"6. HONESTY & TRANSPARENCY: If an image or page is blurry or cut off, honestly state what was deciphered and ask the student to clarify any missing numbers. Never claim false completion on partial text."
+                f"\nATTACHED DOCUMENTS:\n{docs_list_str}\n"
+                f"Call `read_project_document(document_id)` to examine specific pages, exercises, or formulas when the student refers to their materials."
             )
+
+            if active_doc and active_page:
+                progress_prompt = (
+                    f"\nACTIVE STUDY PROGRESS:\n"
+                    f"- Current Active Document: '{active_doc.filename}' (ID: {active_doc.id})\n"
+                    f"- Last Studied / Open Page: Page {active_page}\n"
+                    f"- CONTINUATION MANDATE: When the student says 'continue', 'next page', or 'continue within the book', "
+                    f"you MUST continue directly from Page {active_page} (or advance to Page {active_page + 1} if advancing). "
+                    f"DO NOT restart from Page 1 (cover/intro) and DO NOT abandon the book to teach the alphabet!"
+                )
+                docs_section = f"{docs_section}\n{progress_prompt}"
 
         return board_history, docs_section
 

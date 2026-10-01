@@ -36,7 +36,14 @@ class ScopePipelineService:
         curriculum = getattr(project, 'curriculum', None) if project else None
         curriculum_val = getattr(curriculum, 'value', curriculum) if curriculum is not None else None
         
-        scope_text = f"""Subject: {subject_val or 'general'} | Grade Level: {grade_val or 'general'} | Curriculum: {curriculum_val or 'general'}"""
+        grade_str = str(grade_val or "").lower()
+        rigor_note = ""
+        if "university" in grade_str or "institute" in grade_str or "college" in grade_str:
+            rigor_note = "\nACADEMIC LEVEL: UNIVERSITY. Maintain collegiate-level academic depth. NEVER give elementary-school arithmetic or childish word problems (such as buying shirts, counting change, or single-digit multiplication). Frame problems at authentic university standards."
+        elif any(f"grade {i}" in grade_str for i in range(9, 13)) or "high" in grade_str:
+            rigor_note = "\nACADEMIC LEVEL: HIGH SCHOOL. Maintain secondary-school curriculum depth. Do not give elementary arithmetic word problems."
+
+        scope_text = f"Subject: {subject_val or 'general'} | Grade Level: {grade_val or 'general'} | Curriculum: {curriculum_val or 'general'}{rigor_note}"
         return scope_text
 
 scope_pipeline_service = ScopePipelineService()

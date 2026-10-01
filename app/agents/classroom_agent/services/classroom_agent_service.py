@@ -5,6 +5,7 @@ import uuid
 import time
 from typing import AsyncGenerator, Any, cast
 from google.genai import types
+from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.agents.classroom_agent.services.session_archive_service import session_archive_service
@@ -75,14 +76,23 @@ def _extract_system_instruction_text(system_instruction: types.ContentUnion | No
         return "\n".join(parts_text)
     return str(system_instruction)
 
-def _calculate_token_cost(provider: str, input_tokens: int, output_tokens: int) -> float:
-    p = (provider or "").lower()
-    if "deepseek" in p:
-        # DeepSeek pricing: $0.14/1M input ($0.00000014), $0.28/1M output ($0.00000028)
-        return (input_tokens * 0.00000014) + (output_tokens * 0.00000028)
-    else:
-        # Gemini Flash pricing: ~$0.075/1M input ($0.000000075), $0.30/1M output ($0.00000030)
-        return (input_tokens * 0.000000075) + (output_tokens * 0.00000030)
+def _calculate_token_cost(
+    provider: str,
+    input_tokens: int,
+    output_tokens: int,
+    cache_hit_tokens: int = 0,
+    cache_miss_tokens: int = 0,
+    model: str = ""
+) -> float:
+    from app.core.llm.pricing import calculate_llm_cost
+    return calculate_llm_cost(
+        provider=provider,
+        model=model,
+        prompt_tokens=input_tokens,
+        completion_tokens=output_tokens,
+        prompt_cache_hit_tokens=cache_hit_tokens,
+        prompt_cache_miss_tokens=cache_miss_tokens
+    ).cost_usd
 
 def _contents_to_chat_messages(
     system_instruction: types.ContentUnion | None,
@@ -249,7 +259,6 @@ class ClassroomAgentService:
             try:
                 async with AsyncSessionLocal() as local_db:
                     from app.models.session import Session
-                    from sqlalchemy.future import select
                     from datetime import datetime, timezone, timedelta
                     s_uuid = uuid.UUID(session_id)
                     res_sess = await local_db.execute(select(Session).filter(Session.id == s_uuid))
@@ -302,7 +311,6 @@ class ClassroomAgentService:
                 is_right = "RIGHT!" in prompt
                 async with AsyncSessionLocal() as local_db:
                     from app.models.session_memory import SessionMemory
-                    from sqlalchemy.future import select
                     s_uuid = uuid.UUID(session_id)
                     res_mem = await local_db.execute(select(SessionMemory).filter(SessionMemory.session_id == s_uuid))
                     mem = res_mem.scalars().first()
@@ -394,6 +402,8 @@ class ClassroomAgentService:
 
         total_input_tokens = 0
         total_output_tokens = 0
+        total_cache_hit_tokens = 0
+        total_cache_miss_tokens = 0
         tools_called_this_turn = []
         encountered_stream_error = False
 
@@ -436,6 +446,8 @@ class ClassroomAgentService:
                 stream_iter = stream.__aiter__()
                 stream_input_tokens = 0
                 stream_output_tokens = 0
+                stream_cache_hit_tokens = 0
+                stream_cache_miss_tokens = 0
                 last_chunk_time = asyncio.get_event_loop().time()
 
                 while True:
@@ -468,6 +480,10 @@ class ClassroomAgentService:
                             stream_input_tokens = max(stream_input_tokens, chunk.usage.prompt_tokens)
                         if chunk.usage.completion_tokens:
                             stream_output_tokens = max(stream_output_tokens, chunk.usage.completion_tokens)
+                        if chunk.usage.prompt_cache_hit_tokens:
+                            stream_cache_hit_tokens = max(stream_cache_hit_tokens, chunk.usage.prompt_cache_hit_tokens)
+                        if chunk.usage.prompt_cache_miss_tokens:
+                            stream_cache_miss_tokens = max(stream_cache_miss_tokens, chunk.usage.prompt_cache_miss_tokens)
 
                     if chunk.finish_reason is not None:
                         stream_finish_reason = chunk.finish_reason
@@ -510,7 +526,7 @@ class ClassroomAgentService:
                                     intent_extracted = True
 
                         # Tag lookahead: if an open tag (<think, <thought, <section, <question, <topic, <call) is forming, buffer until closed
-                        if (has_unclosed_thinking_tag(stream_text_buffer) or re.search(r'</?(?:section|question|topic|intent|call|think|thought)[^>]*$', stream_text_buffer, re.IGNORECASE)) and len(stream_text_buffer) < 4000:
+                        if (has_unclosed_thinking_tag(stream_text_buffer) or re.search(r'<[\s\u061b;،,.\-_/]*\/?[\s\u061b;،,.\-_]*(?:section|question|topic|intent|call|think|thought)[^>]*$', stream_text_buffer, re.IGNORECASE)) and len(stream_text_buffer) < 4000:
                             continue
 
                         if stream_text_buffer:
@@ -604,6 +620,8 @@ class ClassroomAgentService:
                 
                 total_input_tokens += stream_input_tokens
                 total_output_tokens += stream_output_tokens
+                total_cache_hit_tokens += stream_cache_hit_tokens
+                total_cache_miss_tokens += stream_cache_miss_tokens
             except Exception as stream_err:
                 logger.error(f"❌ [AI Stream Error] session={short_sess}... - {stream_err}")
                 yield format_sse('error', message="The AI service encountered a temporary error.")
@@ -793,6 +811,7 @@ class ClassroomAgentService:
         full_ai_text = "".join(ai_accumulated_text).strip()
         cleaned_ai_text = _sanitize_ai_text(strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text)))
 
+        is_session_flagged = False
         async with AsyncSessionLocal() as local_db:
             await finalize_turn(
                 local_db, 
@@ -801,6 +820,14 @@ class ClassroomAgentService:
                 input_tokens=total_input_tokens, 
                 output_tokens=total_output_tokens
             )
+            try:
+                from app.models.session import Session as SessionModel
+                s_res = await local_db.execute(select(SessionModel).filter(SessionModel.id == uuid.UUID(session_id)))
+                s_obj = s_res.scalars().first()
+                if s_obj and s_obj.is_flagged:
+                    is_session_flagged = True
+            except Exception as f_err:
+                logger.debug(f"[Classroom Agent] Flag check error: {f_err}")
 
         try:
             from app.agents.classroom_agent.services.agent_observability import trace_turn
@@ -817,8 +844,23 @@ class ClassroomAgentService:
 
         turn_duration = asyncio.get_event_loop().time() - turn_start_time
         total_toks = total_input_tokens + total_output_tokens
-        cost_usd = _calculate_token_cost(settings.PRIMARY_LLM_PROVIDER, total_input_tokens, total_output_tokens)
-        logger.info(f"📊 [AI 📈 Turn Complete] session={short_sess} | prompt_type={prompt_type} | input_tokens={total_input_tokens:,} | output_tokens={total_output_tokens:,} | total_tokens={total_toks:,} | est_cost=${cost_usd:.6f} | duration={turn_duration:.2f}s | tools_called={tools_called_this_turn}")
+        from app.core.llm.pricing import calculate_llm_cost
+        cost_breakdown = calculate_llm_cost(
+            provider=settings.PRIMARY_LLM_PROVIDER,
+            model=getattr(settings, "DEEPSEEK_MODEL", ""),
+            prompt_tokens=total_input_tokens,
+            completion_tokens=total_output_tokens,
+            prompt_cache_hit_tokens=total_cache_hit_tokens,
+            prompt_cache_miss_tokens=total_cache_miss_tokens
+        )
+        cost_usd = cost_breakdown.cost_usd
+        logger.info(
+            f"📊 [AI 📈 Turn Complete] session={short_sess} | prompt_type={prompt_type} | "
+            f"tier={cost_breakdown.tier} | peak={cost_breakdown.is_peak} | "
+            f"input_tokens={total_input_tokens:,} (cache_hit={cost_breakdown.cache_hit_tokens:,}, cache_miss={cost_breakdown.cache_miss_tokens:,}, hit_ratio={cost_breakdown.cache_hit_ratio*100:.1f}%) | "
+            f"output_tokens={total_output_tokens:,} | total_tokens={total_toks:,} | "
+            f"est_cost=${cost_usd:.6f} | duration={turn_duration:.2f}s | tools_called={tools_called_this_turn}"
+        )
 
         # Signal pipeline end and turn complete
         if not active_question_emitted:
@@ -829,5 +871,8 @@ class ClassroomAgentService:
 
         yield format_sse('agent_pipeline_log', step='pipeline_end')
         yield format_sse('turn_complete', turn_id=turn_id)
+
+        if is_session_flagged:
+            yield format_sse('error', message='Session limit reached ($0.50 of data used). Session paused for fair usage review.')
 
 classroom_agent_service = ClassroomAgentService()

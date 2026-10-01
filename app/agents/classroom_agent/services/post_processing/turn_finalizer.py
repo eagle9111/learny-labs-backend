@@ -43,6 +43,10 @@ async def finalize_turn(
 
                 from app.shared.services.token_budget_service import token_budget_service
                 await token_budget_service.record_tokens(db, session_obj.user_id, input_tokens, output_tokens)
+
+                # Check if session data limit has been reached (50¢ threshold via DeepSeek rates)
+                from app.shared.services.fair_usage_service import fair_usage_service
+                await fair_usage_service.check_fair_usage(db, session_obj)
         except Exception as e:
             logger.error(f"[Turn Finalizer] Error updating tokens: {e}")
 

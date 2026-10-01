@@ -19,6 +19,7 @@ class ProjectDocument(Base):
     filename: Mapped[str] = mapped_column(String, nullable=False)
     file_path: Mapped[str] = mapped_column(String, nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    last_page_read: Mapped[Optional[int]] = mapped_column(Integer, default=1, nullable=True)
 
     project: Mapped[Optional["Project"]] = relationship("Project", back_populates="documents")
     user: Mapped["User"] = relationship("User", back_populates="documents", passive_deletes=True)

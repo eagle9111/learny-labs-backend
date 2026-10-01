@@ -95,7 +95,7 @@ async def generate_user_input_study_instruction(db: AsyncSession | None, session
                     )
                 elif accuracy > 85.0 and q_total >= 2:
                     instructions.append(
-                        f"DIFFICULTY: ADVANCED ({round(accuracy)}% quiz accuracy). Increase depth, Socratic questions, harder quizzes."
+                        f"DIFFICULTY: ADVANCED ({round(accuracy)}% quiz accuracy). Increase depth and Socratic questioning."
                     )
 
         # Session custom instructions (unique per-session)
