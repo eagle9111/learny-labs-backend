@@ -21,13 +21,13 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Add document page tracking columns to session_memories and project_documents."""
-    op.add_column('session_memories', sa.Column('current_document_id', postgresql.UUID(as_uuid=True), nullable=True))
-    op.add_column('session_memories', sa.Column('current_page', sa.Integer(), nullable=True, server_default='1'))
-    op.add_column('project_documents', sa.Column('last_page_read', sa.Integer(), nullable=True, server_default='1'))
+    op.execute("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS current_document_id UUID;")
+    op.execute("ALTER TABLE session_memories ADD COLUMN IF NOT EXISTS current_page INTEGER DEFAULT 1;")
+    op.execute("ALTER TABLE project_documents ADD COLUMN IF NOT EXISTS last_page_read INTEGER DEFAULT 1;")
 
 
 def downgrade() -> None:
     """Remove document page tracking columns."""
-    op.drop_column('project_documents', 'last_page_read')
-    op.drop_column('session_memories', 'current_page')
-    op.drop_column('session_memories', 'current_document_id')
+    op.execute("ALTER TABLE project_documents DROP COLUMN IF EXISTS last_page_read;")
+    op.execute("ALTER TABLE session_memories DROP COLUMN IF EXISTS current_page;")
+    op.execute("ALTER TABLE session_memories DROP COLUMN IF EXISTS current_document_id;")
