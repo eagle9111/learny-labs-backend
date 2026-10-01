@@ -209,7 +209,8 @@ class DeepSeekProvider(BaseLLMProvider):
         else:
             payload["thinking"] = {"type": "enabled"}
 
-        async with httpx.AsyncClient(timeout=120.0) as client:
+        http_timeout = httpx.Timeout(timeout=15.0, connect=5.0)
+        async with httpx.AsyncClient(timeout=http_timeout) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
                 error_body = resp.text

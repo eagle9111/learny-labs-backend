@@ -145,7 +145,7 @@ class LLMService:
 
                     # Guard against primary provider hanging on initial connection or TTFT.
                     # DeepSeek or other cloud APIs may stall under load without erroring.
-                    FIRST_CHUNK_TIMEOUT = 7.0
+                    FIRST_CHUNK_TIMEOUT = 3
                     try:
                         first_chunk = await asyncio.wait_for(
                             anext(stream_iter),

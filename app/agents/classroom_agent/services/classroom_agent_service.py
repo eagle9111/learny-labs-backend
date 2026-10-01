@@ -442,7 +442,7 @@ class ClassroomAgentService:
                 yield format_sse('agent_pipeline_log', step='thinking')
 
                 TOTAL_STREAM_TIMEOUT_SECONDS = 90
-                HEARTBEAT_INTERVAL_SECONDS = 5.0
+                HEARTBEAT_INTERVAL_SECONDS = 2.5
                 stream_iter = stream.__aiter__()
                 stream_input_tokens = 0
                 stream_output_tokens = 0
