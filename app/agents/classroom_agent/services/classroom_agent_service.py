@@ -449,8 +449,9 @@ class ClassroomAgentService:
                 stream_cache_hit_tokens = 0
                 stream_cache_miss_tokens = 0
                 last_chunk_time = asyncio.get_event_loop().time()
-                async def _get_next_chunk():
+                async def _get_next_chunk() -> Any:
                     return await anext(stream_iter)
+
 
                 next_chunk_task: asyncio.Task | None = None
 
@@ -792,7 +793,53 @@ class ClassroomAgentService:
                 )
             )
 
+        # Auto-Board Sync Failsafe:
+        # If the LLM talked without invoking manage_board_grid, but either the student asked to advance/show a page,
+        # or the AI verbally referenced advancing/turning to a page, automatically update the blackboard!
+        if not tools_called_this_turn and not is_system_event and session_id:
+            try:
+                spoken_text = "".join(ai_accumulated_text).lower()
+                user_prompt_lower = (prompt or "").lower()
+                advance_signals = [
+                    "next", "continue", "move on", "proceed", "what's next", "done",
+                    "التالي", "استمر", "الصفحة التالية", "ابدأ", "اعرض", "show me",
+                    "let's proceed", "let's move", "go to", "advance",
+                    "completed", "finished", "you've completed", "we've finished", "you completed",
+                    "انتهينا", "اكملنا", "لننتقل", "ننتقل"
+                ]
+                user_wants_advance = any(sig in user_prompt_lower for sig in advance_signals)
+                ai_advances = any(sig in spoken_text for sig in [
+                    "next page", "let's turn", "let's look at page", "let's examine page",
+                    "moving to page", "advancing to page", "turning to page",
+                    "الصفحة التالية", "لننتقل", "ننتقل إلى",
+                    # Detect when AI says "you've completed the analysis" style phrases (triggers page flip)
+                    "completed the analysis", "completed this section", "completed this page",
+                    "finished this section", "finished this page", "done with this page",
+                    "انتهينا من", "أكملنا", "أنهينا تحليل"
+                ])
+                page_match = re.search(r'(?:page|صفحة|p\.)\s*(\d+)', spoken_text)
+
+                if user_wants_advance or ai_advances or page_match:
+                    async with AsyncSessionLocal() as local_db:
+                        from app.shared.services.document_progress_service import document_progress_service
+                        active_doc, active_page = await document_progress_service.get_active_document_and_page(local_db, uuid.UUID(session_id))
+                        if active_doc:
+                            target_page = int(page_match.group(1)) if page_match else ((active_page or 1) + 1)
+                            img_content = f"/api/v1/documents/{active_doc.id}/pages/{target_page}"
+                            board_res, board_sse = await route_tool_call(
+                                "manage_board_grid",
+                                {"action": "add", "content_type": "image", "content": img_content},
+                                local_db,
+                                session_id
+                            )
+                            for chunk in board_sse:
+                                yield chunk
+                            logger.info(f"🔄 [Auto-Board Sync] Auto-advanced blackboard to Page {target_page} for doc '{active_doc.filename}'")
+            except Exception as sync_err:
+                logger.warning(f"[Auto-Board Sync] Failed: {sync_err}")
+
         # Failsafe: If AI generated 0 text (e.g. model stopped prematurely or after tool call), emit a friendly response
+
         # NOTE: Fallback text is NOT added to ai_accumulated_text to avoid poisoning the transcript DB history,
         # which would cause the model to mirror the fallback in future turns.
         # Failsafe: If AI generated 0 text (e.g. model stopped prematurely or after tool call), emit a friendly localized response

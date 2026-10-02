@@ -1,3 +1,4 @@
+import os
 import asyncio
 import logging
 import time
@@ -199,19 +200,47 @@ async def delete_document(
 @limiter.limit("120/minute")
 async def get_document_page_image(
     request: Request,
-    document_id: UUID,
+    document_id: str,
     page_number: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """Renders and streams a specific PDF page as a high-resolution PNG image."""
-    result = await db.execute(select(ProjectDocument).filter(
-        ProjectDocument.id == document_id,
-        ProjectDocument.user_id == current_user.id
-    ))
-    doc = result.scalars().first()
+    clean_id = (document_id or "").strip()
+    parsed_uuid: Optional[UUID] = None
+    try:
+        parsed_uuid = UUID(clean_id)
+    except Exception:
+        parsed_uuid = None
+
+    doc: Optional[ProjectDocument] = None
+    if parsed_uuid:
+        result = await db.execute(select(ProjectDocument).filter(
+            ProjectDocument.id == parsed_uuid,
+            ProjectDocument.user_id == current_user.id
+        ))
+        doc = result.scalars().first()
+
+    # Resilient fallback: auto-heal truncated/hallucinated UUIDs (e.g. LLM dropped a char)
+    if not doc and len(clean_id) >= 8:
+        from sqlalchemy import cast as sql_cast, String
+        prefix = clean_id[:8]
+        result = await db.execute(select(ProjectDocument).filter(
+            ProjectDocument.user_id == current_user.id,
+            sql_cast(ProjectDocument.id, String).ilike(f"{prefix}%")
+        ))
+        candidates = result.scalars().all()
+        if len(candidates) == 1:
+            doc = candidates[0]
+            logger.info(f"[DocumentsAPI] Auto-healed document_id '{clean_id}' -> '{doc.id}'")
+        elif len(candidates) > 1:
+            # Pick the candidate sharing the longest common prefix
+            doc = max(candidates, key=lambda c: len(os.path.commonprefix([str(c.id).lower(), clean_id.lower()])))
+            logger.info(f"[DocumentsAPI] Auto-healed document_id '{clean_id}' -> '{doc.id}'")
+
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found or unauthorized")
+
 
     url = str(doc.file_path)
     try:

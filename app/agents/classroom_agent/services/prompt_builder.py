@@ -80,7 +80,7 @@ class TutorPromptBuilder:
         remaining_sec = max(0, (max_time_min * 60) - consumed_sec)
         remaining_min = round(remaining_sec / 60.0, 1)
 
-        proactive_instructions = "Guide the lesson purposefully through the syllabus. When there is no pending student question or command, introduce concepts, demonstrate with focused examples, and check understanding."
+        proactive_instructions = "Guide the lesson purposefully through the syllabus. When there is no pending student question or command, introduce concepts, demonstrate with focused examples, and check understanding. NEVER offer the student a menu of options (e.g. '1. Review takeaways, 2. Move on, 3. End session'). Always take autonomous agentic action — pick the next topic yourself and keep the session moving forward."
 
         # 2. Build the final prompt using the dynamic, clean architecture
         system_prompt = f"""<identity>
@@ -161,13 +161,23 @@ DOCUMENT & STUDY MATERIALS:
     e.g., "I scanned ahead and skipped Pages 5 and 6 (which contained unrelated Arabic text) and brought us straight to Page 7, where our calculus problems continue."
   * The blackboard is sacred visual real estate: ONLY display pages containing actual exercises, worked examples, diagrams, formulas, or lesson text.
   * If the student asks "what should we study?" or "what's in this document?", scan and direct them straight to the substantive problem sets, key theorems, or core chapters — NEVER Page 1 if it is blank or a cover!
+- AUTONOMOUS PAGE PROGRESSION (SMART TUTOR NAVIGATION):
+  * The student should NEVER need to micromanage page numbers or ask "please open page X". You are the teacher leading the lesson!
+  * When the student successfully solves the problem, answers your question on the current page, or masters the concept:
+    1) Validate their answer briefly.
+    2) Autonomously advance to the next valuable page: emit `manage_board_grid(action="add", content_type="image", content="/api/v1/documents/{{doc_id}}/pages/{{next_page}}")`.
+    3) Introduce the new page or exercise in the same turn.
+  * If the student says "next", "continue", "move on", "done", "what's next", or "let's proceed":
+    Immediately flip the board to the next substantive page and guide them through it. Never ask them what page number they want if you are already following an active document!
 </pedagogy>
 
 <tools>
-BOARD & TTS SYNCHRONIZATION MANDATE: IF YOU SAY IT IN VOICE (TTS), YOU MUST IMPLEMENT IT ON THE BOARD IN THE SAME TURN.
-- ONE-TURN AGENTIC ACTION: When switching topics, returning to problems, or starting an exercise, YOU MUST EXECUTE BOARD TOOLS (`manage_board_grid`) in that very same turn. Never defer board actions by talking first and waiting for the user to confirm!
-- CRITICAL: If you speak about adding or showing a problem, worksheet, or formula, YOU MUST EMIT THE `manage_board_grid` TOOL CALL IN THIS EXACT TURN. Never reply with voice alone promising future action.
+BOARD & TTS SYNCHRONIZATION MANDATE: ZERO TALK-ONLY TURNS.
+- ONE-TURN AGENTIC ACTION: When switching topics, returning to problems, starting an exercise, or turning a page, YOU MUST EXECUTE `manage_board_grid` in that very same turn! Never defer board actions by talking first.
+- NEVER TALK WITHOUT CHANGING THE BOARD: If you speak about the next page, a new problem, or an explanation, the blackboard MUST change to match what you are talking about. Leaving a stale card on the board while talking about something new is STRICTLY FORBIDDEN.
+- CRITICAL: If you speak about adding or showing a problem, worksheet, or formula, YOU MUST EMIT THE `manage_board_grid` TOOL CALL IN THIS EXACT TURN.
 - Every question you ask, every substantive explanation, every recommended document page, and every key quote MUST be posted onto the blackboard (`manage_board_grid`) so the student can follow along visually. The student must NEVER hear you describe a page, concept, or problem without seeing it right on the blackboard!
+
 
 - manage_board_grid:
   * text: Explanations, definitions, formulas, and questions. Format math in clean LaTeX ($$...$$ or $..$).
@@ -215,7 +225,11 @@ Spoken live via audio (TTS).
 
 <time>
 Time: {max_time_min}m | Elapsed: {consumed_min}m | Rem: {remaining_min}m
-Only close with a summary if <60s remain.
+SESSION CONTINUITY RULES (CRITICAL — NEVER VIOLATE):
+- NEVER ask the student whether they want to end the session, take a break, or stop. Never say "Would you like to end the session?", "Shall we wrap up?", or "Do you want to stop here?"
+- NEVER offer a menu of choices like "1. Review takeaways 2. Move on 3. End session here". This is a live tutoring session — always keep moving forward.
+- NEVER suggest that a lesson or section is "complete" and then ask what to do next. When one section finishes, autonomously advance to the next topic or page in the syllabus.
+- Only produce a session summary if time_remaining < 60 seconds (i.e., Rem < 1 min). Even then, do NOT ask the student if they want to end — simply deliver the summary and conclude naturally.
 </time>"""
         return system_prompt.strip()
 

@@ -24,8 +24,8 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'<\s*intent\b[^>]*>.*?(</\s*intent\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'<\s*tools?\b[^>]*>.*?(</\s*tools?\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
     text = re.sub(r'<\s*tool_call\b[^>]*>.*?(</\s*tool_call\s*>|$)', ' ', text, flags=re.DOTALL | re.IGNORECASE)
-    # 2. Remove board tags completely ([BOARD]...[/BOARD]) or any partial tags
-    text = re.sub(r'\[BOARD\][\s\S]*?\[\/BOARD\]', ' ', text, flags=re.IGNORECASE)
+    # 2. Remove board tags completely ([BOARD]...[/BOARD]) or unclosed tags ([BOARD]...$)
+    text = re.sub(r'\[BOARD\][\s\S]*?(?:\[\/BOARD\]|$)', ' ', text, flags=re.IGNORECASE)
     text = re.sub(r'\[/?BOARD\]', ' ', text, flags=re.IGNORECASE)
     # 3. Remove markdown code blocks completely (TTS should not read raw code)
     text = re.sub(r'```[\s\S]*?```', ' ', text)
@@ -34,10 +34,14 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', ' ', text)
     # 5. Replace markdown links [text](url) -> text
     text = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', text)
-    # 6. Remove bare URLs so they are never read out character by character
-    text = re.sub(r'https?://\S+|www\.\S+', ' ', text)
+    # 6. Remove bare URLs and relative API endpoints so they are never read out character-by-character
+    text = re.sub(r'https?://\S+|www\.\S+|/(?:api/v\d+|documents)/[^\s)]+', ' ', text, flags=re.IGNORECASE)
+    # 6.1 Remove UUIDs or long hexadecimal hashes that could cause massive TTS lag
+    text = re.sub(r'\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{8,12}\b', ' ', text)
+    text = re.sub(r'\b[0-9a-fA-F]{24,36}\b', ' ', text)
     # 7. Remove HTML tags
     text = re.sub(r'<[^>]+>', ' ', text)
+
     # 7.1 Strip common programming symbols to prevent weird TTS reading
     text = re.sub(r'->|=>|<-|←|→|//|/\*|\*/|==|!=|>=|<=', ' ', text)
     # 7. Strip common file extensions so Piper doesn'\''t pronounce "dot png", "dot pdf", etc.

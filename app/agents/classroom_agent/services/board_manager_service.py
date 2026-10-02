@@ -79,21 +79,65 @@ class BoardManagerService:
         if page_bounds_match:
             try:
                 from app.models.project_document import ProjectDocument
-                doc_uuid = uuid.UUID(page_bounds_match.group(1))
-                doc_obj = await db.get(ProjectDocument, doc_uuid)
+                raw_doc_id = page_bounds_match.group(1).strip()
+                doc_obj = None
+                try:
+                    doc_uuid = uuid.UUID(raw_doc_id)
+                    doc_obj = await db.get(ProjectDocument, doc_uuid)
+                except Exception:
+                    pass
+
+                # Resilient fallback: auto-repair truncated/mistyped UUID from LLM output
+                if not doc_obj and len(raw_doc_id) >= 8:
+                    from sqlalchemy import cast as sql_cast, String
+                    prefix = raw_doc_id[:8]
+                    res = await db.execute(select(ProjectDocument).filter(
+                        sql_cast(ProjectDocument.id, String).ilike(f"{prefix}%")
+                    ))
+                    candidates = res.scalars().all()
+                    if candidates:
+                        doc_obj = candidates[0]
+                        # Replace the broken UUID in the content string with the real UUID
+                        content = content.replace(raw_doc_id, str(doc_obj.id))
+                        logger.info(f"[BoardManager] Auto-healed corrupted doc UUID '{raw_doc_id}' -> '{doc_obj.id}'")
+
                 if doc_obj:
+                    req_p = int(page_bounds_match.group(2))
                     range_match = re.search(r'pages?[-_ ]*(\d+)[-_ ]*(\d+)', doc_obj.filename, re.IGNORECASE)
                     if range_match:
                         max_p = int(range_match.group(2))
-                        req_p = int(page_bounds_match.group(2))
                         if req_p > max_p:
                             logger.warning(
                                 f"[BoardManager] Requested page {req_p} exceeds max page {max_p} "
                                 f"for '{doc_obj.filename}'. Clamping board content to page {max_p}."
                             )
                             content = re.sub(r'/pages/\d+', f'/pages/{max_p}', content)
+                            req_p = max_p
+
+                    # Blank Page Guard: Never show empty white pages on the blackboard
+                    if str(doc_obj.file_path).lower().endswith('.pdf'):
+                        try:
+                            from app.api.v1.routes.documents import _fetch_cached_doc_bytes
+                            from app.shared.tools.document_tool import _analyze_pdf_structure
+                            import fitz
+                            doc_bytes = await _fetch_cached_doc_bytes(str(doc_obj.file_path))
+                            doc_pdf = fitz.open(stream=doc_bytes, filetype="pdf")
+                            struct = _analyze_pdf_structure(doc_pdf)
+                            blank_pages = struct.get("blank_pages", [])
+                            valuable_pages = struct.get("valuable_pages", [])
+                            first_val = struct.get("first_valuable_page", 1)
+                            if req_p in blank_pages:
+                                target_p = first_val if req_p < first_val else next((p for p in valuable_pages if p > req_p), req_p)
+                                logger.warning(
+                                    f"[BoardManager] Requested page {req_p} is a blank white page! "
+                                    f"Auto-advancing board item to valuable page {target_p}."
+                                )
+                                content = re.sub(r'/pages/\d+', f'/pages/{target_p}', content)
+                        except Exception as se:
+                            logger.debug(f"[BoardManager] Page blank-check skipped: {se}")
             except Exception as pe:
                 logger.error(f"[BoardManager] Failed to validate page bounds: {pe}")
+
 
         # 1. Deduplication Guard:
         # Check image URL patterns (including relative /api/v1/documents/.../pages/...)

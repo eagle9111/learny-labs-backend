@@ -173,12 +173,14 @@ class DocumentOrchestratorService:
                     doc_lines.append(
                         f"- [{fmt} | Subject: {subj}] '{fname}' (ID: {d_id})\n"
                         f"  * Available Page Range: Page {p_start} to Page {p_end}.\n"
-                        f"  * Page Image URL: /api/v1/documents/{d_id}/pages/{{page_num}}"
+                        f"  * Page Image URL: /api/v1/documents/{d_id}/pages/{{page_num}}\n"
+                        f"  * NOTE: Never display blank or empty front-matter pages (e.g. Page 1 if blank). Only display pages that contain actual content."
                     )
                 else:
                     doc_lines.append(
                         f"- [{fmt} | Subject: {subj}] '{fname}' (ID: {d_id}) | Page Image URL: /api/v1/documents/{d_id}/pages/{{page_num}}"
                     )
+
 
             docs_list_str = "\n".join(doc_lines)
 
@@ -188,7 +190,9 @@ class DocumentOrchestratorService:
                     f"\nACTIVE DOCUMENT FOR THIS SESSION:\n"
                     f"- Current Active File: '{active_doc.filename}' (ID: {active_doc.id})\n"
                     f"- Last Open Page: Page {active_page}\n"
+                    f"- Next Page to Advance to: Page {active_page + 1}\n"
                 )
+
 
             multi_doc_guideline = (
                 "\nCRITICAL MULTI-DOCUMENT DISCIPLINE:\n"
