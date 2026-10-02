@@ -26,8 +26,14 @@ class Settings(BaseSettings):
     DEEPSEEK_MODEL: str = "deepseek-flash"
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DEEPSEEK_ENABLE_THINKING: bool = False
-    PRIMARY_LLM_PROVIDER: str = "deepseek"
-    FALLBACK_LLM_PROVIDER: str = "gemini"
+    QWEN_API_KEY: str = ""
+    QWEN_MODEL: str = "qwen3.7-flash"
+    QWEN_BASE_URL: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    QWEN_ENABLE_THINKING: bool = False
+    QWEN_VISION_MODEL: str = "qwen-vl-plus"
+    PRIMARY_LLM_PROVIDER: str = "qwen"
+    FALLBACK_LLM_PROVIDER: str = "deepseek"
+    FALLBACK_LLM_PROVIDERS: str = "deepseek,gemini"
     BRAVE_SEARCH_API_KEY: str = ""
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
@@ -74,6 +80,12 @@ class Settings(BaseSettings):
     @property
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
+
+    @property
+    def fallback_llm_providers_list(self) -> list[str]:
+        raw = self.FALLBACK_LLM_PROVIDERS or self.FALLBACK_LLM_PROVIDER or "deepseek,gemini"
+        providers = [p.strip().lower() for p in raw.split(",") if p.strip()]
+        return providers if providers else ["deepseek", "gemini"]
 
     model_config = SettingsConfigDict(
         env_file=".env",

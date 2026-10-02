@@ -30,6 +30,7 @@ async def finalize_turn(
     """
     Saves the full AI response, tracks tokens, and triggers the background memory summarizer if needed.
     """
+    budget_info = None
     if db and session_id:
         try:
             s_uuid = uuid.UUID(session_id)
@@ -42,9 +43,21 @@ async def finalize_turn(
                 await db.commit()
 
                 from app.shared.services.token_budget_service import token_budget_service
-                await token_budget_service.record_tokens(db, session_obj.user_id, input_tokens, output_tokens)
+                usage = await token_budget_service.record_tokens(db, session_obj.user_id, input_tokens, output_tokens)
+                if usage:
+                    env_budget = token_budget_service.get_daily_budget()
+                    daily_budget = max(env_budget, int(getattr(usage, "daily_budget", 0)))
+                    used = int(getattr(usage, "used_tokens", 0))
+                    is_allowed = used < daily_budget
+                    percentage = min(100.0, round((used / daily_budget * 100.0), 1)) if daily_budget > 0 else 0.0
+                    budget_info = {
+                        "used_tokens": used,
+                        "daily_budget": daily_budget,
+                        "percentage": percentage,
+                        "is_locked": not is_allowed
+                    }
 
-                # Check if session data limit has been reached (50¢ threshold via DeepSeek rates)
+                # Check if session data limit has been reached (50¢ threshold via Qwen rates)
                 from app.shared.services.fair_usage_service import fair_usage_service
                 await fair_usage_service.check_fair_usage(db, session_obj)
         except Exception as e:
@@ -85,3 +98,5 @@ async def finalize_turn(
                 asyncio.create_task(_run_bounded_bg_task(generate_report_bg()))
         except Exception as m_err:
             logger.error(f"[ClassroomAgentService] Background task failed in turn_finalizer: {m_err}")
+
+    return budget_info

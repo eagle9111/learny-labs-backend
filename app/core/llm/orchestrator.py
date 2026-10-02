@@ -13,6 +13,7 @@ from app.core.llm.schemas import (
 )
 from app.core.llm.providers.deepseek_provider import DeepSeekProvider
 from app.core.llm.providers.gemini_provider import GeminiProvider
+from app.core.llm.providers.qwen_provider import QwenProvider
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +21,13 @@ class LLMService:
     """
     Centralized LLM Orchestrator & Helper.
     Manages primary and fallback LLM providers dynamically loaded from .env.
-    Supports seamless fallback from DeepSeek to Gemini Flash or any configured fallback.
+    Supports multi-tier fallback chains (e.g. Qwen -> DeepSeek -> Gemini).
     """
 
     def __init__(self):
         self._providers: Dict[str, BaseLLMProvider] = {}
         # Register default built-in providers
+        self.register_provider(LLMProvider.QWEN.value, QwenProvider())
         self.register_provider(LLMProvider.DEEPSEEK.value, DeepSeekProvider())
         self.register_provider(LLMProvider.GEMINI.value, GeminiProvider())
 
@@ -42,13 +44,71 @@ class LLMService:
         """
         return self._providers.get(name.lower().strip())
 
+    def _normalize_provider_entry(self, raw_name: Optional[str]) -> tuple[str, Optional[str]]:
+        """
+        Normalizes a provider string like 'qwen', 'qwen3.7-max', 'deepseek', 'gemini'
+        into (provider_key, optional_model).
+        """
+        if not raw_name:
+            return (LLMProvider.QWEN.value, None)
+        cleaned = raw_name.lower().strip()
+        if cleaned.startswith("qwen"):
+            model = None if cleaned == "qwen" else raw_name.strip()
+            return (LLMProvider.QWEN.value, model)
+        if cleaned.startswith("deepseek"):
+            model = None if cleaned == "deepseek" else raw_name.strip()
+            return (LLMProvider.DEEPSEEK.value, model)
+        if cleaned.startswith("gemini"):
+            model = None if cleaned == "gemini" else raw_name.strip()
+            return (LLMProvider.GEMINI.value, model)
+        return (cleaned, None)
+
+    def _get_provider_chain(
+        self,
+        provider_override: Optional[str] = None,
+        model_override: Optional[str] = None
+    ) -> List[tuple[str, Optional[str], BaseLLMProvider]]:
+        """
+        Builds the ordered list of (provider_name, model, provider_instance) to attempt.
+        Primary comes first, followed by fallbacks configured in .env (e.g. deepseek, gemini).
+        """
+        settings = get_settings()
+        chain: List[tuple[str, Optional[str], BaseLLMProvider]] = []
+        seen_providers: set[str] = set()
+
+        # 1. Resolve Primary
+        primary_raw = provider_override or settings.PRIMARY_LLM_PROVIDER or LLMProvider.QWEN.value
+        p_name, p_model = self._normalize_provider_entry(primary_raw)
+        effective_p_model = model_override or p_model
+        p_prov = self.get_provider(p_name)
+        if p_prov:
+            chain.append((p_name, effective_p_model, p_prov))
+            seen_providers.add(p_name)
+
+        # 2. Resolve Fallbacks (e.g. ['deepseek', 'gemini'])
+        for fb_raw in settings.fallback_llm_providers_list:
+            fb_name, fb_model = self._normalize_provider_entry(fb_raw)
+            if fb_name not in seen_providers:
+                fb_prov = self.get_provider(fb_name)
+                if fb_prov:
+                    chain.append((fb_name, fb_model, fb_prov))
+                    seen_providers.add(fb_name)
+
+        return chain
+
     def _get_primary_provider_name(self) -> str:
         settings = get_settings()
-        return (settings.PRIMARY_LLM_PROVIDER or LLMProvider.DEEPSEEK.value).lower().strip()
+        raw = settings.PRIMARY_LLM_PROVIDER or LLMProvider.QWEN.value
+        name, _ = self._normalize_provider_entry(raw)
+        return name
 
     def _get_fallback_provider_name(self) -> str:
         settings = get_settings()
-        return (settings.FALLBACK_LLM_PROVIDER or LLMProvider.GEMINI.value).lower().strip()
+        fallbacks = settings.fallback_llm_providers_list
+        if fallbacks:
+            name, _ = self._normalize_provider_entry(fallbacks[0])
+            return name
+        return LLMProvider.DEEPSEEK.value
 
     async def generate_chat(
         self,
@@ -61,55 +121,39 @@ class LLMService:
         response_format: Optional[Dict[str, str]] = None,
     ) -> LLMResponse:
         """
-        Generates a chat completion using the primary provider, falling back to the secondary provider on error.
+        Generates a chat completion using the provider chain with automatic fallback across providers.
         """
-        primary_name = provider or self._get_primary_provider_name()
-        fallback_name = self._get_fallback_provider_name()
-        primary_prov = self.get_provider(primary_name)
-        fallback_prov = self.get_provider(fallback_name)
+        chain = self._get_provider_chain(provider_override=provider, model_override=model)
+        if not chain:
+            raise RuntimeError("No LLM providers are registered or available.")
 
-        if not primary_prov and not fallback_prov:
-            raise RuntimeError(f"Neither primary provider '{primary_name}' nor fallback '{fallback_name}' are registered.")
-
-        # Attempt primary provider with retry for transient errors
-        if primary_prov:
+        last_err: Optional[Exception] = None
+        for i, (prov_name, prov_model, prov_inst) in enumerate(chain):
             max_attempts = 2
+            next_name = chain[i + 1][0] if i + 1 < len(chain) else "none"
             for attempt in range(max_attempts):
                 try:
-                    return await primary_prov.generate_chat(
+                    return await prov_inst.generate_chat(
                         messages=messages,
-                        model=model,
+                        model=prov_model,
                         temperature=temperature,
                         max_tokens=max_tokens,
                         tools=tools,
                         response_format=response_format,
                     )
-                except Exception as primary_err:
-                    err_s = str(primary_err)
+                except Exception as err:
+                    last_err = err
+                    err_s = str(err)
                     is_transient = any(c in err_s for c in ["429", "500", "502", "503", "UNAVAILABLE"])
                     if is_transient and attempt < max_attempts - 1:
-                        logger.warning(f"[LLM] {primary_name} transient error ({primary_err}), retrying in 1s...")
+                        logger.warning(f"[LLM] {prov_name} transient error ({err}), retrying in 1s...")
                         await asyncio.sleep(1.0)
                         continue
-                    logger.warning(f"[LLM] {primary_name} failed ({primary_err}). Falling back to {fallback_name}.")
+                    if i + 1 < len(chain):
+                        logger.warning(f"[LLM] {prov_name} failed ({err}). Falling back to {next_name}.")
                     break
 
-        # Attempt fallback provider
-        if fallback_prov and fallback_prov != primary_prov:
-            try:
-                return await fallback_prov.generate_chat(
-                    messages=messages,
-                    model=None,  # Use fallback's default model from .env (e.g. GEMINI_MODEL)
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
-                    response_format=response_format,
-                )
-            except Exception as fallback_err:
-                logger.error(f"[LLM] Fallback {fallback_name} failed: {fallback_err}")
-                raise fallback_err
-
-        raise RuntimeError(f"Primary provider '{primary_name}' failed and no fallback provider succeeded.")
+        raise RuntimeError(f"All providers in chain {[c[0] for c in chain]} failed. Last error: {last_err}")
 
     async def stream_chat(
         self,
@@ -121,38 +165,41 @@ class LLMService:
         tools: Optional[List[ToolDefinition]] = None,
     ) -> AsyncGenerator[LLMStreamChunk, None]:
         """
-        Streams a chat completion using the primary provider with automatic fallback on initial stream error.
+        Streams a chat completion using the provider chain with automatic fallback on initial stream error.
         """
-        primary_name = provider or self._get_primary_provider_name()
-        fallback_name = self._get_fallback_provider_name()
-        primary_prov = self.get_provider(primary_name)
-        fallback_prov = self.get_provider(fallback_name)
+        chain = self._get_provider_chain(provider_override=provider, model_override=model)
+        if not chain:
+            raise RuntimeError("No LLM providers are registered or available.")
 
         has_yielded = False
-        primary_failed = False
+        last_err: Optional[Exception] = None
 
-        if primary_prov:
+        for i, (prov_name, prov_model, prov_inst) in enumerate(chain):
             max_attempts = 2
+            next_name = chain[i + 1][0] if i + 1 < len(chain) else "none"
+            prov_failed = False
+
+            if i > 0:
+                logger.info(f"🔄 [LLM Fallback Triggered] Switching stream to fallback provider: {prov_name}")
+
             for attempt in range(max_attempts):
                 try:
-                    stream_iter = primary_prov.stream_chat(
+                    stream_iter = prov_inst.stream_chat(
                         messages=messages,
-                        model=model,
+                        model=prov_model,
                         temperature=temperature,
                         max_tokens=max_tokens,
                         tools=tools,
                     ).__aiter__()
 
-                    # Guard against primary provider hanging on initial connection or TTFT.
-                    # DeepSeek or other cloud APIs may stall under load without erroring.
-                    FIRST_CHUNK_TIMEOUT = 3
+                    FIRST_CHUNK_TIMEOUT = 5
                     try:
                         first_chunk = await asyncio.wait_for(
                             anext(stream_iter),
                             timeout=FIRST_CHUNK_TIMEOUT,
                         )
                     except (asyncio.TimeoutError, TimeoutError):
-                        raise TimeoutError(f"{primary_name} timed out after {FIRST_CHUNK_TIMEOUT}s waiting for first stream chunk")
+                        raise TimeoutError(f"{prov_name} timed out after {FIRST_CHUNK_TIMEOUT}s waiting for first stream chunk")
 
                     if first_chunk.text or first_chunk.tool_calls:
                         has_yielded = True
@@ -165,40 +212,31 @@ class LLMService:
 
                     if has_yielded:
                         return
-                    logger.warning(f"[LLM] Stream {primary_name} produced 0 text and 0 tools. Falling back to {fallback_name}.")
-                    primary_failed = True
+
+                    logger.warning(f"[LLM] Stream {prov_name} produced 0 text and 0 tools. Falling back to {next_name}.")
+                    prov_failed = True
                     break
-                except Exception as primary_err:
+                except Exception as err:
+                    last_err = err
                     if has_yielded:
                         # Mid-stream failure: partial text already sent, can't replay with fallback
-                        logger.error(f"[LLM] {primary_name} failed mid-stream ({primary_err}). Partial text already sent.")
-                        raise primary_err
-                    err_s = str(primary_err)
+                        logger.error(f"[LLM] {prov_name} failed mid-stream ({err}). Partial text already sent.")
+                        raise err
+                    err_s = str(err)
                     is_transient = any(c in err_s for c in ["429", "500", "502", "503", "UNAVAILABLE"])
                     if is_transient and attempt < max_attempts - 1:
-                        logger.warning(f"[LLM] Stream {primary_name} transient error ({primary_err}), retrying in 1s...")
+                        logger.warning(f"[LLM] Stream {prov_name} transient error ({err}), retrying in 1s...")
                         await asyncio.sleep(1.0)
                         continue
-                    primary_failed = True
-                    logger.warning(f"[LLM] Stream {primary_name} failed or timed out ({primary_err}). Falling back to {fallback_name}.")
+                    prov_failed = True
+                    if i + 1 < len(chain):
+                        logger.warning(f"[LLM] Stream {prov_name} failed or timed out ({err}). Falling back to {next_name}.")
                     break
 
-        if (primary_failed or not primary_prov) and fallback_prov and fallback_prov != primary_prov:
-            try:
-                logger.info(f"🔄 [LLM Fallback Triggered] Switching stream to fallback provider: {fallback_name}")
-                stream_iter = fallback_prov.stream_chat(
-                    messages=messages,
-                    model=None,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
-                )
-                async for chunk in stream_iter:
-                    yield chunk
+            if not prov_failed and has_yielded:
                 return
-            except Exception as fallback_err:
-                logger.error(f"[LLM] Fallback {fallback_name} stream failed: {fallback_err}")
-                raise fallback_err
+
+        raise RuntimeError(f"All streaming providers in chain {[c[0] for c in chain]} failed. Last error: {last_err}")
 
     async def generate_json(
         self,
@@ -209,46 +247,37 @@ class LLMService:
         max_tokens: Optional[int] = None,
     ) -> Dict[str, Any]:
         """
-        Generates and parses a JSON response using primary provider with automatic fallback.
+        Generates and parses a JSON response using the provider chain with automatic fallback across providers.
         """
-        primary_name = provider or self._get_primary_provider_name()
-        fallback_name = self._get_fallback_provider_name()
-        primary_prov = self.get_provider(primary_name)
-        fallback_prov = self.get_provider(fallback_name)
+        chain = self._get_provider_chain(provider_override=provider, model_override=model)
+        if not chain:
+            raise RuntimeError("No LLM providers are registered or available.")
 
-        if primary_prov:
+        last_err: Optional[Exception] = None
+        for i, (prov_name, prov_model, prov_inst) in enumerate(chain):
             max_attempts = 2
+            next_name = chain[i + 1][0] if i + 1 < len(chain) else "none"
             for attempt in range(max_attempts):
                 try:
-                    return await primary_prov.generate_json(
+                    return await prov_inst.generate_json(
                         messages=messages,
-                        model=model,
+                        model=prov_model,
                         temperature=temperature,
                         max_tokens=max_tokens,
                     )
-                except Exception as primary_err:
-                    err_s = str(primary_err)
+                except Exception as err:
+                    last_err = err
+                    err_s = str(err)
                     is_transient = any(c in err_s for c in ["429", "500", "502", "503", "UNAVAILABLE"])
                     if is_transient and attempt < max_attempts - 1:
-                        logger.warning(f"[LLM] JSON {primary_name} transient error ({primary_err}), retrying in 1s...")
+                        logger.warning(f"[LLM] JSON {prov_name} transient error ({err}), retrying in 1s...")
                         await asyncio.sleep(1.0)
                         continue
-                    logger.warning(f"[LLM] JSON {primary_name} failed ({primary_err}). Falling back to {fallback_name}.")
+                    if i + 1 < len(chain):
+                        logger.warning(f"[LLM] JSON {prov_name} failed ({err}). Falling back to {next_name}.")
                     break
 
-        if fallback_prov and fallback_prov != primary_prov:
-            try:
-                return await fallback_prov.generate_json(
-                    messages=messages,
-                    model=None,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
-            except Exception as fallback_err:
-                logger.error(f"[LLM] Fallback {fallback_name} JSON failed: {fallback_err}")
-                raise fallback_err
-
-        raise RuntimeError("Failed to generate JSON with both primary and fallback providers.")
+        raise RuntimeError(f"All JSON providers in chain {[c[0] for c in chain]} failed. Last error: {last_err}")
 
     async def generate_text(
         self,

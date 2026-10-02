@@ -30,11 +30,17 @@ logger = logging.getLogger(__name__)
 MAX_TURNS_PER_WINDOW = 15          # turns allowed in the sliding window
 WINDOW_SECONDS = 60               # sliding window duration in seconds
 
-# DeepSeek V3 current pricing in USD
-DEEPSEEK_INPUT_COST_PER_M = 0.14   # $0.14 per 1M input tokens
-DEEPSEEK_OUTPUT_COST_PER_M = 0.28  # $0.28 per 1M output tokens
-DEEPSEEK_INPUT_COST_PER_TOKEN = DEEPSEEK_INPUT_COST_PER_M / 1_000_000
-DEEPSEEK_OUTPUT_COST_PER_TOKEN = DEEPSEEK_OUTPUT_COST_PER_M / 1_000_000
+# Qwen 3.7 Flash current pricing in USD
+QWEN_FLASH_INPUT_COST_PER_M = 0.10   # $0.10 per 1M input tokens
+QWEN_FLASH_OUTPUT_COST_PER_M = 0.40  # $0.40 per 1M output tokens
+QWEN_FLASH_INPUT_COST_PER_TOKEN = QWEN_FLASH_INPUT_COST_PER_M / 1_000_000
+QWEN_FLASH_OUTPUT_COST_PER_TOKEN = QWEN_FLASH_OUTPUT_COST_PER_M / 1_000_000
+
+# Backward-compatibility aliases
+DEEPSEEK_INPUT_COST_PER_M = QWEN_FLASH_INPUT_COST_PER_M
+DEEPSEEK_OUTPUT_COST_PER_M = QWEN_FLASH_OUTPUT_COST_PER_M
+DEEPSEEK_INPUT_COST_PER_TOKEN = QWEN_FLASH_INPUT_COST_PER_TOKEN
+DEEPSEEK_OUTPUT_COST_PER_TOKEN = QWEN_FLASH_OUTPUT_COST_PER_TOKEN
 
 # 50 cents ($0.50) standard compute budget per session when far from completion
 SESSION_COST_LIMIT_USD = 0.50
@@ -45,16 +51,13 @@ NEAR_END_REMAINING_RATIO = 0.15
 EXTREME_TOKEN_LIFETIME = 2_500_000  # Backward-compatibility alias for token count cap reference
 
 
-def calculate_deepseek_cost(input_tokens: int, output_tokens: int) -> float:
-    """Calculates session dollar cost using DeepSeek pricing, peak hours, and model tier."""
-    from app.core.llm.pricing import calculate_llm_cost
-    settings = get_settings()
-    return calculate_llm_cost(
-        provider="deepseek",
-        model=getattr(settings, "DEEPSEEK_MODEL", "deepseek-chat"),
-        prompt_tokens=input_tokens,
-        completion_tokens=output_tokens
-    ).cost_usd
+def calculate_qwen_flash_cost(input_tokens: int, output_tokens: int) -> float:
+    """Calculates session dollar cost using baseline Qwen 3.7 Flash token rates ($0.10/1M in, $0.40/1M out)."""
+    return (input_tokens * QWEN_FLASH_INPUT_COST_PER_TOKEN) + (output_tokens * QWEN_FLASH_OUTPUT_COST_PER_TOKEN)
+
+
+# Backward-compatibility alias
+calculate_deepseek_cost = calculate_qwen_flash_cost
 
 
 class FairUsageService:
@@ -121,14 +124,14 @@ class FairUsageService:
             )
 
         # ── Rule 2: Session Cost Limit (50¢ Standard Cap / 52¢ Near-End Grace Cap) ──
-        # Calculate input and output token consumption based on current DeepSeek pricing ($0.14/1M in, $0.28/1M out).
+        # Calculate input and output token consumption based on current Qwen 3.7 Flash pricing ($0.10/1M in, $0.40/1M out).
         input_tokens = int(getattr(session, "input_tokens", 0) or 0)
         output_tokens = int(getattr(session, "output_tokens", 0) or 0)
-        session_cost_usd = calculate_deepseek_cost(input_tokens, output_tokens)
+        session_cost_usd = calculate_qwen_flash_cost(input_tokens, output_tokens)
 
-        # Convert any admin token allowance addon into USD equivalent (blended ~$0.21/M)
+        # Convert any admin token allowance addon into USD equivalent (blended ~$0.25/M)
         addon_tokens = int(getattr(session, "token_allowance_addon", 0) or 0)
-        addon_cost_usd = addon_tokens * ((DEEPSEEK_INPUT_COST_PER_TOKEN + DEEPSEEK_OUTPUT_COST_PER_TOKEN) / 2)
+        addon_cost_usd = addon_tokens * ((QWEN_FLASH_INPUT_COST_PER_TOKEN + QWEN_FLASH_OUTPUT_COST_PER_TOKEN) / 2)
 
         # Check if session is near completion (<= 2 minutes remaining or <= 15% time left):
         time_consumed = float(getattr(session, "time_consumed_minutes", 0.0) or 0.0)
@@ -145,7 +148,7 @@ class FairUsageService:
             return await self._flag_session(
                 db, session, SessionFlagReason.EXTREME_TOKEN_LIFETIME,
                 f"Session cost limit reached while {status_desc}: ${session_cost_usd:.4f} >= ${allowed_cost_usd:.2f} "
-                f"({input_tokens:,} in @ ${DEEPSEEK_INPUT_COST_PER_M}/1M, {output_tokens:,} out @ ${DEEPSEEK_OUTPUT_COST_PER_M}/1M)"
+                f"({input_tokens:,} in @ ${QWEN_FLASH_INPUT_COST_PER_M}/1M, {output_tokens:,} out @ ${QWEN_FLASH_OUTPUT_COST_PER_M}/1M)"
             )
 
         return (True, None)

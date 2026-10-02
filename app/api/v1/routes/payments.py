@@ -1,6 +1,6 @@
 import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, Header, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Header, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.connection import get_db
 from app.models.user import User
@@ -40,10 +40,20 @@ def _get_client_ip(request: Request) -> Optional[str]:
     if forwarded:
         return forwarded.split(",")[0].strip()
     return request.client.host if request.client else None
-
-
-
-
+def _verify_whish_callback_ip(request: Request) -> None:
+    """
+    Validates that the callback originated from a known Whish source IP.
+    Blocks unauthenticated abuse of the public callback endpoints.
+    """
+    from app.core.config import get_settings
+    client_ip = _get_client_ip(request)
+    allowed = get_settings().whish_callback_allowed_ips
+    if client_ip not in allowed:
+        import logging
+        logging.getLogger("learny.payments").warning(
+            f"[Whish Callback] Rejected request from unauthorized IP: {client_ip}"
+        )
+        raise HTTPException(status_code=403, detail="Callback source IP not authorized.")
 
 
 @router.post(

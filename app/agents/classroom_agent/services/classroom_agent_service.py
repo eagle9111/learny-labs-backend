@@ -364,10 +364,10 @@ class ClassroomAgentService:
             else:
                 contents[-1].parts[-1].text = (contents[-1].parts[-1].text or "") + reminder
 
-        # When tools are enabled or when using a reasoning provider like DeepSeek, ensure token budget allows complete payloads.
-        # DeepSeek counts reasoning tokens towards max_tokens, so 2048/600 can starve completion or tool calls.
-        is_deepseek = (settings.PRIMARY_LLM_PROVIDER or "").lower() == "deepseek"
-        if is_deepseek:
+        # When tools are enabled or when using a reasoning provider like Qwen or DeepSeek, ensure token budget allows complete payloads.
+        primary_lower = (settings.PRIMARY_LLM_PROVIDER or "").lower()
+        is_reasoning_provider = primary_lower.startswith("qwen") or primary_lower.startswith("deepseek")
+        if is_reasoning_provider:
             effective_max_tokens = 8192 if tools else max(max_output_tokens, 4096)
         else:
             effective_max_tokens = max(max_output_tokens, 2048) if tools else max_output_tokens
@@ -654,7 +654,9 @@ class ClassroomAgentService:
                 and not function_calls_to_run
             )
             if _is_broken:
-                target_boost = 8192 if is_deepseek else 2048
+                primary_prov = (settings.PRIMARY_LLM_PROVIDER or "").lower()
+                is_high_capacity = primary_prov.startswith("qwen") or primary_prov.startswith("deepseek")
+                target_boost = 8192 if is_high_capacity else 2048
                 if (config.max_output_tokens or 0) < target_boost and config.tools is not None:
                     logger.warning(f"[ClassroomAgentService] {_fr_str} with 0 text/tools (tokens={config.max_output_tokens}) — boosting max_output_tokens to {target_boost} (iteration {tool_iterations})")
                     config = types.GenerateContentConfig(
@@ -764,9 +766,19 @@ class ClassroomAgentService:
                     "Do NOT repeat your greeting or check question. Conclude this turn immediately without repeating yourself.]"
                 )
             else:
-                tool_prompt = (
-                    "[Tool execution complete. Speak directly to the student now with your concise spoken insight and 1 focused check question.]"
-                )
+                last_call = function_calls_to_run[-1] if function_calls_to_run else None
+                last_action = last_call.args.get("action") if (last_call and last_call.name == "manage_board_grid") else None
+                if last_action == "clear":
+                    tool_prompt = (
+                        "[Blackboard has been cleared. The blackboard is now EMPTY. "
+                        "You MUST now immediately invoke manage_board_grid(action='add', content_type='text', content=...) to render the active problem/concept card on the board! "
+                        "Do NOT speak or conclude until the problem card has been posted to the board.]"
+                    )
+                else:
+                    tool_prompt = (
+                        "[Tool execution complete. The content is now visible on the student's blackboard. "
+                        "Speak directly to the student now with 1-2 concise conversational sentences. Do NOT recite raw formulas or equations aloud.]"
+                    )
 
             tool_responses.append(
                 types.Part.from_text(text=tool_prompt)
@@ -824,15 +836,18 @@ class ClassroomAgentService:
         full_ai_text = "".join(ai_accumulated_text).strip()
         cleaned_ai_text = _sanitize_ai_text(strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text)))
 
+        budget_info = None
         is_session_flagged = False
         async with AsyncSessionLocal() as local_db:
-            await finalize_turn(
+            budget_res = await finalize_turn(
                 local_db, 
                 session_id, 
                 [cleaned_ai_text] if cleaned_ai_text else ai_accumulated_text, 
                 input_tokens=total_input_tokens, 
                 output_tokens=total_output_tokens
             )
+            if isinstance(budget_res, dict):
+                budget_info = budget_res
             try:
                 from app.models.session import Session as SessionModel
                 s_res = await local_db.execute(select(SessionModel).filter(SessionModel.id == uuid.UUID(session_id)))
@@ -858,9 +873,11 @@ class ClassroomAgentService:
         turn_duration = asyncio.get_event_loop().time() - turn_start_time
         total_toks = total_input_tokens + total_output_tokens
         from app.core.llm.pricing import calculate_llm_cost
+        primary_prov = (settings.PRIMARY_LLM_PROVIDER or "").lower()
+        active_model = getattr(settings, "QWEN_MODEL", "") if primary_prov.startswith("qwen") else getattr(settings, "DEEPSEEK_MODEL", "")
         cost_breakdown = calculate_llm_cost(
             provider=settings.PRIMARY_LLM_PROVIDER,
-            model=getattr(settings, "DEEPSEEK_MODEL", ""),
+            model=active_model,
             prompt_tokens=total_input_tokens,
             completion_tokens=total_output_tokens,
             prompt_cache_hit_tokens=total_cache_hit_tokens,
@@ -883,7 +900,10 @@ class ClassroomAgentService:
                 yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
 
         yield format_sse('agent_pipeline_log', step='pipeline_end')
-        yield format_sse('turn_complete', turn_id=turn_id)
+        if budget_info:
+            yield format_sse('turn_complete', turn_id=turn_id, budget=budget_info)
+        else:
+            yield format_sse('turn_complete', turn_id=turn_id)
 
         if is_session_flagged:
             yield format_sse('error', message='Session limit reached ($0.50 of data used). Session paused for fair usage review.')

@@ -19,7 +19,7 @@ async def summarize_session_memory(session_id: UUID, transcripts: list[dict]) ->
     return
 
   settings = get_settings()
-  if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
+  if not settings.QWEN_API_KEY and not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
     return
 
   try:
@@ -88,11 +88,18 @@ Output strictly raw valid JSON with no markdown code blocks or additional text."
 
       if isinstance(data, dict):
 
-        topics_mastered = data.get("topics_mastered", "")
-        topics_pending = data.get("topics_pending", "")
-        unresolved_misc = data.get("unresolved_misconceptions", "")
-        summary_text = data.get("summary", "")
-        advance_plan = data.get("advance_lesson_plan", False)
+        def _to_text(val):
+          if val is None:
+            return ""
+          if isinstance(val, (list, tuple)):
+            return ", ".join(str(x) for x in val if x is not None)
+          return str(val)
+
+        topics_mastered = _to_text(data.get("topics_mastered", ""))
+        topics_pending = _to_text(data.get("topics_pending", ""))
+        unresolved_misc = _to_text(data.get("unresolved_misconceptions", ""))
+        summary_text = _to_text(data.get("summary", ""))
+        advance_plan = bool(data.get("advance_lesson_plan", False))
         last_page = data.get("last_studied_page")
 
         # Save to database

@@ -581,6 +581,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         if not all_docs:
             return {"status": "error", "message": "No attached worksheets or documents found in this project."}, []
 
+        from app.shared.services.document_progress_service import document_progress_service
+        from app.shared.services.document_orchestrator_service import document_orchestrator
+
+        active_doc, active_page = await document_progress_service.get_active_document_and_page(db, s_uuid)
+
         # Target documents selection
         target_docs: List[ProjectDocument] = []
         if raw_filename:
@@ -596,11 +601,19 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             if len(all_docs) == 1:
                 target_docs = [all_docs[0]]
             else:
-                # Read all available sheets (up to 3)
-                target_docs = all_docs[:3]
-
-        from app.shared.services.document_progress_service import document_progress_service
-        active_doc, active_page = await document_progress_service.get_active_document_and_page(db, s_uuid)
+                # Use Smart Document Orchestrator to match intent
+                matched = document_orchestrator.match_document_to_intent(
+                    all_docs,
+                    user_message=query or raw_filename,
+                    active_doc=active_doc
+                )
+                if matched:
+                    target_docs = [matched]
+                elif active_doc:
+                    target_docs = [active_doc]
+                else:
+                    # Select the single best matching or first, never concatenate multiple unrelated documents
+                    target_docs = [all_docs[0]]
 
         raw_start = fn_args.get("start_page")
         raw_end = fn_args.get("end_page")

@@ -62,9 +62,9 @@ async def test_fair_usage_burst_detection(mock_session, mock_db):
 @pytest.mark.asyncio
 async def test_fair_usage_near_end_grace_allowance(mock_session, mock_db):
     service = FairUsageService()
-    # 1.8M in ($0.252) + 0.92M out ($0.2576) = $0.5096 (~$0.51)
-    mock_session.input_tokens = 1_800_000
-    mock_session.output_tokens = 920_000
+    # 2.7M in ($0.27) + 0.6M out ($0.24) = $0.51 (Qwen 3.7 Flash @ $0.10/1M in, $0.40/1M out)
+    mock_session.input_tokens = 2_700_000
+    mock_session.output_tokens = 600_000
     mock_session.max_time_minutes = 15.0
 
     # Case A: Near completion (14.0m consumed, 1.0m remaining <= 2.0m) -> Grace up to $0.52 applies -> NOT BANNED!
@@ -85,10 +85,10 @@ async def test_fair_usage_near_end_grace_allowance(mock_session, mock_db):
 @pytest.mark.asyncio
 async def test_fair_usage_extreme_tokens(mock_session, mock_db):
     service = FairUsageService()
-    # 2M in ($0.28) + 1M out ($0.28) = $0.56 > both $0.50 and $0.52 thresholds
-    mock_session.input_tokens = 2_000_000
-    mock_session.output_tokens = 1_000_000
-    mock_session.time_consumed_minutes = 14.0  # Even near end, $0.56 exceeds $0.52 grace limit
+    # 3M in ($0.30) + 0.7M out ($0.28) = $0.58 > both $0.50 and $0.52 thresholds
+    mock_session.input_tokens = 3_000_000
+    mock_session.output_tokens = 700_000
+    mock_session.time_consumed_minutes = 14.0  # Even near end, $0.58 exceeds $0.52 grace limit
     mock_session.max_time_minutes = 15.0
 
     allowed, reason = await service.check_fair_usage(mock_db, mock_session)

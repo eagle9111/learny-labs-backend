@@ -89,17 +89,24 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             return {"status": "error", "message": "No action available to redo"}, sse_chunks
         return {"status": "error", "message": "DB session required for redo"}, sse_chunks
 
-    elif action == "add":
+    elif action in ["add", "replace"]:
         raw_content = fn_args.get("content", "")
         raw_content_type = fn_args.get("content_type", "text")
         priority = fn_args.get("priority", "medium")
+        clear_prev = (action == "replace") or bool(fn_args.get("clear_previous", False))
 
         if not raw_content:
-            return {"status": "error", "message": "content required for add action"}, sse_chunks
+            return {"status": "error", "message": "content required for add/replace action"}, sse_chunks
 
         content_type, content = normalize_board_content(raw_content_type, raw_content)
 
         if db and session_id:
+            if clear_prev:
+                cleared_items = await board_manager_service.clear_board(db, session_id)
+                for item in cleared_items:
+                    sse_chunks.append(format_sse('board_grid_update', action='remove', id=item["id"]))
+                sse_chunks.append(format_sse('board_grid_update', action='clear'))
+
             result, evicted_ids = await board_manager_service.add_item(db, session_id, content, content_type, priority)
             if result.get("status") == "duplicate":
                 return {"status": "ignored", "result": "Item ignored, duplicate content already on board."}, sse_chunks
@@ -111,9 +118,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             added_item = result["item"]
             sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"]))
             await session_archive_service.save_classroom_board_note(db, session_id, added_item["content"])
-            return {"status": "success", "result": f"Added item to board with ID {added_item['id']}"}, sse_chunks
+            return {"status": "success", "result": f"Added item to board with ID {added_item['id']}" + (" (board wiped)" if clear_prev else "")}, sse_chunks
         
         # Fallback if no DB
+        if clear_prev:
+            sse_chunks.append(format_sse('board_grid_update', action='clear'))
         sse_chunks.append(format_sse('board_grid_update', action='add', content=content, content_type=content_type, priority=priority))
         return {"status": "success", "result": "Added to board (no DB)"}, sse_chunks
 

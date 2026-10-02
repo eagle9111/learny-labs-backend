@@ -1,12 +1,10 @@
 from enum import Enum
 
 class LLMProvider(str, Enum):
+    QWEN = "qwen"
     DEEPSEEK = "deepseek"
     GEMINI = "gemini"
-    OPENAI = "openai"
-    ANTHROPIC = "anthropic"
-    GROQ = "groq"
-    OLLAMA = "ollama"
+    
 
 class LLMRole(str, Enum):
     SYSTEM = "system"

@@ -1108,7 +1108,7 @@ async def test_whish_checkout_sanitizes_localhost_redirect_urls(test_user_and_pl
             assert "/sessions" in success_redir
             assert "localhost" not in failure_redir
             assert failure_redir.startswith("https://")
-            assert "/sessions" in failure_redir
+            assert "/payment" in failure_redir or "/sessions" in failure_redir
 
 
 

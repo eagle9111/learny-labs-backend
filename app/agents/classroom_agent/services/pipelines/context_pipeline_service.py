@@ -35,11 +35,47 @@ class ContextPipelineService:
                 from app.shared.services.document_progress_service import document_progress_service
                 active_doc, active_page = await document_progress_service.get_active_document_and_page(db, s_uuid)
 
+                # Fetch real active board items currently visible on student screen
+                from app.models.active_board_item import ActiveBoardItem
+                res_board = await db.execute(
+                    select(ActiveBoardItem)
+                    .filter(ActiveBoardItem.session_id == s_uuid, ActiveBoardItem.status == "visible")
+                    .order_by(ActiveBoardItem.created_at.asc())
+                )
+                visible_items = res_board.scalars().all()
+
+                board_lines = []
+                for item in visible_items:
+                    content_str = str(item.content or "").strip()
+                    if item.content_type == "image":
+                        m = re.search(r'/api/v1/documents/([a-f0-9\-]+)/pages/(\d+)', content_str, re.IGNORECASE)
+                        if m:
+                            board_lines.append(f"- ID:{item.id}|image|Document Page {m.group(2)} ({content_str})")
+                        else:
+                            board_lines.append(f"- ID:{item.id}|image|{content_str}")
+                    elif item.content_type == "json_quiz":
+                        try:
+                            import json
+                            q_data = json.loads(content_str)
+                            q_text = str(q_data.get("question", ""))[:80]
+                            board_lines.append(f"- ID:{item.id}|json_quiz|Q: {q_text}")
+                        except Exception:
+                            board_lines.append(f"- ID:{item.id}|json_quiz|{content_str[:80]}")
+                    elif len(content_str) > 120:
+                        board_lines.append(f"- ID:{item.id}|{item.content_type}|{content_str[:120]}...")
+                    else:
+                        board_lines.append(f"- ID:{item.id}|{item.content_type}|{content_str}")
+
+                if board_lines:
+                    board_ctx = f"<current_blackboard>\nVISIBLE CARDS ON SCREEN (Total {len(board_lines)}):\n" + "\n".join(board_lines) + "\n(To clean stale or unrelated cards: call manage_board_grid(action='clear') or action='remove', item_id='<ID>')\n</current_blackboard>"
+                else:
+                    board_ctx = "<current_blackboard>\nBLACKBOARD IS EMPTY (0 cards on screen). You must post problem/lesson cards using manage_board_grid(action='add', ...).\n</current_blackboard>"
+
                 board_history, docs_section = self.build_context_prompt(
                     session, documents=documents, active_doc=active_doc, active_page=active_page
                 )
                 
-                parts = []
+                parts = [board_ctx]
                 if board_history.strip():
                     parts.append(board_history.strip())
                 if docs_section.strip():
@@ -58,52 +94,16 @@ class ContextPipelineService:
         active_page: Optional[int] = None
     ) -> Tuple[str, str]:
         """
-        Formats board history and attached document context.
+        Formats board history and attached document context using DocumentOrchestratorService.
         Returns: (board_history_prompt, documents_prompt)
         """
-        board_history = ""
-        if hasattr(session, 'board_notes') and session.board_notes:
-            notes_list = [f"Note #{n.note_index}: {n.content}" for n in session.board_notes[-5:]]
-            board_history = "\nPREVIOUS BOARD NOTES:\n" + "\n".join(notes_list)
-
-        docs_section = ""
-        if documents and len(documents) > 0:
-            doc_info = []
-            for d in documents:
-                fname = getattr(d, 'filename', 'Attachment')
-                d_id = getattr(d, 'id', '')
-                
-                # Check for explicit page range in filename (e.g., "..._40_pages-1-20.pdf")
-                range_match = re.search(r'pages?[-_ ]*(\d+)[-_ ]*(\d+)', fname, re.IGNORECASE)
-                if range_match:
-                    p_start, p_end = range_match.group(1), range_match.group(2)
-                    doc_info.append(
-                        f"- Document: '{fname}' (ID: {d_id})\n"
-                        f"  * Available Page Range: Page {p_start} to Page {p_end} (Total {p_end} pages).\n"
-                        f"  * CRITICAL: Do NOT attempt to display or read pages beyond Page {p_end}. The final page of this document is Page {p_end}.\n"
-                        f"  * Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}"
-                    )
-                else:
-                    doc_info.append(f"- Document: '{fname}' (ID: {d_id}) | Page Images: /api/v1/documents/{d_id}/pages/{{page_num}}")
-            
-            docs_list_str = "\n".join(doc_info)
-            docs_section = (
-                f"\nATTACHED DOCUMENTS:\n{docs_list_str}\n"
-                f"Call `read_project_document(document_id)` to examine specific pages, exercises, or formulas when the student refers to their materials. "
-                f"Always verify page numbers against the available page count before displaying them on the board."
-            )
-
-            if active_doc and active_page:
-                progress_prompt = (
-                    f"\nACTIVE STUDY PROGRESS:\n"
-                    f"- Current Active Document: '{active_doc.filename}' (ID: {active_doc.id})\n"
-                    f"- Last Studied / Open Page: Page {active_page}\n"
-                    f"- CONTINUATION MANDATE: When the student says 'continue', 'next page', or 'continue within the book', "
-                    f"you MUST continue directly from Page {active_page} (or advance to Page {active_page + 1} if advancing). "
-                    f"DO NOT restart from Page 1 (cover/intro) and DO NOT abandon the book to teach the alphabet!"
-                )
-                docs_section = f"{docs_section}\n{progress_prompt}"
-
-        return board_history, docs_section
+        from app.shared.services.document_orchestrator_service import document_orchestrator
+        doc_list = list(documents) if documents else []
+        return document_orchestrator.build_orchestrated_context(
+            session=session,
+            documents=doc_list,
+            active_doc=active_doc,
+            active_page=active_page
+        )
 
 context_pipeline_service = ContextPipelineService()

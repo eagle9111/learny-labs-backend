@@ -10,15 +10,15 @@ def get_read_document_tool() -> types.FunctionDeclaration:
             "set start_page to that page number and end_page to start_page+2. "
             "When the student asks to continue (e.g. 'continue', 'next page', 'continue within the book'), "
             "leave start_page empty or set it to current_page+1 to advance seamlessly. DO NOT restart from Page 1! "
-            "Always display the page image on the board after reading using manage_board_grid with content_type='image'. "
-            "If filename is omitted, it automatically reads across all available project documents."
+            "Display the page image on the board using manage_board_grid with content_type='image' ONLY IF the document strictly matches the subject and exercise currently under discussion. "
+            "When multiple documents are attached, always pass the specific filename to read the relevant document."
         ),
         parameters=types.Schema(
             type=types.Type.OBJECT,
             properties={
                 "filename": types.Schema(
                     type=types.Type.STRING,
-                    description="Optional filename from attached documents. If not specified or unsure, leave empty to read/search all project documents."
+                    description="The specific filename from attached documents (e.g. 'math_worksheet.png'). In multi-document projects, ALWAYS provide the filename matching the active subject to prevent mixing unrelated files."
                 ),
                 "start_page": types.Schema(
                     type=types.Type.INTEGER,

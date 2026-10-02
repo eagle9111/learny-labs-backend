@@ -9,11 +9,11 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
             properties={
                 "action": types.Schema(
                   type=types.Type.STRING,
-                  description="'add','remove','hide','restore','undo','redo','clear'."
+                  description="'add', 'replace' (atomically wipes the board and displays the new card in one step), 'remove', 'hide', 'restore', 'undo', 'redo', 'clear'."
                 ),
                 "content": types.Schema(
                   type=types.Type.STRING,
-                  description="Content for 'add': pure Mermaid code for 'mermaid_diagram', strict JSON object string for 'json_table'/'json_chart'/'json_quiz', or LaTeX/Markdown for 'text'."
+                  description="Content for 'add' or 'replace': LaTeX/Markdown for 'text' (e.g. math exercises/formulas), image URL for 'image', pure Mermaid for 'mermaid_diagram', or JSON string for 'json_table'/'json_chart'/'json_quiz'."
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,

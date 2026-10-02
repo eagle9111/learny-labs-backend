@@ -82,11 +82,14 @@ class DocumentProgressService:
                     select(ProjectDocument).filter(ProjectDocument.project_id == sess.project_id)
                 )
                 docs = res_docs.scalars().all()
+                if len(docs) == 1:
+                    d = docs[0]
+                    return d, (d.last_page_read or 1)
                 for d in docs:
                     if d.last_page_read and d.last_page_read > 1:
                         return d, d.last_page_read
-                if docs:
-                    return docs[0], 1
+                # When multiple documents exist in project and none opened yet, return None
+                return None, None
 
         except Exception as e:
             logger.error(f"[DocumentProgressService] Error fetching active document/page: {e}")

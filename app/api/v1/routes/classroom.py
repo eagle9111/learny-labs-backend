@@ -38,11 +38,11 @@ async def stream_classroom_chat_interaction(
 ):
     logger.info(f"📨 [Classroom /chat] session={session_id[:8]}... user={current_user.id} prompt='{chat_data.message[:70]}'")
     settings = get_settings()
-    if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
-        logger.error(f"[Classroom /chat] ❌ Missing LLM API keys: Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY configured.")
+    if not settings.QWEN_API_KEY and not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
+        logger.error(f"[Classroom /chat] ❌ Missing LLM API keys: No QWEN_API_KEY, DEEPSEEK_API_KEY, or GEMINI_API_KEY configured.")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY is configured in backend .env file"
+            detail="No LLM API key (QWEN_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY) is configured in backend .env file"
         )
 
     try:
@@ -185,10 +185,10 @@ async def trigger_proactive_idle_ping(
     current_user: User = Depends(get_current_user)
 ):
     settings = get_settings()
-    if not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
+    if not settings.QWEN_API_KEY and not settings.DEEPSEEK_API_KEY and not settings.GEMINI_API_KEY:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Neither DEEPSEEK_API_KEY nor GEMINI_API_KEY is configured in backend .env file"
+            detail="No LLM API key (QWEN_API_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY) is configured in backend .env file"
         )
 
     try:

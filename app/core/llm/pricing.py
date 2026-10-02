@@ -9,6 +9,13 @@ class DeepSeekPricingTier(str, enum.Enum):
     PRO = "deepseek_pro"
 
 
+class QwenPricingTier(str, enum.Enum):
+    FLASH = "qwen_flash"
+    MAX = "qwen_max"
+    VL_MAX = "qwen_vl_max"
+    PLUS = "qwen_plus"
+
+
 class LLMCostBreakdown(BaseModel):
     cost_usd: float
     is_peak: bool
@@ -99,6 +106,59 @@ def calculate_llm_cost(
         return LLMCostBreakdown(
             cost_usd=round(cost, 8),
             is_peak=is_peak,
+            cache_hit_tokens=hits,
+            cache_miss_tokens=misses,
+            output_tokens=completion_tokens,
+            cache_hit_ratio=hit_ratio,
+            tier=tier,
+            rate_summary=rate_summary
+        )
+
+    elif "qwen" in prov_str or "qwen" in mod_str:
+        is_vl = "vl" in mod_str
+        is_plus = "plus" in mod_str
+        is_max = "max" in mod_str
+
+        hits = max(0, prompt_cache_hit_tokens)
+        misses = max(0, prompt_cache_miss_tokens)
+        if hits == 0 and misses == 0 and prompt_tokens > 0:
+            misses = prompt_tokens
+        elif (hits + misses) < prompt_tokens:
+            misses += (prompt_tokens - (hits + misses))
+
+        total_input = hits + misses
+        hit_ratio = round((hits / total_input), 4) if total_input > 0 else 0.0
+
+        if is_vl:
+            tier = QwenPricingTier.VL_MAX.value
+            hit_rate = 0.0028 / 1_000
+            miss_rate = 0.0028 / 1_000
+            out_rate = 0.0112 / 1_000
+            rate_summary = "Qwen VL Max: In $2.80/1M, Out $11.20/1M"
+        elif is_plus:
+            tier = QwenPricingTier.PLUS.value
+            hit_rate = 0.0001 / 1_000
+            miss_rate = 0.0004 / 1_000
+            out_rate = 0.0012 / 1_000
+            rate_summary = "Qwen Plus: Hit $0.10/1M, Miss $0.40/1M, Out $1.20/1M"
+        elif is_max:
+            tier = QwenPricingTier.MAX.value
+            hit_rate = 0.0004 / 1_000
+            miss_rate = 0.0024 / 1_000
+            out_rate = 0.0096 / 1_000
+            rate_summary = f"Qwen Max ({mod_str or 'qwen3.7-max'}): Hit $0.40/1M, Miss $2.40/1M, Out $9.60/1M"
+        else:
+            # Default qwen3.7-flash / qwen-flash
+            tier = QwenPricingTier.FLASH.value
+            hit_rate = 0.00002 / 1_000
+            miss_rate = 0.0001 / 1_000
+            out_rate = 0.0004 / 1_000
+            rate_summary = f"Qwen Flash ({mod_str or 'qwen3.7-flash'}): Hit $0.02/1M, Miss $0.10/1M, Out $0.40/1M"
+
+        cost = (hits * hit_rate) + (misses * miss_rate) + (completion_tokens * out_rate)
+        return LLMCostBreakdown(
+            cost_usd=round(cost, 8),
+            is_peak=False,
             cache_hit_tokens=hits,
             cache_miss_tokens=misses,
             output_tokens=completion_tokens,
