@@ -3,11 +3,13 @@ import io
 import logging
 import uuid
 import re
+import unicodedata
 from typing import Any, List, Optional
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from app.models.session import Session as SessionModel
+from app.models.project import Project
 from app.models.project_document import ProjectDocument
 from app.shared.services.cache_service import cache_service
 
@@ -57,42 +59,178 @@ def _get_page_text(page: Any) -> str:
         return raw
     return str(raw or "")
 
-def _analyze_pdf_structure(doc: Any) -> dict:
+def _detect_dominant_script(text: str) -> str:
+    """Dynamically detects the dominant Unicode script (LATIN, ARABIC, CYRILLIC, CJK, etc.) without any hardcoded language rules."""
+    counts: dict[str, int] = {}
+    for ch in text:
+        if ch.isalpha():
+            name = unicodedata.name(ch, "")
+            script = name.split()[0] if name else "OTHER"
+            counts[script] = counts.get(script, 0) + 1
+    if not counts:
+        return "UNKNOWN"
+    return max(counts, key=lambda k: counts[k])
+
+def _analyze_pdf_structure(doc: Any, subject_context: str = "") -> dict:
     """
     Fast-scans all pages of a PDF in memory (<15ms) to construct an intelligent Study Map:
     - Extracts native Table of Contents (TOC).
-    - Detects blank / empty white pages (0 text, 0 images, <= 2 vector drawings).
-    - Detects title / cover / front-matter pages (sparse text, < 50 chars, no images).
-    - Identifies highest-value study pages (practice problem sets, core chapter definitions).
+    - Detects blank / empty white pages (0 text, 0 images, <= 2 vector drawings, or blank notices).
+    - Preserves and prioritizes visual pages (diagrams, graphs, geometry, scanned worksheets).
+    - Detects title / cover / front-matter pages (sparse text, < 60 chars, no images).
+    - Detects copyright / publisher / ISBN / legal disclaimer boilerplate pages.
+    - Dynamically filters out off-topic / script-mismatched content relative to the active session (language-agnostic).
+    - Identifies first substantive study page (first_valuable_page) and all valuable pages to skip junk automatically.
+    - Generates actionable skip reasoning so the AI tutor can inform the student with super intelligence.
     """
     total = len(doc)
     toc = doc.get_toc() or []  # [[level, title, page_number], ...]
     blank_pages: List[int] = []
     cover_pages: List[tuple[int, str]] = []
+    copyright_pages: List[tuple[int, str]] = []
+    front_matter_pages: List[tuple[int, str]] = []
+    off_topic_pages: List[tuple[int, str]] = []
+    valuable_pages: List[int] = []
     exercise_pages: List[tuple[int, str]] = []
     high_value_pages: List[tuple[int, str]] = []
+    pages_meta: dict[int, dict[str, Any]] = {}
+
+    ctx_words = set(re.findall(r'\w{3,}', (subject_context or "").lower()))
+    ctx_script = _detect_dominant_script(subject_context) if subject_context else "UNKNOWN"
+
+    legal_signals = [
+        "all rights reserved",
+        "tous droits réservés",
+        "alle rechte vorbehalten",
+        "todos los derechos reservados",
+        "cataloging-in-publication",
+        "without the prior written permission",
+        "library of congress",
+        "reproduced, stored in a retrieval system",
+        "isbn",
+        "issn",
+        "doi:",
+        "printed in the united states",
+        "printed in",
+        "first published",
+        "published by",
+        "copyright ©",
+        "copyright \u00a9",
+        "© 20",
+        "© 19",
+        "disclaimer:",
+        "permissions department",
+    ]
 
     for i in range(total):
         page_num = i + 1
         page = doc[i]
         text = _get_page_text(page).strip()
         imgs = len(page.get_images())
-        dwgs = len(page.get_drawings())
+        drawings = page.get_drawings()
+        dwg_items = sum(len(d.get("items", [])) for d in drawings)
         text_len = len(text)
-
-        # 1. Blank white page (0 text, no images, <= 2 drawings)
-        if text_len == 0 and imgs == 0 and dwgs <= 2:
-            blank_pages.append(page_num)
-            continue
-
-        # 2. Cover / Front-matter / Sparse title page (< 50 chars, no images, <= 2 drawings)
-        if text_len < 50 and imgs == 0 and dwgs <= 2:
-            first_line = text.split("\n")[0].strip() if text else "Cover"
-            cover_pages.append((page_num, first_line[:40]))
-            continue
-
-        # 3. Content page analysis
         lower_t = text.lower()
+        has_visuals = (imgs > 0 or dwg_items >= 2)
+
+        # Clean alphanumeric characters to detect pages that are essentially blank with only punctuation/page numbers
+        alpha_text = re.sub(r'[\s\d\-_/\\|.,:;~`!@#$%^&*()=+\[\]{}"\']', '', lower_t)
+
+        # 1. Blank white page (0 meaningful text, NO images, <= 2 drawings, or explicit blank notice)
+        # CRITICAL: If a page has images or drawings, it is NEVER blank!
+        is_blank = (
+            (len(alpha_text) < 4 and not has_visuals)
+            or (("intentionally left blank" in lower_t or "blank page" in lower_t) and not has_visuals)
+        )
+        if is_blank:
+            blank_pages.append(page_num)
+            pages_meta[page_num] = {
+                "status": "blank",
+                "reason": "Blank / empty white page (no text, no diagrams)",
+                "has_visuals": False,
+                "summary": "Blank page"
+            }
+            continue
+
+        # 2. Copyright / Publisher / Legal front-matter (typically pages 1-10, no visuals)
+        if page_num <= 10 and not has_visuals:
+            matched_legal = sum(1 for s in legal_signals if s in lower_t)
+            is_ex = any(k in lower_t for k in ["exercise", "problem set", "solve the following", "homework", "quiz", "übung", "exercice", "ejercicio", "تمارين", "تدريب"])
+            if matched_legal >= 2 or (matched_legal >= 1 and text_len < 600 and not is_ex):
+                first_line = text.split("\n")[0].strip() if text else "Copyright & Legal Notice"
+                reason = f"Copyright & Legal Notice: '{first_line[:40]}'"
+                copyright_pages.append((page_num, first_line[:40]))
+                pages_meta[page_num] = {
+                    "status": "copyright",
+                    "reason": reason,
+                    "has_visuals": False,
+                    "summary": first_line[:40]
+                }
+                continue
+
+        # 3. Table of contents / Preface / Dedication in early pages (no visuals)
+        if page_num <= 10 and not has_visuals and text_len < 1000:
+            front_signals = [
+                "table of contents", "contents\n", "table of content", "dedication", "dedicated to", "in memory",
+                "to my parents", "to my wife", "to my family", "acknowledgments",
+                "acknowledgements", "foreword", "preface", "epigraph", "in memory of",
+                "holy bible", "scripture",
+                "table des matières", "inhaltsverzeichnis", "índice", "فهرس", "مقدمة"
+            ]
+            if any(k in lower_t for k in front_signals):
+                first_line = text.split("\n")[0].strip() if text else "Table of Contents / Preface"
+                reason = f"Front-matter / Preface / TOC: '{first_line[:40]}'"
+                front_matter_pages.append((page_num, first_line[:40]))
+                pages_meta[page_num] = {
+                    "status": "front_matter",
+                    "reason": reason,
+                    "has_visuals": False,
+                    "summary": first_line[:40]
+                }
+                continue
+
+        # 4. Cover / Title / Sparse front-matter page (< 60 chars, NO images, <= 2 drawings)
+        if page_num <= 5 and text_len < 60 and not has_visuals:
+            first_line = text.split("\n")[0].strip() if text else "Cover"
+            reason = f"Cover / Title page: '{first_line[:40]}'"
+            cover_pages.append((page_num, first_line[:40]))
+            pages_meta[page_num] = {
+                "status": "cover",
+                "reason": reason,
+                "has_visuals": False,
+                "summary": first_line[:40]
+            }
+            continue
+
+        # 5. Dynamic Script & Content Relevance (Universal, language-agnostic)
+        if subject_context and text_len >= 40 and not has_visuals:
+            page_script = _detect_dominant_script(text)
+            page_words = set(re.findall(r'\w{3,}', lower_t))
+            has_shared_topic = bool(ctx_words.intersection(page_words))
+            # Universal numeric / scientific notation check (e.g. formulas, numbers, equations in any language)
+            has_numeric_notation = bool(re.search(r'\d+[\s=+\-*/^.]+\d+|\b\d+\b', text))
+
+            # If the session context is in a known script and this page is in a completely different script
+            # with zero topic overlap and no numeric/formula content, it is dynamically off-topic:
+            if (
+                ctx_script not in ("UNKNOWN", "OTHER")
+                and page_script not in ("UNKNOWN", "OTHER")
+                and ctx_script != page_script
+                and not has_shared_topic
+                and not has_numeric_notation
+            ):
+                reason = f"Unrelated passage ({page_script.title()} script, active session is {ctx_script.title()})"
+                off_topic_pages.append((page_num, reason))
+                pages_meta[page_num] = {
+                    "status": "off_topic",
+                    "reason": reason,
+                    "has_visuals": False,
+                    "summary": f"{page_script.title()} passage"
+                }
+                continue
+
+        # 6. Page is VALUABLE!
+        valuable_pages.append(page_num)
         first_line = ""
         for line in text.split("\n"):
             clean = line.strip()
@@ -100,19 +238,39 @@ def _analyze_pdf_structure(doc: Any) -> dict:
                 first_line = clean[:60]
                 break
 
-        is_ex = any(k in lower_t for k in ["exercise", "problem set", "practice problems", "questions", "homework", "quiz", "review questions"])
+        is_ex = any(k in lower_t for k in ["exercise", "problem set", "practice problems", "questions", "homework", "quiz", "review questions", "problems", "solve the following"])
         if is_ex:
+            reason = "Practice exercises & problem set"
             exercise_pages.append((page_num, first_line or "Exercise / Problem Set"))
-        elif text_len >= 200 or any(k in lower_t for k in ["chapter", "section", "definition", "theorem", "introduction", "unit", "summary"]):
+        elif has_visuals and text_len < 60:
+            reason = f"Visual diagram / illustration ({imgs} image(s), {dwg_items} diagram item(s))"
+            high_value_pages.append((page_num, reason))
+        else:
+            reason = "Core chapter lesson & concepts"
             high_value_pages.append((page_num, first_line or "Chapter Content"))
+
+        pages_meta[page_num] = {
+            "status": "valuable",
+            "reason": reason,
+            "has_visuals": has_visuals,
+            "summary": first_line or reason
+        }
+
+    first_valuable_page = valuable_pages[0] if valuable_pages else 1
 
     return {
         "total_pages": total,
         "toc": toc,
         "blank_pages": blank_pages,
         "cover_pages": cover_pages,
+        "copyright_pages": copyright_pages,
+        "front_matter_pages": front_matter_pages,
+        "off_topic_pages": off_topic_pages,
+        "valuable_pages": valuable_pages,
+        "first_valuable_page": first_valuable_page,
         "exercise_pages": exercise_pages[:8],
         "high_value_pages": high_value_pages[:10],
+        "pages_meta": pages_meta,
     }
 
 def _format_study_map(doc_struct: dict, filename: str) -> str:
@@ -120,19 +278,29 @@ def _format_study_map(doc_struct: dict, filename: str) -> str:
     total = doc_struct["total_pages"]
     blanks = doc_struct["blank_pages"]
     covers = doc_struct["cover_pages"]
+    copyrights = doc_struct.get("copyright_pages", [])
+    off_topics = doc_struct.get("off_topic_pages", [])
+    first_val = doc_struct.get("first_valuable_page", 1)
     ex_pages = doc_struct["exercise_pages"]
     high_pages = doc_struct["high_value_pages"]
     toc = doc_struct["toc"]
 
     lines = [f"[DOCUMENT STUDY MAP & SMART PAGE DIRECTORY FOR '{filename}']"]
     lines.append(f"• Total Pages: {total}")
+    lines.append(f"• First Substantive Study Page: Page {first_val} (Front-matter/copyright automatically skipped).")
 
     if blanks:
         blank_str = ", ".join([str(p) for p in blanks[:15]]) + ("..." if len(blanks) > 15 else "")
-        lines.append(f"• Blank / Empty White Pages: Pages {blank_str} (CRITICAL: DO NOT recommend or study these pages).")
+        lines.append(f"• Blank / Empty White Pages: Pages {blank_str} (CRITICAL: DO NOT recommend or display these pages).")
     if covers:
         cover_str = ", ".join([f"Page {p} ('{t}')" for p, t in covers[:5]])
-        lines.append(f"• Cover / Front-matter Pages: {cover_str} (CRITICAL: Non-content pages, do not recommend).")
+        lines.append(f"• Cover / Title Pages: {cover_str} (CRITICAL: Non-content pages, do not display).")
+    if copyrights:
+        cr_str = ", ".join([f"Page {p} ('{t}')" for p, t in copyrights[:5]])
+        lines.append(f"• Copyright / Legal Notices: {cr_str} (CRITICAL: Boilerplate pages, do not display).")
+    if off_topics:
+        ot_str = ", ".join([f"Page {p} ({t})" for p, t in off_topics[:5]])
+        lines.append(f"• Off-Topic / Skipped Pages: {ot_str} (CRITICAL: Unrelated to active session subject).")
 
     if ex_pages:
         lines.append("• Recommended Practice & Exercise Pages:")
@@ -152,8 +320,8 @@ def _format_study_map(doc_struct: dict, filename: str) -> str:
             lines.append(f"{indent}- {title} (Page {p})")
 
     lines.append(
-        "\n[AI TUTOR GUIDANCE]: Never recommend blank or cover pages (such as Page 1 if blank). "
-        "Recommend the high-value chapter or exercise pages listed above, and ask the student which one they would like to begin with."
+        f"\n[AI TUTOR GUIDANCE]: Never display blank, cover, copyright, or off-topic pages on the blackboard. "
+        f"Begin on Page {first_val} or the high-value exercise/chapter pages listed above, and post only valuable pages onto the blackboard."
     )
     return "\n".join(lines)
 
@@ -162,12 +330,15 @@ def _extract_pdf_content(
     filename: str,
     query: str = "",
     start_page: int = 1,
-    end_page: int = 50
+    end_page: int = 50,
+    subject_context: str = "",
+    raw_start: Any = None,
 ) -> str:
     """
     Extracts text from PDF documents using PyMuPDF.
     Fast digital text extraction first; smart per-page local OCR fallback for scanned PDFs, formulas, and slides.
-    Intelligently identifies blank/cover pages and provides a structured study map.
+    Intelligently identifies blank/cover/off-topic pages and navigates directly to valuable content.
+    Provides clear reasoning audit when pages are skipped so the AI tutor can inform the student.
     """
     try:
         import pymupdf
@@ -192,9 +363,10 @@ def _extract_pdf_content(
             "overview", "summary", "chapters", "outline", "toc", "table of content", "structure", "roadmap"
         ])
 
+        doc_struct = _analyze_pdf_structure(doc, subject_context=subject_context)
+
         # If user asks for top pages or overview, generate the study map directly!
         if is_exploratory_query:
-            doc_struct = _analyze_pdf_structure(doc)
             return _format_study_map(doc_struct, filename)
 
         extracted_pages: List[str] = []
@@ -231,9 +403,38 @@ def _extract_pdf_content(
 
             return f"No pages matching query '{query}' were found in '{filename}' (Total pages: {total_pages})."
         else:
-            doc_struct = _analyze_pdf_structure(doc)
-            blank_set = set(doc_struct["blank_pages"])
-            cover_dict = dict(doc_struct["cover_pages"])
+            valuable_pages = doc_struct.get("valuable_pages", [])
+            pages_meta = doc_struct.get("pages_meta", {})
+            first_val = doc_struct.get("first_valuable_page", 1)
+
+            orig_requested_page = start_page
+            # Auto-advance past junk or off-topic if requested start_page is not valuable
+            target_page = start_page
+            if valuable_pages:
+                if (raw_start is None or int(raw_start) <= 1) and start_page <= 1:
+                    target_page = first_val
+                elif target_page not in valuable_pages:
+                    next_vals = [p for p in valuable_pages if p >= target_page]
+                    if next_vals:
+                        target_page = next_vals[0]
+                    else:
+                        target_page = valuable_pages[-1]
+
+            # Audit which pages were skipped and why
+            skipped_audit: List[tuple[int, str]] = []
+            if target_page > orig_requested_page:
+                for p in range(orig_requested_page, target_page):
+                    p_meta = pages_meta.get(p, {})
+                    p_reason = p_meta.get("reason", "Non-substantive or off-topic page")
+                    skipped_audit.append((p, p_reason))
+            elif orig_requested_page <= 1 and target_page > 1:
+                for p in range(1, target_page):
+                    p_meta = pages_meta.get(p, {})
+                    p_reason = p_meta.get("reason", "Cover / blank / boilerplate page")
+                    skipped_audit.append((p, p_reason))
+
+            start_page = target_page
+            end_page = max(end_page, start_page + 2)
 
             start_idx = max(0, start_page - 1)
             requested_pages = max(1, end_page - start_idx) if end_page > start_idx else 3
@@ -256,25 +457,48 @@ def _extract_pdf_content(
                 page = doc[i]
                 page_text = _get_page_text(page).strip()
                 imgs = len(page.get_images())
-                dwgs = len(page.get_drawings())
-                has_visuals = (imgs > 0 or dwgs > 2)
+                drawings = page.get_drawings()
+                dwg_items = sum(len(d.get("items", [])) for d in drawings)
+                has_visuals = (imgs > 0 or dwg_items >= 2)
+                p_meta = pages_meta.get(page_num, {})
+                p_status = p_meta.get("status", "valuable")
 
-                # If blank white page
-                if page_num in blank_set:
+                if p_status == "blank":
                     extracted_pages.append(
                         f"--- PAGE {page_num} of {total_pages} ---\n"
-                        f"[BLANK / EMPTY WHITE PAGE - 0 text, no diagrams. Do NOT study or recommend this page to the student.]"
+                        f"[BLANK / EMPTY WHITE PAGE - 0 content, no diagrams. Do NOT study or display this page on the board.]"
                     )
                     continue
 
-                # If cover or front-matter page
-                if page_num in cover_dict:
+                if p_status == "cover":
                     extracted_pages.append(
                         f"--- PAGE {page_num} of {total_pages} ---\n"
-                        f"[COVER / TITLE PAGE: '{cover_dict[page_num]}' - Front-matter only, not a primary study page. Do NOT recommend for studying.]"
+                        f"[COVER / TITLE PAGE: '{p_meta.get('reason', 'Cover')}' - Front-matter only. Do NOT display on the board.]"
                     )
                     continue
 
+                if p_status == "copyright":
+                    extracted_pages.append(
+                        f"--- PAGE {page_num} of {total_pages} ---\n"
+                        f"[COPYRIGHT / LEGAL NOTICE: '{p_meta.get('reason', 'Legal notice')}' - Publisher details. Do NOT display on the board.]"
+                    )
+                    continue
+
+                if p_status == "front_matter":
+                    extracted_pages.append(
+                        f"--- PAGE {page_num} of {total_pages} ---\n"
+                        f"[FRONT-MATTER / TOC: '{p_meta.get('reason', 'Front matter')}' - Table of contents/preface. Do NOT display on the board.]"
+                    )
+                    continue
+
+                if p_status == "off_topic":
+                    extracted_pages.append(
+                        f"--- PAGE {page_num} of {total_pages} ---\n"
+                        f"[OFF-TOPIC / UNRELATED CONTENT: '{p_meta.get('reason', 'Off-topic')}' - Skipped to stay on subject. Do NOT display on the board.]"
+                    )
+                    continue
+
+                # Valuable page handling:
                 # If page has sparse text (< 60 chars) or document is scanned, run OCR
                 if (len(page_text) < 60 or is_scanned) and ocr_count < MAX_OCR_PAGES:
                     try:
@@ -289,24 +513,37 @@ def _extract_pdf_content(
 
                 if not page_text:
                     if has_visuals:
-                        page_text = f"[VISUAL FIGURE / DIAGRAM ONLY - Contains {imgs} image(s)/diagram with minimal text. Display on board if needed.]"
+                        page_text = f"[VISUAL FIGURE / DIAGRAM: Contains {imgs} image(s)/diagram with minimal text. Important educational visual — display on board if relevant.]"
                     else:
                         page_text = "[BLANK / EMPTY WHITE PAGE - 0 text, no diagrams. Do NOT recommend this page to the student.]"
+                elif has_visuals and len(page_text) < 120:
+                    page_text = f"[VISUAL FIGURE / WORKSHEET: Contains {imgs} image(s), {dwg_items} diagram item(s). Display on board via image_url if needed.]\n{page_text}"
 
-                total_extracted_chars += len(page_text)
-                extracted_pages.append(f"--- PAGE {page_num} of {total_pages} ---\n{page_text}")
+                # Token efficiency: collapse excessive blank lines
+                clean_text = re.sub(r'\n{3,}', '\n\n', page_text).strip()
+                if len(clean_text) > 3000:
+                    clean_text = clean_text[:3000] + "\n... (truncated for token efficiency)"
+
+                total_extracted_chars += len(clean_text)
+                extracted_pages.append(f"--- PAGE {page_num} of {total_pages} ---\n{clean_text}")
 
             result_parts = []
-            # Prepend study map on turn 1 or when starting from page 1
-            if start_idx == 0:
-                result_parts.append(_format_study_map(doc_struct, filename))
-                result_parts.append("=" * 45)
+
+            # Lightweight, token-safe navigation note (only ~20 tokens instead of 1,200 tokens!)
+            if skipped_audit:
+                short_reasons = "; ".join([f"Page {p} ({r.split(':')[0]})" for p, r in skipped_audit[:3]])
+                result_parts.append(
+                    f"[Navigation: Jumped directly to Page {target_page}. "
+                    f"Automatically skipped {len(skipped_audit)} non-valuable/off-topic page(s): {short_reasons}. "
+                    f"Inform student in 1 brief sentence why you jumped directly to Page {target_page}.]"
+                )
 
             result_parts.append("\n\n".join(extracted_pages))
             if total_pages > end_idx:
                 result_parts.append(f"\n\n[System Note: Displayed pages {start_idx + 1} to {end_idx} of {total_pages}.]")
 
             return "\n\n".join(result_parts)
+
     except Exception as pdf_err:
         logger.error(f"[Document Tool] PyMuPDF error for {filename}: {pdf_err}")
         return f"Error reading PDF '{filename}': {str(pdf_err)}"
@@ -317,6 +554,8 @@ async def _extract_single_doc(
     start_page: int,
     end_page: int,
     force_vision: bool = False,
+    raw_start: Any = None,
+    subject_context: str = "",
 ) -> tuple[str, str | None]:
     """
     Extracts text/content from a single ProjectDocument.
@@ -443,24 +682,48 @@ async def _extract_single_doc(
 
     # PDF documents: parse & OCR in background thread
     elif is_pdf:
+        total_pdf_pages = 1
+        first_valuable_page = 1
+        valuable_pages: list[int] = []
+        try:
+            import pymupdf
+            _temp_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
+            total_pdf_pages = len(_temp_pdf)
+            doc_struct = _analyze_pdf_structure(_temp_pdf, subject_context=subject_context)
+            first_valuable_page = doc_struct.get("first_valuable_page", 1)
+            valuable_pages = doc_struct.get("valuable_pages", [])
+        except Exception:
+            pass
+
+        target_page = start_page
+        if valuable_pages:
+            if (raw_start is None or int(raw_start) <= 1) and target_page <= 1:
+                target_page = first_valuable_page
+            elif target_page not in valuable_pages:
+                next_vals = [p for p in valuable_pages if p >= target_page]
+                if next_vals:
+                    target_page = next_vals[0]
+                else:
+                    target_page = valuable_pages[-1]
+
+        if target_page != start_page:
+            logger.info(f"[Document Tool] Navigating from Page {start_page} to valuable Page {target_page} in {filename}")
+            start_page = target_page
+            end_page = max(end_page, start_page + 2)
+
+        page_num = max(1, min(total_pdf_pages, start_page))
+        image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
+
         raw_extracted = await asyncio.to_thread(
             _extract_pdf_content,
             doc_bytes,
             filename,
             query,
             start_page,
-            end_page
+            end_page,
+            subject_context,
+            raw_start,
         )
-        total_pdf_pages = 1
-        try:
-            import pymupdf
-            _temp_pdf = pymupdf.open(stream=doc_bytes, filetype="pdf")
-            total_pdf_pages = len(_temp_pdf)
-        except Exception:
-            pass
-
-        page_num = max(1, min(total_pdf_pages, start_page))
-        image_url = f"/api/v1/documents/{doc.id}/pages/{page_num}"
 
         # Multimodal Vision Analysis (DeepSeek Vision / Gemini Vision):
         # Triggered when force_vision is True, query challenges reading ("wrong", "misread", "scan"),
@@ -506,8 +769,8 @@ async def _extract_single_doc(
 
         honesty_directive_pdf = (
             "\n\n[CRITICAL DOCUMENT & STUDY GUIDELINES]:\n"
-            "1. NEVER recommend a blank white page, copyright page, or cover sheet (e.g., Page 1 if it has no exercises or lessons) when recommending what to study.\n"
-            "2. Direct the student to substantive chapter, problem set, or concept pages identified in the document structure.\n"
+            "1. NEVER display or recommend a blank white page, copyright disclaimer, ISBN sheet, or cover page (e.g., Page 1 or 2 if boilerplate) onto the blackboard!\n"
+            "2. Direct the student straight to substantive chapter, problem set, formula, or concept pages identified in the document structure.\n"
             "3. Do not claim handwriting or text is blurry if it is simply not in the extracted slice. Ask the student what section or problem they want to focus on.\n"
             "4. Never invent or hallucinate missing exercises or answers."
         )
@@ -633,13 +896,40 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         except (ValueError, TypeError):
             end_page = start_page + 2
 
+        # Determine subject context from project and session
+        project_obj = None
+        if session_obj.project_id:
+            res_p = await db.execute(select(Project).filter(Project.id == session_obj.project_id))
+            project_obj = res_p.scalars().first()
+
+        subject_parts = []
+        if project_obj and project_obj.subject:
+            subject_parts.append(str(project_obj.subject))
+        if project_obj and project_obj.name:
+            subject_parts.append(str(project_obj.name))
+        if session_obj.name:
+            subject_parts.append(str(session_obj.name))
+        if session_obj.learning_goal:
+            subject_parts.append(str(session_obj.learning_goal))
+        if query:
+            subject_parts.append(query)
+        subject_context = " ".join(subject_parts).strip()
+
         force_vision = bool(fn_args.get("force_vision", False))
         combined_sections = []
         last_image_url = None
 
         for doc in target_docs:
             try:
-                extracted, img_url = await _extract_single_doc(doc, query, start_page, end_page, force_vision=force_vision)
+                extracted, img_url = await _extract_single_doc(
+                    doc,
+                    query,
+                    start_page,
+                    end_page,
+                    force_vision=force_vision,
+                    raw_start=raw_start,
+                    subject_context=subject_context,
+                )
                 recorded_page = start_page
                 if img_url:
                     last_image_url = img_url
@@ -665,9 +955,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             "message": (
                 f"Successfully retrieved content from: {doc_names}. "
                 "CRITICAL INSTRUCTIONS FOR AI TUTOR:\n"
-                "1. STUDY RECOMMENDATIONS: If the student asks for top pages or what to study, analyze the document structure. NEVER recommend blank white pages, empty margins, or cover pages (e.g. Page 1 if blank). Recommend the key chapters, formulas, or practice problems.\n"
-                "2. STUDENT AGENCY: Ask the student what they want to do (e.g., 'Would you like to start with exercises on page X or review concepts on page Y?') rather than forcing an unprompted quiz question.\n"
-                "3. TEACHING: Do NOT dump raw OCR text. Guide the student step-by-step and display relevant problems or diagrams on the board."
+                "1. SUPER-INTELLIGENT SKIP EXPLANATION: If the scanner skipped blank pages, covers, copyright notices, or off-topic sections (e.g. Arabic text or prefaces during a Math session), YOU MUST EXPLAIN THE REASON TO THE STUDENT in 1 concise sentence (e.g. 'I scanned ahead, skipped Pages 5–6 which contained unrelated Arabic text, and brought us straight to Page 7 for our math exercises.').\n"
+                "2. STUDY RECOMMENDATIONS & BOARD DISPLAY: NEVER display or recommend blank white pages, cover pages, copyright notices, or publisher front-matter onto the blackboard. Always go straight to substantive lessons, problem sets, formulas, or diagrams.\n"
+                "3. PRESERVE VISUALS: Pages containing diagrams, geometry, equations, or worksheets are valuable educational content — display them on the blackboard via image_url if relevant.\n"
+                "4. STUDENT AGENCY: Ask the student what they want to do rather than forcing an unprompted quiz question.\n"
+                "5. TEACHING: Do NOT dump raw OCR text. Guide the student step-by-step and display relevant problems or diagrams on the board."
             )
         }
         if last_image_url:

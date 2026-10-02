@@ -4,7 +4,9 @@ def get_read_document_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="read_project_document",
         description=(
-            "Read, search, and extract text, problems, and data from attached project documents, sheets, homework, or PDFs. "
+            "Read, search, and extract text, problems, diagrams, and data from attached project documents, sheets, homework, or PDFs. "
+            "Features intelligent scanning: automatically detects substantive educational pages, preserves diagrams and image-based pages, "
+            "and skips blank pages, copyright notices, and off-topic content. When pages are skipped, explains reasons transparently. "
             "Reads 3 pages at a time by default to keep token usage lean. "
             "PAGE NAVIGATION & CONTINUATION: When the student asks to go to a specific page (e.g. 'go to page 18'), "
             "set start_page to that page number and end_page to start_page+2. "
