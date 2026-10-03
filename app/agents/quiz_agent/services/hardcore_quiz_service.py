@@ -184,8 +184,9 @@ class HardcoreQuizService:
 
         user_answers = submission.answers or {}
         timed_out_set = set(submission.timed_out_question_ids or [])
+        unanswered_set = set(getattr(submission, "unanswered_question_ids", []) or [])
 
-        question_ids_str = list(user_answers.keys()) + list(timed_out_set)
+        question_ids_str = list(user_answers.keys()) + list(timed_out_set) + list(unanswered_set)
         if not question_ids_str:
             return HardcoreQuizResultResponse(
                 score=0,
@@ -257,9 +258,30 @@ class HardcoreQuizService:
                     correct_option_id=str(q.correct_option_id),
                     is_correct=is_correct,
                     explanation=str(q.explanation),
+                    topic=getattr(q, "topic", None),
                     estimated_seconds=getattr(q, "estimated_seconds", 60) or 60,
                 )
             )
+
+        # Wire learner model: update Bayesian Knowledge Tracing (BKT) and spaced repetition
+        try:
+            from app.shared.services.mastery_engine_service import mastery_engine_service
+            for res_item in results:
+                concept_name = res_item.topic or "Hardcore Challenge"
+                concept = await mastery_engine_service.get_or_create_concept(
+                    db,
+                    name=concept_name,
+                    subject="general",
+                    difficulty=0.8
+                )
+                await mastery_engine_service.record_attempt(
+                    db,
+                    user_id=user_id,
+                    concept_id=concept.id,
+                    is_correct=res_item.is_correct
+                )
+        except Exception as m_err:
+            logger.warning(f"[HardcoreQuizService] Failed to record learner mastery attempts: {m_err}")
 
         total_q = len(results)
         percentage = round((correct_count / total_q) * 100, 1) if total_q > 0 else 0.0

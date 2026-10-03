@@ -41,6 +41,10 @@ class HardcoreQuizSubmitRequest(BaseModel):
         default_factory=list,
         description="List of question IDs where the timer expired before the student chose an answer"
     )
+    unanswered_question_ids: List[str] = Field(
+        default_factory=list,
+        description="List of question IDs that were skipped or left unanswered during the challenge or upon early quit"
+    )
 
 
 class HardcoreQuizResultResponse(BaseModel):
