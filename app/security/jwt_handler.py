@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Union
 import hmac
 import hashlib
+import uuid
 from jose import jwt, JWTError
 from app.core.config import get_settings
 
@@ -16,7 +17,7 @@ def create_access_token(
         expire = datetime.now(timezone.utc) + timedelta(
             minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES
         )
-    to_encode = {"exp": expire, "sub": str(subject), "type": "access"}
+    to_encode = {"exp": expire, "sub": str(subject), "type": "access", "jti": str(uuid.uuid4())}
     encoded_jwt = jwt.encode(
         to_encode, settings.JWT_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
     )
@@ -31,7 +32,7 @@ def create_refresh_token(
         expire = datetime.now(timezone.utc) + timedelta(
             days=settings.REFRESH_TOKEN_EXPIRE_DAYS
         )
-    to_encode = {"exp": expire, "sub": str(subject), "type": "refresh"}
+    to_encode = {"exp": expire, "sub": str(subject), "type": "refresh", "jti": str(uuid.uuid4())}
     encoded_jwt = jwt.encode(
         to_encode, settings.JWT_REFRESH_SECRET_KEY, algorithm=settings.JWT_ALGORITHM
     )
@@ -40,14 +41,16 @@ def create_refresh_token(
 def verify_token(token: str, is_refresh: bool = False) -> str | None:
     try:
         secret = settings.JWT_REFRESH_SECRET_KEY if is_refresh else settings.JWT_SECRET_KEY
-        payload = jwt.decode(token, secret, algorithms=[settings.JWT_ALGORITHM])
+        payload = jwt.decode(token, secret, algorithms=[settings.JWT_ALGORITHM],
+                             options={"require_exp": True, "require_sub": True})
         
         token_type = payload.get("type")
         expected_type = "refresh" if is_refresh else "access"
         if token_type != expected_type:
             return None
             
-        return payload.get("sub")
+        subject = payload.get("sub")
+        return subject if isinstance(subject, str) and subject.strip() else None
     except JWTError:
         return None
 
@@ -67,7 +70,8 @@ def create_relink_ticket(
 def verify_relink_ticket(ticket: str) -> str | None:
     try:
         payload = jwt.decode(
-            ticket, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM]
+            ticket, settings.JWT_SECRET_KEY, algorithms=[settings.JWT_ALGORITHM],
+            options={"require_exp": True, "require_sub": True}
         )
         if payload.get("type") != "relink_ticket":
             return None

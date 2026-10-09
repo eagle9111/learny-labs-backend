@@ -9,6 +9,7 @@ class SessionImageResponse(BaseModel):
     session_id: UUID
     title: str
     image_url: str
+    status: str = "success"
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

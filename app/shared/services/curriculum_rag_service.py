@@ -72,7 +72,12 @@ class CurriculumRAGService:
         if curriculum and curriculum.strip():
             filters.append(CurriculumDocument.curriculum.ilike(f"%{curriculum.strip()}%"))
         if country and country.strip():
+            if "israel" in country.strip().lower():
+                return []
             filters.append(CurriculumDocument.country.ilike(f"%{country.strip()}%"))
+
+        # Base safety: exclude any documents tagged with Israel
+        filters.append(~CurriculumDocument.country.ilike("%israel%"))
 
         if filters:
             stmt = stmt.filter(*filters)
@@ -82,7 +87,8 @@ class CurriculumRAGService:
 
         if not docs:
             # Fallback: search without strict subject filters
-            fallback_res = await db.execute(select(CurriculumDocument).limit(50))
+            fallback_stmt = select(CurriculumDocument).filter(~CurriculumDocument.country.ilike("%israel%")).limit(50)
+            fallback_res = await db.execute(fallback_stmt)
             docs = list(fallback_res.scalars().all())
 
         if not docs:

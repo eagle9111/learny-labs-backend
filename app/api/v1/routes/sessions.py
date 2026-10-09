@@ -5,7 +5,7 @@ from typing import List, Optional, Union, cast
 from fastapi import APIRouter, Depends, HTTPException, status, Request, Query, Response, BackgroundTasks
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import func
+from sqlalchemy import func, or_, delete
 from app.db.connection import get_db
 from app.security.dependencies import get_current_user
 from app.models.user import User
@@ -15,13 +15,21 @@ from app.models.session_transcript import SessionTranscript
 from app.models.session_board_note import SessionBoardNote
 from app.models.session_image import SessionImage
 from app.models.session_board_history import SessionBoardHistory
+from app.models.active_board_item import ActiveBoardItem
 from app.schemas.session import SessionResponse, SessionCreate, SessionUpdate, ProjectDocumentResponse, LANGUAGE_BCP47_MAP
 from app.schemas.session_transcript import SessionTranscriptResponse, PaginatedSessionTranscriptsResponse
 from app.schemas.session_board_note import SessionBoardNoteResponse
 from app.schemas.session_image_schema import SessionImageResponse, DeleteBatchImagesRequest, PaginatedSessionImagesResponse
-from app.schemas.session_board_history_schema import SessionBoardHistoryDiagramResponse, PaginatedSessionDiagramsResponse, PaginatedSessionSimulationsResponse
+from app.schemas.session_board_history_schema import (
+    SessionBoardHistoryDiagramResponse,
+    PaginatedSessionDiagramsResponse,
+    PaginatedSessionSimulationsResponse,
+    UpdateMediaStatusRequest,
+    DeleteBatchDiagramsRequest,
+    DeleteBatchSimulationsRequest,
+)
 from app.schemas.session_report_schema import SessionReportResponse
-from app.common.enums import DiagramContentType, OrgUserRole
+from app.common.enums import DiagramContentType, OrgUserRole, MediaItemStatus
 from app.common.text_sanitizer import sanitize_ai_text
 from app.shared.services.cloudflare_service import delete_file_from_r2
 from app.shared.services.storage_cleanup_service import purge_session_storage_assets
@@ -68,6 +76,9 @@ async def get_session_options(
         "curriculums": [
             {"value": c.code, "label": c.label}
             for c in curriculums
+            if c.code.lower() not in {"il", "isr"}
+            and "israel" not in c.label.lower()
+            and "israel" not in getattr(c, "name", "").lower()
         ],
     }
 
@@ -104,7 +115,7 @@ async def create_session(
     from app.shared.services.pricing_service import calculate_session_credits
     required_credits = calculate_session_credits(session_data.max_time_minutes)
 
-    user_stmt = select(User).where(User.id == current_user.id).with_for_update()
+    user_stmt = select(User).where(User.id == current_user.id).with_for_update().execution_options(populate_existing=True)
     user_res = await db.execute(user_stmt)
     user = user_res.scalars().first()
     if not user:
@@ -502,14 +513,18 @@ async def get_session_media_images(
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
-    count_query = select(func.count()).select_from(SessionImage).filter(SessionImage.session_id == db_session.id)
+    image_filters = [
+        SessionImage.session_id == db_session.id,
+        SessionImage.status.in_([MediaItemStatus.SUCCESS.value, MediaItemStatus.WORKING.value])
+    ]
+    count_query = select(func.count()).select_from(SessionImage).filter(*image_filters)
     total_result = await db.execute(count_query)
     total = total_result.scalar() or 0
 
     offset = (page - 1) * page_size
     result_images = await db.execute(
         select(SessionImage)
-        .filter(SessionImage.session_id == db_session.id)
+        .filter(*image_filters)
         .order_by(SessionImage.created_at.asc())
         .offset(offset)
         .limit(page_size)
@@ -630,7 +645,8 @@ async def get_session_media_diagrams(
 
     filters = [
         SessionBoardHistory.session_id == db_session.id,
-        SessionBoardHistory.action == "add"
+        SessionBoardHistory.action == "add",
+        SessionBoardHistory.status.in_([MediaItemStatus.SUCCESS.value, MediaItemStatus.WORKING.value])
     ]
     if content_type and content_type != 'all':
         if content_type == 'drawing_graph':
@@ -665,6 +681,111 @@ async def get_session_media_diagrams(
     }
 
 
+@router.delete("/{session_id}/media/diagrams/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("20/minute")
+async def delete_session_media_diagram(
+    request: Request,
+    session_id: str,
+    item_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    result_diagram = await db.execute(
+        select(SessionBoardHistory).filter(
+            SessionBoardHistory.id == item_uuid,
+            SessionBoardHistory.session_id == db_session.id
+        )
+    )
+    diagram = result_diagram.scalars().first()
+    if not diagram:
+        raise HTTPException(status_code=404, detail="Diagram not found")
+
+    if diagram.item_id:
+        try:
+            active_uuid = uuid.UUID(diagram.item_id)
+            await db.execute(
+                delete(ActiveBoardItem).filter(
+                    ActiveBoardItem.id == active_uuid,
+                    ActiveBoardItem.session_id == db_session.id
+                )
+            )
+        except ValueError:
+            pass
+
+    await db.delete(diagram)
+    await db.commit()
+    return
+
+
+@router.post("/{session_id}/media/diagrams/delete-batch", status_code=status.HTTP_200_OK)
+@limiter.limit("10/minute")
+async def delete_batch_session_media_diagrams(
+    request: Request,
+    session_id: str,
+    payload: DeleteBatchDiagramsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if not payload.diagram_ids:
+        return {"deleted_count": 0}
+
+    result_diagrams = await db.execute(
+        select(SessionBoardHistory).filter(
+            SessionBoardHistory.session_id == db_session.id,
+            SessionBoardHistory.id.in_(payload.diagram_ids)
+        )
+    )
+    diagrams_to_delete = result_diagrams.scalars().all()
+    deleted_count = len(diagrams_to_delete)
+
+    active_item_ids_to_clean: list[uuid.UUID] = []
+    for diag in diagrams_to_delete:
+        if diag.item_id:
+            try:
+                active_item_ids_to_clean.append(uuid.UUID(diag.item_id))
+            except ValueError:
+                pass
+        await db.delete(diag)
+
+    if active_item_ids_to_clean:
+        await db.execute(
+            delete(ActiveBoardItem).filter(
+                ActiveBoardItem.id.in_(active_item_ids_to_clean),
+                ActiveBoardItem.session_id == db_session.id
+            )
+        )
+
+    await db.commit()
+    return {"deleted_count": deleted_count}
+
+
 @router.get("/{session_id}/media/simulations", response_model=PaginatedSessionSimulationsResponse, status_code=status.HTTP_200_OK)
 @limiter.limit("25/minute")
 async def get_session_media_simulations(
@@ -688,10 +809,14 @@ async def get_session_media_simulations(
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    from app.agents.classroom_agent.services.html_simulation_service import promote_saved_html_simulations
+    await promote_saved_html_simulations(db, session_id)
+
     filters = [
         SessionBoardHistory.session_id == db_session.id,
         SessionBoardHistory.content_type == "simulation",
-        SessionBoardHistory.action == "add"
+        SessionBoardHistory.action == "add",
+        SessionBoardHistory.status.in_([MediaItemStatus.SUCCESS.value, MediaItemStatus.WORKING.value, MediaItemStatus.FAILED.value])
     ]
 
     count_query = select(func.count()).select_from(SessionBoardHistory).filter(*filters)
@@ -717,6 +842,152 @@ async def get_session_media_simulations(
         "page_size": page_size,
         "has_more": has_more
     }
+
+
+@router.delete("/{session_id}/media/simulations/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+@limiter.limit("15/minute")
+async def delete_session_media_simulation(
+    request: Request,
+    session_id: str,
+    item_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    result_sim = await db.execute(
+        select(SessionBoardHistory).filter(
+            SessionBoardHistory.id == item_uuid,
+            SessionBoardHistory.session_id == db_session.id
+        )
+    )
+    sim = result_sim.scalars().first()
+    if not sim:
+        raise HTTPException(status_code=404, detail="Simulation not found")
+
+    if sim.item_id:
+        try:
+            active_uuid = uuid.UUID(sim.item_id)
+            await db.execute(
+                delete(ActiveBoardItem).filter(
+                    ActiveBoardItem.id == active_uuid,
+                    ActiveBoardItem.session_id == db_session.id
+                )
+            )
+        except ValueError:
+            pass
+
+    await db.delete(sim)
+    await db.commit()
+    return
+
+
+@router.post("/{session_id}/media/simulations/delete-batch", status_code=status.HTTP_200_OK)
+@limiter.limit("10/minute")
+async def delete_batch_session_media_simulations(
+    request: Request,
+    session_id: str,
+    payload: DeleteBatchSimulationsRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    if not payload.simulation_ids:
+        return {"deleted_count": 0}
+
+    result_sims = await db.execute(
+        select(SessionBoardHistory).filter(
+            SessionBoardHistory.session_id == db_session.id,
+            SessionBoardHistory.id.in_(payload.simulation_ids)
+        )
+    )
+    sims_to_delete = result_sims.scalars().all()
+    deleted_count = len(sims_to_delete)
+
+    active_item_ids_to_clean: list[uuid.UUID] = []
+    for sim in sims_to_delete:
+        if sim.item_id:
+            try:
+                active_item_ids_to_clean.append(uuid.UUID(sim.item_id))
+            except ValueError:
+                pass
+        await db.delete(sim)
+
+    if active_item_ids_to_clean:
+        await db.execute(
+            delete(ActiveBoardItem).filter(
+                ActiveBoardItem.id.in_(active_item_ids_to_clean),
+                ActiveBoardItem.session_id == db_session.id
+            )
+        )
+
+    await db.commit()
+    return {"deleted_count": deleted_count}
+
+
+@router.patch("/{session_id}/media/simulations/{item_id}/status", status_code=status.HTTP_200_OK)
+@limiter.limit("30/minute")
+async def update_simulation_status(
+    request: Request,
+    session_id: str,
+    item_id: str,
+    payload: UpdateMediaStatusRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    import uuid
+    try:
+        session_uuid = uuid.UUID(session_id)
+        item_uuid = uuid.UUID(item_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid UUID format")
+
+    result_session = await db.execute(
+        select(Session).filter(Session.id == session_uuid, Session.user_id == current_user.id)
+    )
+    db_session = result_session.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    result_sim = await db.execute(
+        select(SessionBoardHistory).filter(
+            or_(SessionBoardHistory.id == item_uuid, SessionBoardHistory.item_id == str(item_uuid)),
+            SessionBoardHistory.session_id == db_session.id,
+            SessionBoardHistory.content_type == "simulation",
+            SessionBoardHistory.action == "add",
+        ).order_by(SessionBoardHistory.created_at.desc()).limit(1)
+    )
+    sim = result_sim.scalars().first()
+    if not sim:
+        raise HTTPException(status_code=404, detail="Simulation not found")
+
+    sim.status = payload.status
+    await db.commit()
+    return {"id": str(sim.id), "status": sim.status}
 
 
 

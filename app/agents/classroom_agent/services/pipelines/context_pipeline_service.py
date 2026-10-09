@@ -26,7 +26,7 @@ class ContextPipelineService:
                         select(ProjectDocument).filter(ProjectDocument.project_id == session.project_id)
                     )
                     documents = res_docs.scalars().all()
-                if not documents:
+                if not documents and not session.project_id:
                     res_docs = await db.execute(
                         select(ProjectDocument).filter(ProjectDocument.user_id == session.user_id).limit(10)
                     )
@@ -44,27 +44,8 @@ class ContextPipelineService:
                 )
                 visible_items = res_board.scalars().all()
 
-                board_lines = []
-                for item in visible_items:
-                    content_str = str(item.content or "").strip()
-                    if item.content_type == "image":
-                        m = re.search(r'/api/v1/documents/([a-f0-9\-]+)/pages/(\d+)', content_str, re.IGNORECASE)
-                        if m:
-                            board_lines.append(f"- ID:{item.id}|image|Document Page {m.group(2)} ({content_str})")
-                        else:
-                            board_lines.append(f"- ID:{item.id}|image|{content_str}")
-                    elif item.content_type == "json_quiz":
-                        try:
-                            import json
-                            q_data = json.loads(content_str)
-                            q_text = str(q_data.get("question", ""))[:80]
-                            board_lines.append(f"- ID:{item.id}|json_quiz|Q: {q_text}")
-                        except Exception:
-                            board_lines.append(f"- ID:{item.id}|json_quiz|{content_str[:80]}")
-                    elif len(content_str) > 120:
-                        board_lines.append(f"- ID:{item.id}|{item.content_type}|{content_str[:120]}...")
-                    else:
-                        board_lines.append(f"- ID:{item.id}|{item.content_type}|{content_str}")
+                from app.agents.classroom_agent.services.hydration.history_builder import format_board_item
+                board_lines = [format_board_item(item) for item in visible_items]
 
                 if board_lines:
                     board_ctx = f"<current_blackboard>\nVISIBLE CARDS ON SCREEN (Total {len(board_lines)}):\n" + "\n".join(board_lines) + "\n(To clean stale or unrelated cards: call manage_board_grid(action='clear') or action='remove', item_id='<ID>')\n</current_blackboard>"
@@ -80,6 +61,30 @@ class ContextPipelineService:
                     parts.append(board_history.strip())
                 if docs_section.strip():
                     parts.append(docs_section.strip())
+
+                if active_doc and active_page:
+                    from app.shared.tools.document_tool import _extract_single_doc
+                    try:
+                        page_content, _ = await _extract_single_doc(active_doc, "", active_page, active_page)
+                        parts.append(f"<active_document_memory>\n{page_content}\n"
+                                     "A short follow-up such as 'continue' refers to this document and current exercise. "
+                                     "Finish its pending step before moving to another exercise or page.\n</active_document_memory>")
+                    except Exception as error:
+                        parts.append(f"Active document: {active_doc.filename}; page {active_page}. "
+                                     f"Visual reading unavailable: {error}. Retry read_project_document; do not invent content.")
+
+                if documents:
+                    try:
+                        from app.shared.services.document_index_service import document_index_service
+                        idx_info = await document_index_service.get_session_documents_index(
+                            documents=list(documents),
+                            active_doc_id=active_doc.id if active_doc else None
+                        )
+                        related_context_prompt = idx_info.get("prompt_context", "")
+                        if related_context_prompt.strip():
+                            parts.append(related_context_prompt.strip())
+                    except Exception:
+                        pass
                     
                 return "\n\n".join(parts)
             return ""

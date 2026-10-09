@@ -2,16 +2,16 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, Response, Request, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.db.connection import get_db
 from app.schemas.admin_auth_schema import AdminLoginRequest, AdminLoginResponse, AdminUserResponse
 from app.shared.services.admin_auth_service import authenticate_admin_user
 from app.security.dependencies import get_current_admin_user
-from app.security.jwt_handler import create_access_token, create_refresh_token, verify_token
-from app.models.user import User
+from app.security.jwt_handler import create_access_token, create_refresh_token
 from app.models.token_blocklist import TokenBlocklist
+from app.models.user import User
 from app.common.enums import OrgUserRole
-from app.api.v1.routes.auth import _cookie_params, _hash_token, set_auth_cookies
+from app.api.v1.routes.auth import _cookie_params, _hash_token
 from app.core.rate_limiter import limiter
 
 router = APIRouter()
@@ -88,28 +88,6 @@ async def admin_refresh_token(
     result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
     blocked = result.scalars().first()
     if blocked:
-        now = datetime.now(timezone.utc)
-        blocked_at = blocked.blocked_at
-        if blocked_at and blocked_at.tzinfo is None:
-            blocked_at = blocked_at.replace(tzinfo=timezone.utc)
-        if blocked_at and (now - blocked_at).total_seconds() < 30:
-            user_id = verify_token(token, is_refresh=True)
-            if user_id:
-                result_user = await db.execute(
-                    select(User).options(selectinload(User.organization)).filter(User.id == user_id)
-                )
-                user = result_user.scalars().first()
-                if user and user.is_active and user.role == OrgUserRole.SUPER_ADMIN:
-                    new_access_token = create_access_token(subject=str(user.id))
-                    new_refresh_token = create_refresh_token(subject=str(user.id))
-                    set_admin_auth_cookies(request, response, new_access_token, new_refresh_token)
-                    return {
-                        "message": "Admin session refreshed successfully",
-                        "user": user,
-                        "access_token": new_access_token,
-                        "refresh_token": None
-                    }
-
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
     from app.shared.services.auth_service import refresh_user_token
@@ -118,8 +96,16 @@ async def admin_refresh_token(
     if user.role != OrgUserRole.SUPER_ADMIN:
         raise HTTPException(status_code=403, detail="Forbidden: Superadmin privileges required")
 
-    # Invalidate old refresh token
-    db.add(TokenBlocklist(jti=token_hash))
+    # Only the transaction that first consumes this token may issue cookies.
+    claimed = await db.execute(
+        pg_insert(TokenBlocklist)
+        .values(jti=token_hash, blocked_at=datetime.now(timezone.utc))
+        .on_conflict_do_nothing(index_elements=["jti"])
+        .returning(TokenBlocklist.jti)
+    )
+    if claimed.scalar_one_or_none() is None:
+        await db.rollback()
+        raise HTTPException(status_code=401, detail="Token has been revoked")
     await db.commit()
 
     from app.shared.services.token_cleanup_service import maybe_cleanup_blocklist
@@ -161,14 +147,12 @@ async def admin_logout(request: Request, response: Response, db: AsyncSession = 
                 unique_hashes.add(_hash_token(tok_clean))
 
     for t_hash in unique_hashes:
-        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
-        if not result.scalars().first():
-            db.add(TokenBlocklist(jti=t_hash, blocked_at=datetime.now(timezone.utc)))
-
-    try:
-        await db.commit()
-    except Exception:
-        await db.rollback()
+        await db.execute(
+            pg_insert(TokenBlocklist)
+            .values(jti=t_hash, blocked_at=datetime.now(timezone.utc))
+            .on_conflict_do_nothing(index_elements=["jti"])
+        )
+    await db.commit()
 
     # Thoroughly delete all admin and user session cookies across domain and host scopes
     params = _cookie_params(request)

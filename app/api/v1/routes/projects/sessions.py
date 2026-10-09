@@ -47,7 +47,7 @@ async def create_project_session(
     from app.shared.services.pricing_service import calculate_session_credits
     required_credits = calculate_session_credits(payload.max_time_minutes)
 
-    user_stmt = select(User).where(User.id == current_user.id).with_for_update()
+    user_stmt = select(User).where(User.id == current_user.id).with_for_update().execution_options(populate_existing=True)
     user_res = await db.execute(user_stmt)
     user = user_res.scalars().first()
     if not user:

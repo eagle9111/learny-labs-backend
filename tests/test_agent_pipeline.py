@@ -21,6 +21,26 @@ from app.agents.classroom_agent.services.streaming.tts_chunker import (
 )
 
 
+@pytest.fixture(autouse=True)
+def isolated_pipeline_dependencies():
+    """Unit trajectories must not contact the configured database, Redis or TTS."""
+    db = AsyncMock()
+    db.add = MagicMock()
+    result = MagicMock()
+    result.first.return_value = None
+    result.scalars.return_value.first.return_value = None
+    result.scalars.return_value.all.return_value = []
+    db.execute.return_value = result
+    context = MagicMock()
+    context.__aenter__ = AsyncMock(return_value=db)
+    context.__aexit__ = AsyncMock(return_value=False)
+    with patch('app.agents.classroom_agent.services.classroom_agent_service.AsyncSessionLocal', return_value=context), \
+         patch('app.shared.services.cache_service.cache_service._get_redis', new=AsyncMock(return_value=None)), \
+         patch('app.agents.classroom_agent.services.classroom_agent_service.tts_service.synthesize', new=AsyncMock(return_value=None)), \
+         patch('app.agents.classroom_agent.services.agent_observability.trace_turn'):
+        yield
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 1. SSE Formatter Tests
 # ═══════════════════════════════════════════════════════════════════
@@ -221,7 +241,7 @@ class TestToolRegistry:
             mock_exec.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_route_truncates_large_results(self):
+    async def test_route_preserves_large_structured_results(self):
         from app.agents.classroom_agent.tools.tool_registry import route_tool_call
         big_content = "x" * 5000
         with patch("app.agents.classroom_agent.tools.board_tool.execute", new_callable=AsyncMock) as mock_exec:
@@ -229,7 +249,7 @@ class TestToolRegistry:
             result, msgs = await route_tool_call(
                 "manage_board_grid", {"action": "add", "content": "hello"}, None, "fake-session"
             )
-            assert "[TRUNCATED FOR SIZE]" in result["result"]
+            assert result["result"] == big_content
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -465,7 +485,73 @@ class TestAgentPipeline:
             events = await _collect_events(service, session_id, "infinite loop test")
             parsed = _parse_sse_events(events)
 
-            assert any("rephrase" in p.get("text", "").lower() for p in parsed)
+            assert any(p.get("type") == "error" and "before completing" in p.get("message", "") for p in parsed)
+            assert any(p.get("type") == "turn_complete" for p in parsed)
+
+    @pytest.mark.asyncio
+    async def test_agent_continues_after_speech_and_visual_for_multiple_rounds(self):
+        """Visual submission and speech must not end an incomplete agent task."""
+        service = ClassroomAgentService()
+        session_id = str(uuid.uuid4())
+
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+                   return_value=[types.Content(role="user", parts=[types.Part.from_text(text="loop test")])]), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
+
+            mock_tts.synthesize = AsyncMock(return_value=None)
+
+            mock_stream.side_effect = [
+                *[_make_tool_stream("render_simulation", {"title": f"Step {i}"}, tool_id=f"call_{i}", speech_text="I am preparing the simulation." if i == 0 else None) for i in range(7)],
+                _make_text_stream("The requested work is complete."),
+            ]
+            mock_route.return_value = ({"status": "success"}, [])
+
+            events = await _collect_events(service, session_id, "Explain the engine cycle and all of its steps")
+            parsed = _parse_sse_events(events)
+
+            assert mock_stream.call_count == 8
+            assert mock_route.await_count == 7
+            assert any("requested work is complete" in p.get("text", "") for p in parsed)
+            assert any(p.get("type") == "turn_complete" for p in parsed)
+
+    @pytest.mark.asyncio
+    async def test_agent_continues_when_text_hits_a_token_boundary(self):
+        """A truncated text response requires another model round automatically."""
+        service = ClassroomAgentService()
+        session_id = str(uuid.uuid4())
+
+        with patch("app.agents.classroom_agent.services.classroom_agent_service.session_archive_service.save_classroom_transcript", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.build_history_contents", new_callable=AsyncMock,
+                   return_value=[types.Content(role="user", parts=[types.Part.from_text(text="loop test")])]), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_tts_language", new_callable=AsyncMock, return_value="en-US"), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.resolve_max_output_tokens", new_callable=AsyncMock, return_value=4096), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.generate_user_input_study_instruction", new_callable=AsyncMock, return_value=("", None)), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.tts_service") as mock_tts, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.finalize_turn", new_callable=AsyncMock), \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.llm_service.stream_chat") as mock_stream, \
+             patch("app.agents.classroom_agent.services.classroom_agent_service.route_tool_call", new_callable=AsyncMock) as mock_route:
+
+            mock_tts.synthesize = AsyncMock(return_value=None)
+
+            async def partial():
+                from app.core.llm import LLMStreamChunk
+                yield LLMStreamChunk(text="The first part of the explanation. ", finish_reason="length")
+            mock_stream.side_effect = [partial(), _make_text_stream("The requested work is complete.")]
+            mock_route.return_value = ({"status": "success"}, [])
+
+            events = await _collect_events(service, session_id, "Explain the engine cycle and all of its steps")
+            parsed = _parse_sse_events(events)
+
+            assert mock_stream.call_count == 2
+            assert "token limit" in mock_stream.call_args_list[1].kwargs["messages"][-1].content
+            assert any("requested work is complete" in p.get("text", "") for p in parsed)
             assert any(p.get("type") == "turn_complete" for p in parsed)
 
     @pytest.mark.asyncio
@@ -516,6 +602,7 @@ class TestAgentPipeline:
 
             # Mock session query
             mock_result = MagicMock()
+            mock_result.first.return_value = None
             mock_result.scalars.return_value.first.return_value = MagicMock(
                 last_resumed_at=None, time_consumed_minutes=0.0
             )

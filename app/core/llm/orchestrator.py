@@ -163,6 +163,7 @@ class LLMService:
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         tools: Optional[List[ToolDefinition]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> AsyncGenerator[LLMStreamChunk, None]:
         """
         Streams a chat completion using the provider chain with automatic fallback on initial stream error.
@@ -184,15 +185,22 @@ class LLMService:
 
             for attempt in range(max_attempts):
                 try:
-                    stream_iter = prov_inst.stream_chat(
-                        messages=messages,
-                        model=prov_model,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        tools=tools,
-                    ).__aiter__()
+                    stream_kwargs: Dict[str, Any] = {
+                        "messages": messages,
+                        "model": prov_model,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
+                        "tools": tools,
+                    }
+                    if thinking_budget is not None:
+                        import inspect
+                        sig = inspect.signature(prov_inst.stream_chat)
+                        if "thinking_budget" in sig.parameters:
+                            stream_kwargs["thinking_budget"] = thinking_budget
 
-                    FIRST_CHUNK_TIMEOUT = 5
+                    stream_iter = prov_inst.stream_chat(**stream_kwargs).__aiter__()
+
+                    FIRST_CHUNK_TIMEOUT = 15
                     try:
                         first_chunk = await asyncio.wait_for(
                             anext(stream_iter),
@@ -302,12 +310,21 @@ class LLMService:
         system_instruction: Optional[str] = None,
         temperature: float = 0.2,
         max_tokens: Optional[int] = None,
+        provider: Optional[str] = None,
+        model: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Convenience helper to generate structured JSON from a simple prompt.
+        Supports provider and model overrides (e.g. for high-reasoning routes).
         """
         messages = []
         if system_instruction:
             messages.append(ChatMessage(role=LLMRole.SYSTEM, content=system_instruction))
         messages.append(ChatMessage(role=LLMRole.USER, content=prompt))
-        return await self.generate_json(messages=messages, temperature=temperature, max_tokens=max_tokens)
+        return await self.generate_json(
+            messages=messages,
+            provider=provider,
+            model=model,
+            temperature=temperature,
+            max_tokens=max_tokens
+        )

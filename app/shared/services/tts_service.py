@@ -8,6 +8,7 @@ import base64
 import os
 import wave
 import hashlib
+import threading
 from collections import defaultdict
 from app.core.config import get_settings
 from app.shared.services.cache_service import cache_service
@@ -29,7 +30,10 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r'\[/?BOARD\]', ' ', text, flags=re.IGNORECASE)
     # 3. Remove markdown code blocks completely (TTS should not read raw code)
     text = re.sub(r'```[\s\S]*?```', ' ', text)
-    # 3.1 Remove inline code completely if it's very symbol-heavy, but usually stripping backticks is enough.
+    # 3.1 Remove markdown tables (| col1 | col2 |) completely from spoken TTS
+    text = re.sub(r'(\|(?:\s*[^|\n]+\s*\|){2,})', ' ', text)
+    text = re.sub(r'(?:^\s*\|[^\n]+\|\s*$\n?)+', ' ', text, flags=re.MULTILINE)
+    # 3.2 Remove inline code completely if it's very symbol-heavy, but usually stripping backticks is enough.
     # 4. Remove image links ![alt](url) -> ""
     text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', ' ', text)
     # 5. Replace markdown links [text](url) -> text
@@ -74,7 +78,15 @@ def clean_markdown_for_tts(text: str) -> str:
     text = re.sub(r',\s*,+', ', ', text)
     text = re.sub(r',\s*([.!?])', r'\1', text)
     # 13. Convert LaTeX fractions and common math symbols to spoken words
-    text = re.sub(r'\\d?frac\{([^}]+)\}\{([^}]+)\}', r'\1 over \2', text)
+    # Reduce nested fractions from the innermost braces outwards; a single regex pass
+    # used to leave raw command names and glued numbers in complex fractions.
+    for _ in range(16):
+        text, count = re.subn(r'\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}', r'\1 over \2', text)
+        if not count:
+            break
+    text = re.sub(r'\\(?:left|right)\b', '', text)
+    text = re.sub(r'\\sqrt\{([^{}]+)\}', r'square root of \1', text)
+    text = re.sub(r'(?<=\d)\s*/\s*(?=-?\d)', ' over ', text)
     text = re.sub(r'\\(alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\b', r'\1', text, flags=re.IGNORECASE)
     text = re.sub(r'\\(Gamma|Delta|Theta|Lambda|Xi|Pi|Sigma|Upsilon|Phi|Psi|Omega)\b', r'\1', text)
     greek_map = {
@@ -125,10 +137,11 @@ def clean_markdown_for_tts(text: str) -> str:
 class TTSService:
     def __init__(self):
         self.active_tasks = 0
-        self.MAX_CONCURRENT_TASKS = max(4, (os.cpu_count() or 4) * 2)
+        self.MAX_CONCURRENT_TASKS = 4
         # Dedicated Edge-TTS semaphore to avoid connection flooding/rate-limits
         self.edge_semaphore = asyncio.Semaphore(4)
         self.voices = {}  # Cache loaded PiperVoice instances
+        self.voice_locks: dict[str, threading.Lock] = {}
         self.audio_cache: dict[str, str] = {}  # In-memory bounded cache: hash -> base64
         self.MAX_AUDIO_CACHE_SIZE = 1500
         # Per-client sliding window rate limiter: client_id -> list of timestamps
@@ -187,7 +200,7 @@ class TTSService:
         else:
             voice_id = lang_female_defaults.get(lang, "en_US-lessac-medium")
 
-        cache_key = hashlib.sha256(f"{text.strip()}:{lang}:{voice_id}".encode("utf-8")).hexdigest()
+        cache_key = hashlib.sha256(f"speech-v3:{text.strip()}:{lang}:{voice_id}".encode("utf-8")).hexdigest()
         if use_cache:
             cached_audio = await cache_service.get_tts_audio(cache_key)
             if cached_audio:
@@ -302,20 +315,23 @@ class TTSService:
             print(f"[TTSService] ⚠️ Piper ONNX model not found: {onnx_path}")
             return None
 
+        # Piper's phonemizer and a loaded voice are shared across concurrent sentence jobs.
+        # Serialize each voice's synthesis, including its initial model load.
+        voice_lock = self.voice_locks.setdefault(onnx_path, threading.Lock())
+
         def run_piper_sync():
             from piper import PiperVoice
             from piper.config import SynthesisConfig
 
-            if onnx_path not in self.voices:
-                self.voices[onnx_path] = PiperVoice.load(onnx_path)
-
-            voice = self.voices[onnx_path]
-            wav_io = io.BytesIO()
-            # length_scale=1.14 produces ~14% slower, well-enunciated speech ideal for learners
-            syn_config = SynthesisConfig(length_scale=1.14)
-            with wave.open(wav_io, "wb") as wav_file:
-                voice.synthesize_wav(text, wav_file, syn_config=syn_config)
-            return base64.b64encode(wav_io.getvalue()).decode("utf-8")
+            with voice_lock:
+                if onnx_path not in self.voices:
+                    self.voices[onnx_path] = PiperVoice.load(onnx_path)
+                voice = self.voices[onnx_path]
+                wav_io = io.BytesIO()
+                syn_config = SynthesisConfig(length_scale=1.14, volume=0.85)
+                with wave.open(wav_io, "wb") as wav_file:
+                    voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+                return base64.b64encode(wav_io.getvalue()).decode("utf-8")
 
         try:
             b64_audio = await asyncio.to_thread(run_piper_sync)

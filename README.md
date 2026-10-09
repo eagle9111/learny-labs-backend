@@ -14,7 +14,7 @@ The **Learny Labs Backend** is a high-performance, asynchronous FastAPI service 
 
 - **⚡ Real-Time SSE Streaming Engine**: Streams AI responses token-by-token alongside autonomous tool activations over Server-Sent Events (`text/event-stream`).
 - **🛠️ Autonomous Agent Educational Tools**:
-  - **`search_image`**: Queries Wikipedia & Wikimedia Commons API to fetch educational diagrams, formulas, and scientific visual assets.
+  - **`search_image`**: Queries Wikipedia & Wikimedia Commons API to fetch educational diagrams, historical references, and visual assets.
   - **`board_grid`**: Dynamically updates the interactive digital blackboard layout.
   - **`question_analyzer`**: Assesses student question complexity, target subject, and pedagogical goal.
   - **`student_intent`**: Real-time monitoring of student comprehension and engagement level.

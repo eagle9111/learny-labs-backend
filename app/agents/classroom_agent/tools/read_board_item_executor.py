@@ -31,6 +31,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         if not item:
             return {"status": "error", "message": f"Board item with ID '{item_id}' not found in this session."}, []
 
+
         return {
             "status": "success",
             "item_id": str(item.id),

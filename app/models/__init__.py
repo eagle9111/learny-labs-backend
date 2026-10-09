@@ -27,8 +27,18 @@ from app.models.pricing_plan import PricingPlan
 from app.models.payment_transaction import PaymentTransaction
 from app.models.credit_transfer import CreditTransfer
 from app.models.app_review import AppReview
+from app.models.concept_mastery import (
+    Concept,
+    ConceptPrerequisite,
+    StudentConceptMastery,
+    StudentMisconception,
+)
+from app.models.document_chunk import DocumentChunk
+from app.models.promo_code import PromoCode, PromoCodeRedemption
 
 __all__ = [
+    "PromoCode",
+    "PromoCodeRedemption",
     "AppReview",
     "User",
     "UserConnector",
@@ -58,6 +68,11 @@ __all__ = [
     "PricingPlan",
     "PaymentTransaction",
     "CreditTransfer",
+    "Concept",
+    "ConceptPrerequisite",
+    "StudentConceptMastery",
+    "StudentMisconception",
+    "DocumentChunk",
 ]
 
 

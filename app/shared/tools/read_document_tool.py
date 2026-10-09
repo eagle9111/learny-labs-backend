@@ -4,14 +4,15 @@ def get_read_document_tool() -> types.FunctionDeclaration:
     return types.FunctionDeclaration(
         name="read_project_document",
         description=(
-            "Read, search, and extract text, problems, diagrams, and data from attached project documents, sheets, homework, or PDFs. "
-            "Features intelligent scanning: automatically detects substantive educational pages, preserves diagrams and image-based pages, "
-            "and skips blank pages, copyright notices, and off-topic content. When pages are skipped, explains reasons transparently. "
+            "Visually read problems, diagrams, tables, formulas, and data with cached Qwen Vision from attached project documents, sheets, homework, or PDFs. "
+            "Preserves physical page numbers and visual layout. "
+            "Only requested pages are inspected; never imply the whole file was searched. "
             "Reads 3 pages at a time by default to keep token usage lean. "
             "PAGE NAVIGATION & CONTINUATION: When the student asks to go to a specific page (e.g. 'go to page 18'), "
             "set start_page to that page number and end_page to start_page+2. "
             "When the student asks to continue (e.g. 'continue', 'next page', 'continue within the book'), "
-            "leave start_page empty or set it to current_page+1 to advance seamlessly. DO NOT restart from Page 1! "
+            "keep start_page at the active page while finishing the current problem; advance only when the student asks for the next page or the current page is completed. DO NOT restart from Page 1! "
+            "HONESTY MANDATE: If a problem or query is not found in the document, this tool returns 'not_found'. Tell the student honestly that it was not found instead of fabricating answers. "
             "Display the page image on the board using manage_board_grid with content_type='image' ONLY IF the document strictly matches the subject and exercise currently under discussion. "
             "When multiple documents are attached, always pass the specific filename to read the relevant document."
         ),
@@ -36,7 +37,7 @@ def get_read_document_tool() -> types.FunctionDeclaration:
                 ),
                 "force_vision": types.Schema(
                     type=types.Type.BOOLEAN,
-                    description="Set to true to perform a full visual scan of the page image via DeepSeek/Gemini Vision. Use when pages have complex columns, tables, formulas, or if the student says a problem was misread."
+                    description="All page reads always use Qwen Vision with caching. Retained for compatibility."
                 ),
             },
             required=[]

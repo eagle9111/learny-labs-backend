@@ -18,5 +18,5 @@ class AppReview(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
-    user = relationship("User", backref="app_reviews", lazy="joined")
+    user = relationship("User", back_populates="app_reviews", passive_deletes=True)
     session = relationship("Session", lazy="select")

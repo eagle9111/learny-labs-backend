@@ -98,7 +98,10 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         if not raw_content:
             return {"status": "error", "message": "content required for add/replace action"}, sse_chunks
 
-        content_type, content = normalize_board_content(raw_content_type, raw_content)
+        try:
+            content_type, content = normalize_board_content(raw_content_type, raw_content)
+        except ValueError as error:
+            return {"status": "error", "message": f"{error} Repair the chart data and resubmit; no board changes were made."}, []
 
         if db and session_id:
             if clear_prev:
@@ -118,7 +121,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             added_item = result["item"]
             sse_chunks.append(format_sse('board_grid_update', action='add', id=added_item["id"], content=added_item["content"], content_type=added_item["content_type"], priority=added_item["priority"]))
             await session_archive_service.save_classroom_board_note(db, session_id, added_item["content"])
-            return {"status": "success", "result": f"Added item to board with ID {added_item['id']}" + (" (board wiped)" if clear_prev else "")}, sse_chunks
+            return {"status": "success", "item": added_item, "result": f"Added item to board with ID {added_item['id']}" + (" (board wiped)" if clear_prev else "")}, sse_chunks
         
         # Fallback if no DB
         if clear_prev:

@@ -24,6 +24,7 @@ class SessionBoardHistory(Base):
     content: Mapped[str] = Column(Text, nullable=False)  # type: ignore
     previous_content: Mapped[Optional[str]] = Column(Text, nullable=True)  # type: ignore
     
+    status: Mapped[str] = Column(String, default="success", server_default="success", nullable=False, index=True)  # type: ignore # 'success', 'working', 'failed', 'error'
     status_before: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore # 'visible', 'hidden', 'none'
     status_after: Mapped[Optional[str]] = Column(String, nullable=True)  # type: ignore # 'visible', 'hidden', 'archived'
     

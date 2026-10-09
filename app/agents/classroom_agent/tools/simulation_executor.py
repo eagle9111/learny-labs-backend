@@ -42,9 +42,10 @@ def _normalize_parameters(raw_params: Any) -> list[dict[str, Any]]:
                     "max": v.get("max", 100),
                     "default": v.get("default", v.get("min", 0)),
                     "step": v.get("step", 1),
+                    "options": v.get("options", []),
                     "unit": v.get("unit", "")
                 })
-            elif isinstance(v, (int, float)):
+            elif isinstance(v, (int, float)) and not isinstance(v, bool):
                 normalized_list.append({
                     "name": k.replace("_", " ").title(),
                     "key": str(k),
@@ -68,10 +69,14 @@ def _normalize_parameters(raw_params: Any) -> list[dict[str, Any]]:
         for p in raw_params:
             if isinstance(p, dict):
                 name = str(p.get("name") or p.get("key") or "Parameter")
-                key = str(p.get("key") or p.get("name") or "param").lower().replace(" ", "_")
+                key = str(p.get("key") or p.get("name") or "param").replace(" ", "_")
+                p_type = str(p.get("type", "slider")).lower()
+                if p_type in ("button", "action") and re.search(r'\b(generate|regenerate|spawn|create[-_\s]*new|randomize[-_\s]*new|new[-_\s]*model|new[-_\s]*scenario|new[-_\s]*items|new[-_\s]*system|new[-_\s]*problem|make[-_\s]*new|fetch[-_\s]*new|sample[-_\s]*new)\b', f"{name} {key}", re.I):
+                    continue
                 p_copy = dict(p)
                 p_copy["name"] = name
                 p_copy["key"] = key
+                p_copy["type"] = p_type
                 out.append(p_copy)
         return out
     return []
@@ -81,11 +86,30 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
     simulation_type = fn_args.get("simulation_type", "physics")
     description = fn_args.get("description", "Interactive concept visualizer")
     code = _clean_code_fence(fn_args.get("code", ""))
+    concept = str(fn_args.get("concept") or "").strip() or f"{title} {description}"
+
+    if code.startswith("{") and code.endswith("}"):
+        try:
+            p_code = json.loads(code)
+            if isinstance(p_code, dict) and p_code.get("code"):
+                code = _clean_code_fence(p_code["code"])
+                if p_code.get("title") and title == "Interactive Simulation":
+                    title = p_code["title"]
+                if p_code.get("description") and description == "Interactive concept visualizer":
+                    description = p_code["description"]
+        except Exception:
+            pass
+
     if not code:
-        return {"status": "error", "message": "render_simulation requires executable 2D HTML5 canvas JavaScript drawing code in the 'code' parameter."}, []
+        return {"status": "error", "message": "Simulation code was not provided. Please provide JavaScript 2D canvas drawing code in 'code' parameter along with interactive parameters."}, []
 
     parameters = fn_args.get("parameters", [])
     normalized_params = _normalize_parameters(parameters)
+    from app.shared.services.simulation_validation_service import validate_simulation, wrap_simulation_code
+    code = wrap_simulation_code(code)
+    validation_error = await validate_simulation(code, normalized_params)
+    if validation_error:
+        return {"status": "error", "message": validation_error + " Fix the code and resubmit."}, []
     parameters_json = json.dumps(normalized_params)
 
     payload = {
@@ -100,11 +124,10 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
     sse_chunks = []
     if db and session_id:
         result, evicted_ids = await board_manager_service.add_item(
-            db, session_id, content_str, "simulation", "high"
+            db, session_id, content_str, "simulation", "high", status="working"
         )
-        if result.get("status") == "duplicate":
-            return {"status": "success", "result": f"Simulation '{title}' is already active on the board."}, []
-
+        # Re-deliver an existing canvas too: persisted board visibility does not
+        # prove that this browser has received/mounted the card.
         for e_id in evicted_ids:
             sse_chunks.append(format_sse('board_grid_update', action='remove', id=e_id))
         
@@ -117,10 +140,13 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             id=added_item["id"],
             content=added_item["content"],
             content_type='simulation',
+            title=title,
+            description=description,
             priority=added_item["priority"]
         ))
-        await session_archive_service.save_classroom_board_note(db, session_id, f"Simulation: {title}")
-        return {"status": "success", "result": f"Rendered simulation '{title}' with ID {added_item['id']}"}, sse_chunks
+        if result.get("status") != "duplicate":
+            await session_archive_service.save_classroom_board_note(db, session_id, f"Simulation: {title}")
+        return {"status": "success", "result": f"Submitted simulation '{title}' with ID {added_item['id']}. Browser execution is unverified; do not claim it was tested."}, sse_chunks
 
-    sse_chunks.append(format_sse('board_grid_update', action='add', content=content_str, content_type='simulation', priority='high'))
-    return {"status": "success", "result": f"Rendered simulation '{title}' (no DB)"}, sse_chunks
+    sse_chunks.append(format_sse('board_grid_update', action='add', content=content_str, content_type='simulation', priority='high', title=title, description=description))
+    return {"status": "success", "result": f"Submitted simulation '{title}'. Browser execution is unverified; do not claim it was tested."}, sse_chunks

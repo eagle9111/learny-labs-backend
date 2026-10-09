@@ -51,10 +51,19 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'<[\s\u061b;،,.\-_/]*\/?[\s\u061b;،,.\-_]*(?:identity|session_state|pedagogy|pipeline|mission|scope|memory|docs|time|voice|tools)\b[^>]*>', '', s, flags=re.IGNORECASE)
 
     # Replace em-dashes, en-dashes, horizontal bars, and clause-connecting hyphens with natural comma pauses
-    s = re.sub(r'[\u2013\u2014\u2015\u2012]\s*', ', ', s)
-    s = re.sub(r'\s+[-–—]\s+', ', ', s)
-    s = re.sub(r'\s*--+\s*', ', ', s)
-    s = re.sub(r'(?<=[a-zA-Z])\s*-\s*(?=[a-zA-Z])', ', ', s)
+    # BUT preserve markdown table dividers (e.g. |---|---| or |:---|---:|) and table data rows!
+    lines = s.split('\n')
+    processed_lines = []
+    for line in lines:
+        if re.match(r'^\s*\|[-:\s|]+\|\s*$', line) or re.match(r'^\s*\|(?:\s*[^|\n]+\s*\|)+\s*$', line):
+            processed_lines.append(line)
+        else:
+            l = re.sub(r'[\u2013\u2014\u2015\u2012]\s*', ', ', line)
+            l = re.sub(r'\s+[-–—]\s+', ', ', l)
+            l = re.sub(r'\s*--+\s*', ', ', l)
+            l = re.sub(r'(?<=[a-zA-Z])\s*-\s*(?=[a-zA-Z])', ', ', l)
+            processed_lines.append(l)
+    s = '\n'.join(processed_lines)
     # Clean up duplicate commas or comma before terminal punctuation
     s = re.sub(r',\s*,+', ', ', s)
     s = re.sub(r',\s*([.!?])', r'\1', s)
@@ -63,8 +72,8 @@ def sanitize_ai_text(text: Optional[str], strip: bool = True) -> str:
     s = re.sub(r'([a-zA-Z0-9])\s+([\'’](?:[a-zA-Z]+|\b))', r'\1\2', s)
     # Fix split brand names (e.g. "Lear ny" -> "Learny")
     s = re.sub(r'\bLear\s+ny\b', 'Learny', s, flags=re.IGNORECASE)
-    # Fix space before punctuation
-    s = re.sub(r'\s+([.,!?:;])', r'\1', s)
+    # Fix space before punctuation (not preceded by table cell pipe)
+    s = re.sub(r'(?<!\|)\s+([.,!?:;])', r'\1', s)
 
     return s.strip() if strip else s
 

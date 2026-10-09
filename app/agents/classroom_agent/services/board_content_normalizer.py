@@ -1,7 +1,9 @@
 import json
 import re
 import logging
-from typing import Any, Tuple
+import math
+from typing import Any, Tuple, TypeGuard
+from app.agents.classroom_agent.services.board_markdown import normalize_board_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -16,11 +18,15 @@ def _clean_json_string(raw: str) -> str:
 
 def _parse_markdown_table(md_text: str) -> Tuple[list[str], list[list[str]]] | None:
     """Parses standard markdown table (| Header 1 | Header 2 |) into columns and rows."""
-    lines = [line.strip() for line in md_text.strip().split('\n') if line.strip()]
-    if len(lines) < 2:
+    first_pipe = md_text.find("|")
+    last_pipe = md_text.rfind("|")
+    if first_pipe == -1 or last_pipe <= first_pipe:
         return None
-    
-    table_lines = [l for l in lines if '|' in l]
+
+    table_raw = md_text[first_pipe:last_pipe+1]
+    # Split rows separated by whitespace between closing and opening pipes: | ... | | ... |
+    table_raw = re.sub(r'\|\s+(?=\|)', '|\n', table_raw)
+    table_lines = [line.strip() for line in table_raw.split('\n') if line.strip() and line.strip().startswith('|')]
     if len(table_lines) < 2:
         return None
 
@@ -36,9 +42,9 @@ def _parse_markdown_table(md_text: str) -> Tuple[list[str], list[list[str]]] | N
     if not raw_headers:
         return None
 
-    # Check if second line is divider (e.g. |---|---|)
+    # Check if second line is divider (e.g. |---|---| or |:, |:, |)
     start_row_idx = 1
-    if len(table_lines) > 1 and all(set(c.replace(':', '').replace('-', '').strip()) == set() for c in extract_cells(table_lines[1])):
+    if len(table_lines) > 1 and all(set(c.strip()) <= set(":-|,= ") for c in extract_cells(table_lines[1])):
         start_row_idx = 2
 
     rows = []
@@ -132,119 +138,95 @@ def normalize_table_content(content: str) -> str:
         "rows": [["Information", cleaned.strip()]]
     }, ensure_ascii=False)
 
-def normalize_chart_content(content: str) -> str:
-    """
-    Normalizes chart data into strict canonical JSON supporting all chart types:
-    - cartesian: 4-quadrant math coordinate grid with numeric x and y points
-    - scatter: numeric (x, y) scatter plots
-    - line: series line graphs
-    - bar: categorical bar charts
-    - area: area under curve / shaded distributions
-    - pie: proportional circle/donut slices
-    """
-    cleaned = _clean_json_string(content)
+class InvalidChartContent(ValueError):
+    """Invalid chart data must be repaired, never replaced with invented values."""
+
+
+def is_legacy_placeholder_chart(content: str) -> bool:
     try:
-        parsed = json.loads(cleaned)
-    except Exception:
-        parsed = None
+        return json.loads(_clean_json_string(content)) == {"type": "bar", "data": [{"name": "Sample", "value": 100}]}
+    except (ValueError, TypeError):
+        return False
 
-    valid_types = {"line", "cartesian", "scatter", "bar", "pie", "area"}
-    type_aliases = {
-        "math": "cartesian",
-        "coordinate": "cartesian",
-        "function": "cartesian",
-        "plot": "cartesian",
-        "scatter_plot": "scatter",
-        "donut": "pie"
-    }
 
-    if isinstance(parsed, dict):
-        raw_type = str(parsed.get("type") or parsed.get("chart_type") or "bar").lower().strip()
-        chart_type = type_aliases.get(raw_type, raw_type)
-        if chart_type not in valid_types:
-            chart_type = "line" if ("data" in parsed and isinstance(parsed["data"], list) and parsed["data"] and "x" in parsed["data"][0]) else "bar"
+def normalize_chart_content(content: str) -> str:
+    """Canonicalize supported chart formats without inventing missing measurements."""
+    try:
+        parsed = json.loads(_clean_json_string(content))
+    except (ValueError, TypeError) as exc:
+        raise InvalidChartContent("Chart content must be valid JSON with actual numeric data.") from exc
+    if not isinstance(parsed, dict):
+        raise InvalidChartContent("Chart content must be an object with nonempty data.")
+    if is_legacy_placeholder_chart(content):
+        raise InvalidChartContent("The Sample/100 placeholder is not chart data. Supply the requested measurements.")
 
-        # 1. Format with Cartesian / Scatter coordinate points: [{"x": -3, "y": 2}, ...]
-        if "data" in parsed and isinstance(parsed["data"], list) and parsed["data"]:
-            first_item = parsed["data"][0]
-            if isinstance(first_item, dict) and ("x" in first_item or "y" in first_item):
-                clean_data = []
-                for d in parsed["data"]:
-                    if isinstance(d, dict):
-                        try:
-                            num_x = float(d.get("x", 0))
-                        except (ValueError, TypeError):
-                            num_x = 0.0
-                        try:
-                            num_y = float(d.get("y", 0))
-                        except (ValueError, TypeError):
-                            num_y = 0.0
-                        clean_data.append({
-                            "x": num_x,
-                            "y": num_y,
-                            "name": str(d.get("name", d.get("label", f"({num_x:g}, {num_y:g})")))
-                        })
-                result: dict = {
-                    "type": chart_type if chart_type in ["cartesian", "scatter", "line", "area"] else "cartesian",
-                    "data": clean_data
-                }
-                if "title" in parsed:
-                    result["title"] = str(parsed["title"])
-                if "x_label" in parsed or "xAxisLabel" in parsed:
-                    result["x_label"] = str(parsed.get("x_label", parsed.get("xAxisLabel", "x")))
-                if "y_label" in parsed or "yAxisLabel" in parsed:
-                    result["y_label"] = str(parsed.get("y_label", parsed.get("yAxisLabel", "y")))
-                return json.dumps(result, ensure_ascii=False)
+    aliases = {"math": "cartesian", "coordinate": "cartesian", "function": "cartesian",
+               "plot": "cartesian", "scatter_plot": "scatter", "donut": "pie", "column": "bar"}
+    raw_type = str(parsed.get("type") or parsed.get("chart_type") or "bar").lower().strip()
+    chart_type = aliases.get(raw_type, raw_type)
+    if chart_type not in {"line", "cartesian", "scatter", "bar", "pie", "area"}:
+        raise InvalidChartContent("Unsupported chart type. Use line, cartesian, scatter, bar, pie, or area.")
 
-        # 2. Format with categorical items: [{"name": "A", "value": 1}]
-        if "data" in parsed and isinstance(parsed["data"], list) and parsed["data"]:
-            first_item = parsed["data"][0]
-            if isinstance(first_item, dict) and ("name" in first_item or "label" in first_item or "value" in first_item):
-                clean_data = []
-                for d in parsed["data"]:
-                    if isinstance(d, dict):
-                        lbl = d.get("name", d.get("label", ""))
-                        try:
-                            val = float(d.get("value", 0))
-                        except (ValueError, TypeError):
-                            val = 0.0
-                        clean_data.append({
-                            "name": str(lbl),
-                            "value": val
-                        })
-                result = {
-                    "type": chart_type,
-                    "data": clean_data
-                }
-                if "title" in parsed:
-                    result["title"] = str(parsed["title"])
-                return json.dumps(result, ensure_ascii=False)
+    def number(value):
+        try:
+            if isinstance(value, bool) or value is None:
+                raise ValueError()
+            result = float(value)
+            if not math.isfinite(result):
+                raise ValueError()
+            return result
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise InvalidChartContent("Each chart point needs finite numeric values; missing values cannot be replaced with zero.") from exc
 
-        # 3. Format with labels + datasets: {"labels": ["A", "B"], "datasets": [{"data": [1, 2]}]}
-        labels = parsed.get("labels", [])
-        datasets = parsed.get("datasets", [])
-        if labels and datasets and isinstance(datasets, list) and isinstance(datasets[0], dict):
-            raw_vals = datasets[0].get("data", [])
+    data = parsed.get("data")
+    result = {"type": chart_type}
+    if isinstance(data, list) and data:
+        if not all(isinstance(point, dict) for point in data):
+            raise InvalidChartContent("Each chart data point must be an object.")
+        coordinates = any("x" in point or "y" in point for point in data)
+        if coordinates:
             clean_data = []
-            for idx, lbl in enumerate(labels):
-                val = raw_vals[idx] if idx < len(raw_vals) else 0
-                try:
-                    num_val = float(val)
-                except (ValueError, TypeError):
-                    num_val = 0.0
-                clean_data.append({"name": str(lbl), "value": num_val})
-            result = {
-                "type": chart_type,
-                "data": clean_data
-            }
-            if "title" in parsed:
-                result["title"] = str(parsed["title"])
-            return json.dumps(result, ensure_ascii=False)
+            for point in data:
+                x, y = number(point.get("x")), number(point.get("y"))
+                clean_data.append({"x": x, "y": y, "name": str(point.get("name", point.get("label", f"({x:g}, {y:g})")))})
+            result["type"] = chart_type if chart_type in {"cartesian", "scatter", "line", "area"} else "cartesian"
+            for target, alias in (("x_label", "xAxisLabel"), ("y_label", "yAxisLabel")):
+                if target in parsed or alias in parsed:
+                    result[target] = str(parsed.get(target, parsed.get(alias)))
+        else:
+            clean_data = [{"name": str(point.get("name", point.get("label", ""))),
+                           "value": number(point.get("value"))} for point in data]
+        result["data"] = clean_data
+    else:
+        labels, datasets = parsed.get("labels"), parsed.get("datasets")
+        if not isinstance(labels, list) or not labels or not isinstance(datasets, list) or not datasets or not isinstance(datasets[0], dict):
+            raise InvalidChartContent("Chart requires nonempty data or labels with a matching dataset.")
+        values = datasets[0].get("data")
+        if not isinstance(values, list) or len(values) != len(labels):
+            raise InvalidChartContent("Every chart label must have a corresponding numeric value.")
+        result["data"] = [{"name": str(label), "value": number(value)} for label, value in zip(labels, values)]
+    if "title" in parsed:
+        result["title"] = str(parsed["title"])
+    return json.dumps(result, ensure_ascii=False, allow_nan=False)
 
-    return json.dumps({
-        "type": "bar",
-        "data": [{"name": "Sample", "value": 100}]
-    }, ensure_ascii=False)
+def is_meaningful_quiz(parsed: Any) -> TypeGuard[dict[str, Any]]:
+    """Validates whether a dictionary is a real multiple-choice quiz with non-placeholder options."""
+    if not isinstance(parsed, dict):
+        return False
+    question = str(parsed.get("question") or parsed.get("prompt") or "").strip()
+    if not question:
+        return False
+    raw_opts = parsed.get("options") or parsed.get("choices")
+    if not isinstance(raw_opts, list) or len(raw_opts) < 2:
+        return False
+    clean_opts = [str(o).strip() for o in raw_opts if str(o).strip()]
+    if len(clean_opts) < 2:
+        return False
+    # Check if options are all dummy placeholders like "Option A", "Option B", "A", "B", "Choice A"
+    dummy_pattern = re.compile(r'^(?:option\s*[a-d]|choice\s*[a-d]|[a-d])$', re.IGNORECASE)
+    if all(dummy_pattern.match(o) for o in clean_opts):
+        return False
+    return True
 
 def normalize_quiz_content(content: str) -> str:
     """
@@ -257,13 +239,10 @@ def normalize_quiz_content(content: str) -> str:
     except Exception:
         parsed = None
 
-    if isinstance(parsed, dict):
-        question = str(parsed.get("question", "Quick Knowledge Check"))
-        raw_opts = parsed.get("options", ["Option A", "Option B"])
-        if isinstance(raw_opts, list):
-            options = [str(o) for o in raw_opts]
-        else:
-            options = ["Option A", "Option B"]
+    if is_meaningful_quiz(parsed):
+        question = str(parsed.get("question") or parsed.get("prompt") or "Knowledge Check").strip()
+        raw_opts = parsed.get("options") or parsed.get("choices") or []
+        options = [str(o).strip() for o in raw_opts if str(o).strip()]
 
         correct_idx = parsed.get("correct_index", parsed.get("correctIndex", 0))
         if isinstance(correct_idx, str):
@@ -286,10 +265,10 @@ def normalize_quiz_content(content: str) -> str:
         }, ensure_ascii=False)
 
     return json.dumps({
-        "question": "Which statement is correct?",
-        "options": ["Option A", "Option B"],
+        "question": "Practice Check",
+        "options": [],
         "correct_index": 0,
-        "explanation": "Review the concept above."
+        "explanation": ""
     }, ensure_ascii=False)
 
 def normalize_mermaid_content(content: str) -> str:
@@ -386,7 +365,10 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
     5. If it's a direct image URL -> promote to image
     6. If it's a dictionary with title/body/notes/text -> format into clean Markdown
     """
-    cleaned = _clean_json_string(content)
+    cleaned = content.strip()
+    candidate = _clean_json_string(content)
+    if re.match(r'^```(?:json|mermaid)\b', cleaned, re.I) or candidate.startswith(('{', '[')):
+        cleaned = candidate
 
     # Check for Mermaid code
     if cleaned.startswith(('graph ', 'flowchart ', 'sequenceDiagram', 'classDiagram', 'stateDiagram', 'erDiagram', 'gantt')):
@@ -407,15 +389,20 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
                     return "image", normalize_image_content(cleaned)
 
                 # 1. Quiz detection
-                if "question" in parsed and "options" in parsed:
-                    return "json_quiz", normalize_quiz_content(cleaned)
+                if ("question" in parsed or "prompt" in parsed) and ("options" in parsed or "choices" in parsed):
+                    if is_meaningful_quiz(parsed):
+                        return "json_quiz", normalize_quiz_content(cleaned)
                 
                 # 2. Table detection
                 if ("columns" in parsed or "headers" in parsed) and ("rows" in parsed or "data" in parsed):
                     return "json_table", normalize_table_content(cleaned)
                 
+                # 2.5 Simulation detection
+                if "code" in parsed and ("simulation_type" in parsed or "parameters_json" in parsed or "parameters" in parsed):
+                    return "simulation", _normalize_code_or_simulation("simulation", cleaned)[1]
+
                 # 3. Chart detection
-                if ("type" in parsed or "chart_type" in parsed) and ("data" in parsed or "labels" in parsed):
+                if ("type" in parsed or "chart_type" in parsed) and ("data" in parsed or "labels" in parsed) and "code" not in parsed and "simulation_type" not in parsed:
                     return "json_chart", normalize_chart_content(cleaned)
 
                 # 4. Text dictionary unpacking (title, body, notes, description, etc.)
@@ -423,9 +410,9 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
                 body = parsed.get("body") or parsed.get("text") or parsed.get("content") or parsed.get("notes") or parsed.get("description") or parsed.get("summary")
                 
                 if title and body:
-                    return "text", f"### {title}\n\n{body}".strip()
+                    return "text", normalize_board_markdown(f"### {title}\n\n{body}")
                 elif body:
-                    return "text", str(body).strip()
+                    return "text", normalize_board_markdown(body)
                 elif title:
                     return "text", f"### {title}".strip()
                 else:
@@ -434,10 +421,12 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
                     for k, v in parsed.items():
                         lines.append(f"**{k.replace('_', ' ').capitalize()}**: {v}")
                     return "text", "\n\n".join(lines)
+        except InvalidChartContent:
+            raise
         except Exception:
             pass
 
-    return "text", cleaned
+    return "text", normalize_board_markdown(cleaned)
 
 def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     """
@@ -447,11 +436,33 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     c_type = (content_type or "text").lower().strip()
     raw_content = str(content or "").strip()
 
+    if c_type in {"vocabulary", "timeline", "steps", "concept_map"}:
+        try:
+            parsed = json.loads(raw_content)
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("title"), str):
+                raise ValueError("Learning card needs a string title")
+            entries = parsed.get("entries")
+            if not isinstance(entries, list) or not entries:
+                raise ValueError("Learning card needs nonempty entries")
+            if any(not isinstance(entry, dict) or not isinstance(entry.get("label"), str) or not isinstance(entry.get("detail"), str) for entry in entries):
+                raise ValueError("Learning entries need label and detail strings")
+            return c_type, json.dumps(parsed, ensure_ascii=False)
+        except (ValueError, TypeError):
+            return "text", "This learning card could not be displayed. Ask your tutor to redraw it."
     if c_type == "json_table":
         return "json_table", normalize_table_content(raw_content)
     elif c_type == "json_chart":
         return "json_chart", normalize_chart_content(raw_content)
     elif c_type == "json_quiz":
+        cleaned = _clean_json_string(raw_content)
+        parsed = None
+        try:
+            parsed = json.loads(cleaned)
+        except Exception:
+            pass
+        if not is_meaningful_quiz(parsed):
+            q_text = str(parsed.get("question") or parsed.get("prompt") or raw_content) if isinstance(parsed, dict) else raw_content
+            return "text", normalize_board_markdown(f"### Practice Question\n\n{q_text}")
         return "json_quiz", normalize_quiz_content(raw_content)
     elif c_type == "mermaid_diagram":
         return "mermaid_diagram", normalize_mermaid_content(raw_content)
@@ -480,8 +491,26 @@ def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, s
     text = (raw_content or "").strip()
     try:
         parsed = json.loads(text)
-        if isinstance(parsed, dict) and ("code" in parsed or "parameters_json" in parsed):
-            return c_type, text
+        if isinstance(parsed, dict):
+            if "code" in parsed and isinstance(parsed["code"], str) and parsed["code"].strip():
+                # Check if "code" itself was accidentally wrapped in JSON
+                code_inner = parsed["code"].strip()
+                if code_inner.startswith("{") and code_inner.endswith("}"):
+                    try:
+                        inner_p = json.loads(code_inner)
+                        if isinstance(inner_p, dict) and "code" in inner_p:
+                            parsed["code"] = inner_p["code"]
+                    except Exception:
+                        pass
+                return c_type, json.dumps(parsed)
+            elif "parameters_json" in parsed and "code" in parsed:
+                return c_type, text
+            elif c_type == "simulation" and not parsed.get("code"):
+                # JSON object with title/desc but NO executable code - fallback to text card
+                card_title = parsed.get("title") or "Simulation Overview"
+                card_desc = parsed.get("description") or ""
+                card_body = f"### {card_title}\n\n{card_desc}" if card_desc else f"### {card_title}"
+                return "text", card_body
     except Exception:
         pass
 
@@ -514,6 +543,20 @@ def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, s
     if c_type == "simulation":
         cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
         cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+        if cleaned.startswith("{") and cleaned.endswith("}"):
+            try:
+                p_obj = json.loads(cleaned)
+                if isinstance(p_obj, dict):
+                    if p_obj.get("code") and isinstance(p_obj["code"], str):
+                        cleaned = p_obj["code"].strip()
+                    else:
+                        card_title = p_obj.get("title") or "Simulation Overview"
+                        card_desc = p_obj.get("description") or ""
+                        card_body = f"### {card_title}\n\n{card_desc}" if card_desc else f"### {card_title}"
+                        return "text", card_body
+            except Exception:
+                pass
+
         normalized = {
             "title": "Interactive Simulation",
             "simulation_type": "canvas",

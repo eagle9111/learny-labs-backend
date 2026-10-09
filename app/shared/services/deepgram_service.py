@@ -102,11 +102,19 @@ class DeepgramStreamingService:
                 # Task 1: Forward incoming audio chunks from Client -> Deepgram
                 async def client_to_dg():
                     try:
+                        received_bytes = 0
                         while True:
                             message = await client_ws.receive()
                             if "bytes" in message and message["bytes"]:
+                                received_bytes += len(message["bytes"])
+                                if len(message["bytes"]) > 256 * 1024 or received_bytes > 8 * 1024 * 1024:
+                                    await client_ws.close(code=1009, reason="Audio limit exceeded")
+                                    break
                                 await dg_ws.send(message["bytes"])
                             elif "text" in message and message["text"]:
+                                if len(message["text"]) > 1024:
+                                    await client_ws.close(code=1009)
+                                    break
                                 # Allow client control messages (e.g., CloseStream or keepalive)
                                 try:
                                     payload = json.loads(message["text"])
@@ -132,7 +140,6 @@ class DeepgramStreamingService:
                         async for raw_msg in dg_ws:
                             if isinstance(raw_msg, bytes):
                                 raw_msg = raw_msg.decode("utf-8", errors="ignore")
-                            logger.info(f"[DeepgramStreamingService] DG -> Client: {raw_msg[:250]}")
                             await client_ws.send_text(raw_msg)
                     except (WebSocketDisconnect, ConnectionClosed, asyncio.CancelledError):
                         pass
@@ -154,13 +161,13 @@ class DeepgramStreamingService:
                 task_dg_to_client = asyncio.create_task(dg_to_client())
                 task_dg_keepalive = asyncio.create_task(dg_keepalive())
 
-                done, pending = await asyncio.wait(
-                    [task_client_to_dg, task_dg_to_client, task_dg_keepalive],
-                    return_when=asyncio.FIRST_COMPLETED
-                )
-
-                for task in pending:
-                    task.cancel()
+                tasks = [task_client_to_dg, task_dg_to_client, task_dg_keepalive]
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
 
         except Exception as e:
             logger.error(f"[DeepgramStreamingService] Deepgram proxy error: {e}", exc_info=True)

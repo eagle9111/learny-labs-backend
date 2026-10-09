@@ -17,33 +17,31 @@ class ScopePipelineService:
                 .filter(SessionModel.id == s_uuid)
             )
             session = res.scalars().first()
-            if session and session.project:
-                return self.build_scope_prompt(session.project)
+            if session:
+                return self.build_scope_prompt(session.project, session)
             return self.build_scope_prompt(None)
         except Exception:
             return ""
 
     @staticmethod
-    def build_scope_prompt(project: Any) -> str:
+    def build_scope_prompt(project: Any, session: Any = None) -> str:
         """
-        Builds the metadata context prompt for the AI tutor using scope fields stored on the project.
+        Builds the personalization and learning objective context prompt for the AI tutor.
+        Learny Labs is domain-agnostic: supports any topic, craft, language, skill, or discipline.
         """
-        subject_val = getattr(project, 'subject', None) if project else None
+        learning_goal = getattr(session, 'learning_goal', None) if session else None
+        goal_str = str(learning_goal or "").strip()
         
-        grade = getattr(project, 'grade_level', None) if project else None
-        grade_val = getattr(grade, 'value', grade) if grade is not None else None
-        
-        curriculum = getattr(project, 'curriculum', None) if project else None
-        curriculum_val = getattr(curriculum, 'value', curriculum) if curriculum is not None else None
-        
-        grade_str = str(grade_val or "").lower()
-        rigor_note = ""
-        if "university" in grade_str or "institute" in grade_str or "college" in grade_str:
-            rigor_note = "\nACADEMIC LEVEL: UNIVERSITY. Maintain collegiate-level academic depth. NEVER give elementary-school arithmetic or childish word problems (such as buying shirts, counting change, or single-digit multiplication). Frame problems at authentic university standards."
-        elif any(f"grade {i}" in grade_str for i in range(9, 13)) or "high" in grade_str:
-            rigor_note = "\nACADEMIC LEVEL: HIGH SCHOOL. Maintain secondary-school curriculum depth. Do not give elementary arithmetic word problems."
+        goal_section = f"Session Learning Goal: {goal_str}\n" if goal_str else ""
 
-        scope_text = f"Subject: {subject_val or 'general'} | Grade Level: {grade_val or 'general'} | Curriculum: {curriculum_val or 'general'}{rigor_note}"
-        return scope_text
+        pedagogical_mandate = (
+            "LEARNER-CENTERED PERSONALIZATION:\n"
+            "- Adapt dynamically to the learner's responses, maturity, and pacing.\n"
+            "- Learny Labs teaches ANYTHING: creative arts, practical skills, languages, philosophy, business, technology, sciences, humanities, or specialized crafts.\n"
+            "- Never assume a subject is limited to STEM or formal schooling. Elevate the session around practical empowerment and intuitive breakthroughs.\n"
+            "- If the initial session goal is broad, open-ended, or ambiguous (e.g. single-word or open-ended goals), do not invent or assume an arbitrary exercise. Instead, ask the student to clarify their specific focus in Turn 1, post structured pathways on the board, and call update_learning_goal once confirmed."
+        )
+
+        return f"{goal_section}{pedagogical_mandate}".strip()
 
 scope_pipeline_service = ScopePipelineService()

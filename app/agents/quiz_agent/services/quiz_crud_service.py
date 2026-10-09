@@ -123,7 +123,7 @@ class QuizCrudService:
             has_document=has_document,
         )
 
-        user_stmt = select(User).where(User.id == user_id).with_for_update()
+        user_stmt = select(User).where(User.id == user_id).with_for_update().execution_options(populate_existing=True)
         user_res = await db.execute(user_stmt)
         user = user_res.scalars().first()
         if not user:

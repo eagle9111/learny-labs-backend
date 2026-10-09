@@ -46,6 +46,6 @@ async def test_memory_summarizer_coerces_lists_to_strings():
         assert "Quadratic Equations, Polynomials" == added_mem.topics_pending
         assert isinstance(added_mem.detected_misconceptions, str)
         assert "Confusing slope with y-intercept" == added_mem.detected_misconceptions
-        assert added_mem.current_page == 2
+        assert added_mem.current_page is None  # Only verified document navigation sets the cursor.
         mock_db.commit.assert_awaited_once()
         mock_advance.assert_awaited_once_with(mock_db, str(fake_session_id))

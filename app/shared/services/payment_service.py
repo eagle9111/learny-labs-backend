@@ -84,6 +84,13 @@ async def initiate_whish_checkout(
     # 0. Idempotency Check: if key provided, check for recent active or successful session
     clean_idempotency_key = idempotency_key.strip() if idempotency_key else None
     if clean_idempotency_key:
+        # Serialize keyed checkouts for this user before checking for a replay.
+        locked_user = (await db.execute(
+            select(User).where(User.id == user.id).with_for_update()
+            .execution_options(populate_existing=True)
+        )).scalars().first()
+        if locked_user is None:
+            raise HTTPException(status_code=404, detail="User not found")
         existing_tx_stmt = (
             select(PaymentTransaction)
             .where(
@@ -317,7 +324,14 @@ async def process_whish_callback(
     Handles Whish Pay GET callback for success or failure attempt.
     Saves comprehensive transaction logs for every attempt or settlement.
     """
-    transaction = await get_transaction_by_external_id(db, external_id)
+    # Serialize callbacks and refresh any transaction already in the identity map.
+    result = await db.execute(
+        select(PaymentTransaction)
+        .where(PaymentTransaction.external_id == external_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    transaction = result.scalars().first()
     if not transaction:
         logger.warning(f"[Payment Callback] Transaction not found for externalId: {external_id}")
         return None
@@ -336,9 +350,9 @@ async def process_whish_callback(
         "attempt_count": transaction.callback_count,
     })
 
-    # If transaction is already settled as SUCCESS, skip re-awarding (idempotency guard)
-    if transaction.status == PaymentStatus.SUCCESS.value:
-        logger.info(f"[Payment Callback] Transaction {external_id} already settled as SUCCESS. Skipping re-credit.")
+    # Successful and refunded transactions cannot award credits again.
+    if transaction.status in (PaymentStatus.SUCCESS.value, PaymentStatus.REFUNDED.value):
+        logger.info(f"[Payment Callback] Transaction {external_id} already settled. Skipping re-credit.")
         audit_events.append({
             "event": "CALLBACK_IGNORED_ALREADY_SETTLED",
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -391,14 +405,20 @@ async def process_whish_callback(
 
     # Process outcome strictly adhering to Whish Pay API specification:
     # 1. SUCCESS: collect_status == "success"
-    if collect_status == "success":
+    if envelope_status and collect_status == "success":
         transaction.status = PaymentStatus.SUCCESS.value
         transaction.settled_at = datetime.now(timezone.utc)
         transaction.error_code = None
         transaction.error_message = None
 
         # Award purchased credits to user
-        user = await db.get(User, transaction.user_id)
+        user = (await db.execute(
+            select(User).where(User.id == transaction.user_id).with_for_update()
+            .execution_options(populate_existing=True)
+        )).scalars().first()
+        if user is None:
+            await db.rollback()
+            raise HTTPException(status_code=409, detail="Payment owner is unavailable")
         if user:
             user.credits = (user.credits or 0) + transaction.credits
             logger.info(
@@ -420,23 +440,6 @@ async def process_whish_callback(
             ip_address=client_ip or transaction.ip_address,
             user_agent=client_user_agent or "WhishGateway/v1.4.4",
         ))
-
-        # Dispatch thank-you confirmation email with ticket number
-        try:
-            import asyncio
-            from app.shared.services.email_service import send_payment_receipt_email
-            asyncio.create_task(
-                send_payment_receipt_email(
-                    to_email=transaction.user_email,
-                    ticket_number=transaction.external_id,
-                    plan_name=transaction.plan_name or "Credit Package",
-                    credits=transaction.credits,
-                    amount_usd=transaction.amount,
-                    user_name=user.full_name if user else None,
-                )
-            )
-        except Exception as email_err:
-            logger.warning(f"[Payment] Failed to dispatch payment receipt email: {email_err}")
 
     # 2. REFUNDED: collect_status == "refunded"
     elif collect_status == "refunded":
@@ -504,6 +507,25 @@ async def process_whish_callback(
     transaction.raw_response = status_res
     await db.commit()
     await db.refresh(transaction)
+
+    if envelope_status and collect_status == "success":
+        # Dispatch thank-you confirmation email with ticket number
+        try:
+            import asyncio
+            from app.shared.services.email_service import send_payment_receipt_email
+            asyncio.create_task(
+                send_payment_receipt_email(
+                    to_email=transaction.user_email,
+                    ticket_number=transaction.external_id,
+                    plan_name=transaction.plan_name or "Credit Package",
+                    credits=transaction.credits,
+                    amount_usd=transaction.amount,
+                    user_name=user.full_name if user else None,
+                )
+            )
+        except Exception as email_err:
+            logger.warning(f"[Payment] Failed to dispatch payment receipt email: {email_err}")
+
     return transaction
 
 

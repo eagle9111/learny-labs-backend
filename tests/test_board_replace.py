@@ -49,3 +49,45 @@ async def test_manage_board_grid_replace_atomically_clears_and_adds():
         assert "clear" in event_str
         assert "add" in event_str
         assert "item-new-2" in event_str
+
+
+@pytest.mark.asyncio
+async def test_delete_active_board_item_returns_204():
+    from app.api.v1.routes.classroom import delete_active_board_item
+    from unittest.mock import MagicMock
+    from app.models.user import User
+
+    session_id = str(uuid.uuid4())
+    item_id = str(uuid.uuid4())
+
+    mock_user = MagicMock(spec=User)
+    mock_user.id = 123
+
+    mock_db = AsyncMock()
+    mock_session = MagicMock()
+    mock_session.user_id = 123
+
+    mock_item = MagicMock()
+    mock_item.id = uuid.UUID(item_id)
+    mock_item.session_id = uuid.UUID(session_id)
+    mock_item.status = "active"
+
+    mock_res_session = MagicMock()
+    mock_res_session.scalars.return_value.first.return_value = mock_session
+
+    mock_res_item = MagicMock()
+    mock_res_item.scalars.return_value.first.return_value = mock_item
+
+    mock_db.execute.side_effect = [mock_res_session, mock_res_item]
+
+    resp = await delete_active_board_item(
+        session_id=session_id,
+        item_id=item_id,
+        current_user=mock_user,
+        db=mock_db
+    )
+
+    assert resp.status_code == 204
+    assert mock_item.status == "hidden"
+    mock_db.commit.assert_awaited_once()
+

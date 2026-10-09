@@ -9,6 +9,7 @@ class SessionBoardHistoryDiagramResponse(BaseModel):
     session_id: UUID
     content_type: str
     content: str
+    status: str = "success"
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -27,6 +28,7 @@ class SessionBoardHistorySimulationResponse(BaseModel):
     session_id: UUID
     content_type: str
     content: str
+    status: str = "success"
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -38,4 +40,17 @@ class PaginatedSessionSimulationsResponse(BaseModel):
     page: int
     page_size: int
     has_more: bool
+
+
+class UpdateMediaStatusRequest(BaseModel):
+    status: str
+
+
+class DeleteBatchDiagramsRequest(BaseModel):
+    diagram_ids: list[UUID]
+
+
+class DeleteBatchSimulationsRequest(BaseModel):
+    simulation_ids: list[UUID]
+
 

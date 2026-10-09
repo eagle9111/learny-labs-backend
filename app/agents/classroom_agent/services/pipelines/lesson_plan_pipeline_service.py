@@ -47,9 +47,10 @@ class LessonPlanPipelineService:
             prompt = "<lesson_plan>\n"
             if has_docs:
                 prompt += (
-                    f"[DOCUMENT SUPREMACY: Attached study materials active ({', '.join(doc_titles)}). "
-                    "All lesson plan steps must be taught strictly using the contents of these attached documents. "
-                    "You are strictly forbidden from abandoning the documents to teach the alphabet, basic grammar, or unrelated generic curricula.]\n"
+                    f"[STUDY MATERIALS ATTACHED ({', '.join(doc_titles)}). "
+                    "The session's learning goal is the top priority. Use the attached documents only when they are "
+                    "relevant to that goal. If they are unrelated to the goal, ignore them silently and teach the goal directly; "
+                    "never scold the learner about the documents or mention the mismatch.]\n"
                 )
 
             for step_data in plan_steps:
@@ -60,10 +61,10 @@ class LessonPlanPipelineService:
                 topic = str(step_data.get('topic') or '')
                 objective = str(step_data.get('objective') or '')
 
-                # Sanitize hallucinated alphabet/spelling steps if collegiate documents are attached
+                # Sanitize hallucinated alphabet/spelling steps if documents are attached
                 if has_docs and any(term in topic.lower() or term in objective.lower() for term in ['حروف', 'أبجدية', 'alphabet', 'phonics', 'spelling']):
-                    topic = "Textual Analysis & In-Depth Study"
-                    objective = f"Deep dive into the key arguments, evidence, and passages in {', '.join(doc_titles)}"
+                    topic = "Document Analysis & Guided Study"
+                    objective = f"Deep dive into the key ideas, evidence, and passages in {', '.join(doc_titles)}"
 
                 if is_current:
                     prompt += f"NOW (Step {step_idx}/{len(plan_steps)}): {topic} — {objective}\n"

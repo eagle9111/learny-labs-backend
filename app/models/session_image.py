@@ -17,6 +17,7 @@ class SessionImage(Base):
     
     title = Column(String, nullable=False)
     image_url = Column(String, nullable=False)
+    status = Column(String, default="success", server_default="success", nullable=False, index=True)
     
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 

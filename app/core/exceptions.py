@@ -1,4 +1,3 @@
-import re
 import logging
 from fastapi import Request, FastAPI
 from fastapi.responses import JSONResponse
@@ -18,15 +17,10 @@ def _get_cors_headers(request: Request) -> dict[str, str]:
         return {}
 
     settings = get_settings()
-    cors_origin_regex = (
-        r"^https://([a-zA-Z0-9-]+\.)?(learny-labs\.com|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io)$"
-        if settings.ENVIRONMENT.lower() == "production"
-        else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
-    )
-
-    if origin in settings.cors_origins_list or bool(re.match(cors_origin_regex, origin)):
+    if origin in settings.cors_origins_list:
         return {
             "Access-Control-Allow-Origin": origin,
+            "Vary": "Origin",
             "Access-Control-Allow-Credentials": "true",
             "Access-Control-Allow-Methods": "*",
             "Access-Control-Allow-Headers": "*",

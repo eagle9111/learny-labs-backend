@@ -67,8 +67,10 @@ async def process_tts_chunk(
     audio_results = await asyncio.gather(*tasks)
 
     sse_chunks = []
-    for audio_content in audio_results:
-        if audio_content:
+    for text, audio_content in zip(text_chunks, audio_results):
+        if audio_content == 'FALLBACK_TO_WEB_TTS':
+            sse_chunks.append(format_sse('audio_fallback', text=clean_text_for_tts(text)))
+        elif audio_content:
             sse_chunks.append(format_sse('audio', audioContent=audio_content))
 
     return remaining_buffer, sse_chunks

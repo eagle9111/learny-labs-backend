@@ -267,13 +267,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 # 6. Global CORS Middleware (Outer wrapper for React Frontend connection - MUST BE ADDED LAST)
-# Supports learny-labs.com, vercel.app (e.g. learnylabs.vercel.app), ngrok tunnels, and local dev
-cors_origin_regex = (
-    r"^https://([a-zA-Z0-9-]+\.)?(learny-labs\.com|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io)$"
-    if settings.ENVIRONMENT.lower() == "production"
-    else r"^https?://([a-zA-Z0-9-]+\.)?(localhost|127\.0\.0\.1|learny-labs\.com|lvh\.me|vercel\.app|ngrok-free\.app|ngrok-free\.dev|ngrok\.app|ngrok\.io|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$"
-)
-
+# Only explicitly configured frontend origins may send credentialed requests.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
@@ -281,20 +275,21 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["*"],
-    allow_origin_regex=cors_origin_regex,
 )
 
 # 4. Global Exception Handlers
 setup_exception_handlers(app)
 
-from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support, stt, reviews, payments
+from app.api.v1.routes import auth, sessions, documents, classroom, projects, persona, learning_profile, tts, organization, admin, pricing, support, stt, reviews, payments, promo_codes
 
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["auth"])
 app.include_router(support.router, prefix="/api/v1/support", tags=["support"])
 app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
 app.include_router(pricing.router, prefix="/api/v1/pricing", tags=["pricing"])
 app.include_router(payments.router, prefix="/api/v1/payments", tags=["payments"])
-app.include_router(organization.router, prefix="/api/v1", tags=["organization"])
+app.include_router(promo_codes.router, prefix="/api/v1/promo-codes", tags=["promo-codes"])
+# Organization features are disabled until their backend authorization is reviewed.
+# app.include_router(organization.router, prefix="/api/v1", tags=["organization"])
 app.include_router(projects.router, prefix="/api/v1/projects", tags=["projects"])
 app.include_router(sessions.router, prefix="/api/v1/sessions", tags=["sessions"])
 app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])

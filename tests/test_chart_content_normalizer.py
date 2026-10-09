@@ -2,6 +2,49 @@ import json
 import pytest
 from app.agents.classroom_agent.services.board_content_normalizer import normalize_chart_content
 
+
+@pytest.mark.parametrize('payload', [
+    'not json', '{}', '{"type":"bar","data":[]}',
+    '{"type":"bar","data":[{"name":"A"}]}',
+    '{"type":"bar","data":[{"name":"A","value":"invalid"}]}',
+    '{"type":"scatter","data":[{"x":1}]}',
+    '{"type":"bar","data":[{"name":"A","value":NaN}]}',
+    '{"type":"bar","labels":["A","B"],"datasets":[{"data":[1]}]}',
+    '{"type":"bar","data":[{"name":"Sample","value":100}]}',
+])
+def test_invalid_charts_never_invent_placeholder_or_zero_values(payload):
+    with pytest.raises(ValueError):
+        normalize_chart_content(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('content_type', ['json_chart', 'text'])
+async def test_invalid_chart_replacement_preserves_existing_board(content_type):
+    from unittest.mock import AsyncMock, patch
+    from app.agents.classroom_agent.tools.board_tool import execute
+    from app.agents.classroom_agent.services.board_manager_service import board_manager_service
+    with patch.object(board_manager_service, 'clear_board', new_callable=AsyncMock) as clear:
+        result, events = await execute({'action': 'replace', 'content_type': content_type,
+                                        'content': '{"type":"bar","data":[]}'}, object(), 'session')
+    assert result['status'] == 'error'
+    assert 'resubmit' in result['message']
+    assert events == []
+    clear.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_saved_placeholder_chart_is_hidden_on_restore():
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from app.agents.classroom_agent.services.board_manager_service import board_manager_service
+    placeholder = MagicMock(id='legacy', content_type='json_chart', content='{"type":"bar","data":[{"name":"Sample","value":100}]}')
+    real_chart = MagicMock(id='real', content_type='json_chart', content='{"type":"bar","title":"Measured force","data":[{"name":"Sample","value":100}]}')
+    result = MagicMock()
+    result.scalars.return_value.all.return_value = [placeholder, real_chart]
+    db = MagicMock(execute=AsyncMock(return_value=result))
+    with patch.object(board_manager_service, 'remove_item', new_callable=AsyncMock) as remove:
+        await board_manager_service.remove_legacy_placeholders(db, '00000000-0000-0000-0000-000000000001')
+    remove.assert_awaited_once_with(db, '00000000-0000-0000-0000-000000000001', 'legacy')
+
 def test_normalize_cartesian_quadratic_graph():
     raw_payload = json.dumps({
         "type": "cartesian",

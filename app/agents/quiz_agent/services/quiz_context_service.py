@@ -38,7 +38,7 @@ class QuizContextService:
         prior_str = project.prior_knowledge.value if hasattr(project.prior_knowledge, "value") else str(project.prior_knowledge)
         context_parts.append(
             f"PROJECT OVERVIEW:\n"
-            f"- Subject: {project.subject or project.name}\n"
+            f"- Project: {project.name}\n"
             f"- Curriculum: {project.curriculum or 'Standard'}\n"
             f"- Grade Level: {project.grade_level or 'Not specified'}\n"
             f"- Language: {language_str}\n"

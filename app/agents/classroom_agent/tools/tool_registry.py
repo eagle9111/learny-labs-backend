@@ -34,19 +34,22 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
         elif fn_name == "read_board_item":
             from app.agents.classroom_agent.tools import read_board_item_executor
             res, msgs = await read_board_item_executor.execute(fn_args, db, session_id)
+        elif fn_name == "solve_problem":
+            from app.agents.classroom_agent.tools import solve_problem_executor
+            res, msgs = await solve_problem_executor.execute(fn_args, db, session_id)
+        elif fn_name == "update_session_label":
+            from app.agents.classroom_agent.tools import update_session_label_executor
+            res, msgs = await update_session_label_executor.execute(fn_args, db, session_id)
+        elif fn_name == "update_learning_goal":
+            from app.agents.classroom_agent.tools import update_learning_goal_executor
+            res, msgs = await update_learning_goal_executor.execute(fn_args, db, session_id)
         else:
             logger.warning(f"Unknown tool called: {fn_name}")
             return {"status": "error", "message": "Unknown tool"}, []
 
-        # Sandbox payload size to prevent context bloat
-        sanitized_res = {}
-        for k, v in res.items():
-            val_str = str(v)
-            if len(val_str) > 3000:
-                sanitized_res[k] = val_str[:3000] + "... [TRUNCATED FOR SIZE]"
-            else:
-                sanitized_res[k] = v
-        return sanitized_res, msgs
+        # Keep structured results intact. Cutting JSON or visual observations here loses
+        # document givens and prevents the agent from inspecting/repairing its own output.
+        return res, msgs
 
     except Exception as e:
         error_msg = str(e)

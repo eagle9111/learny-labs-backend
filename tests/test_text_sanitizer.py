@@ -126,4 +126,16 @@ def test_is_internal_system_or_thinking_text_detects_tools():
     assert is_internal_system_or_thinking_text("[BOARD ADD] Title") is True
     assert is_internal_system_or_thinking_text("[Visual Rendered: diagram]") is True
 
+def test_sanitize_ai_text_preserves_markdown_tables():
+    raw_table = (
+        "| Kilometers | 5 | 10 | 15 | 20 | 25 |\n"
+        "|---|---|---|---|---|---|\n"
+        "| Miles | 3 | ? | ? | ? | ? |"
+    )
+    cleaned = sanitize_ai_text(raw_table)
+    assert "|---|---|---|---|---|---|" in cleaned
+    assert "| Kilometers | 5 | 10 | 15 | 20 | 25 |" in cleaned
+    assert "| Miles | 3 | ? | ? | ? | ? |" in cleaned
+
+
 

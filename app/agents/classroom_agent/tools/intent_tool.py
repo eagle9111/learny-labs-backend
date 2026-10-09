@@ -33,6 +33,52 @@ async def handle_intent_json(intent_data: dict[str, Any], db: AsyncSession | Non
         except Exception as err:
             logger.error(f"[IntentHandler] Failed to save misconception to SessionMemory: {err}")
 
+    # Wire into Relational Learner Model (BKT Mastery Engine & Structured Misconceptions)
+    if db and session_id:
+        try:
+            from app.models.session import Session as SessionModel
+            from app.shared.services.mastery_engine_service import mastery_engine_service
+            s_uuid = uuid.UUID(session_id)
+            sess_res = await db.execute(select(SessionModel).filter(SessionModel.id == s_uuid))
+            sess_obj = sess_res.scalars().first()
+            if sess_obj and sess_obj.user_id:
+                topic_name = str(sess_obj.name or "General Topic")
+                concept = await mastery_engine_service.get_or_create_concept(
+                    db,
+                    name=topic_name,
+                    subject="general",
+                    difficulty=0.5
+                )
+
+                # 1. Update BKT attempt if understanding observation is conclusive
+                u_clean = str(understanding).lower()
+                is_correct: bool | None = None
+                if any(pos in u_clean for pos in ["confident", "mastered", "correct", "good"]):
+                    is_correct = True
+                elif any(neg in u_clean for neg in ["struggling", "confused", "incorrect", "stuck", "error", "lost"]):
+                    is_correct = False
+
+                if is_correct is not None:
+                    await mastery_engine_service.record_attempt(
+                        db,
+                        user_id=sess_obj.user_id,
+                        concept_id=concept.id,
+                        is_correct=is_correct
+                    )
+
+                # 2. Record structured misconception in relational table
+                if misconception and str(misconception).strip() and misconception.lower() not in ["none", "none.", ""]:
+                    await mastery_engine_service.record_misconception(
+                        db,
+                        user_id=sess_obj.user_id,
+                        session_id=s_uuid,
+                        misconception_name=str(misconception).strip(),
+                        context_observed=insight or None,
+                        concept_id=concept.id
+                    )
+        except Exception as m_err:
+            logger.debug(f"[IntentHandler] Learner model observation recording error: {m_err}")
+
     return [
         format_sse(
             'student_intent_update',

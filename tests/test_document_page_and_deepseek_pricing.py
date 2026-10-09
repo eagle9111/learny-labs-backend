@@ -200,3 +200,19 @@ async def test_document_progress_service_persistence():
         await db.delete(project)
         await db.delete(user)
         await db.commit()
+
+@pytest.mark.asyncio
+async def test_saved_session_cursor_wins_over_stale_board_reference():
+    from unittest.mock import AsyncMock, MagicMock
+    from types import SimpleNamespace
+    session_id, doc_id = uuid.uuid4(), uuid.uuid4()
+    db = AsyncMock()
+    result = MagicMock()
+    result.scalars.return_value.first.return_value = SimpleNamespace(current_document_id=doc_id,current_page=18)
+    db.execute.return_value = result
+    doc = SimpleNamespace(id=doc_id,filename='book.pdf')
+    db.get.return_value = doc
+    active, page = await document_progress_service.get_active_document_and_page(db,session_id)
+    assert active is doc
+    assert page == 18
+    assert db.execute.await_count == 1

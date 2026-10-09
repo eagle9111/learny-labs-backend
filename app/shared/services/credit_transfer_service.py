@@ -106,7 +106,44 @@ async def execute_credit_transfer(
     - Verifies active recipient.
     - Generates CreditTransfer, SecurityAuditLog, and in-app Notification.
     """
-    # 0. Idempotency Check: if key provided, check if already transferred
+    # 1. Validation: transfer bounds
+    if credits < MINIMUM_TRANSFER_CREDITS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Minimum transfer amount is {MINIMUM_TRANSFER_CREDITS} credits.",
+        )
+    if credits > MAXIMUM_TRANSFER_CREDITS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Maximum transfer amount is {MAXIMUM_TRANSFER_CREDITS:,} credits.",
+        )
+
+    # 2. Validation: prevent transferring to self
+    if sender.id == recipient_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cannot transfer credits to yourself.",
+        )
+
+    # 3. Note sanitization (strip tags, limit length)
+    clean_note: Optional[str] = None
+    if note and note.strip():
+        import html
+        clean_note = html.escape(note.strip())[:200]
+
+    # Lock both accounts in a consistent order and reload current balances.
+    locked_users = (await db.execute(
+        select(User).where(User.id.in_([sender.id, recipient_id]))
+        .order_by(User.id).with_for_update()
+        .execution_options(populate_existing=True)
+    )).scalars().all()
+    accounts = {user.id: user for user in locked_users}
+    sender_user = accounts.get(sender.id)
+    recipient = accounts.get(recipient_id)
+    if sender_user is None:
+        raise HTTPException(status_code=404, detail="Sender user not found.")
+
+    # Check idempotency after locking, so simultaneous retries see the first commit.
     clean_idempotency_key = idempotency_key.strip() if idempotency_key else None
     if clean_idempotency_key:
         existing_stmt = select(CreditTransfer).where(
@@ -134,38 +171,6 @@ async def execute_credit_transfer(
                 created_at=existing_transfer.created_at,
             )
 
-    # 1. Validation: transfer bounds
-    if credits < MINIMUM_TRANSFER_CREDITS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Minimum transfer amount is {MINIMUM_TRANSFER_CREDITS} credits.",
-        )
-    if credits > MAXIMUM_TRANSFER_CREDITS:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Maximum transfer amount is {MAXIMUM_TRANSFER_CREDITS:,} credits.",
-        )
-
-    # 2. Validation: prevent transferring to self
-    if sender.id == recipient_id:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="You cannot transfer credits to yourself.",
-        )
-
-    # 3. Note sanitization (strip tags, limit length)
-    clean_note: Optional[str] = None
-    if note and note.strip():
-        import html
-        clean_note = html.escape(note.strip())[:200]
-
-    # 4. Refresh and lock sender row to eliminate race conditions
-    sender_stmt = select(User).where(User.id == sender.id).with_for_update()
-    sender_res = await db.execute(sender_stmt)
-    sender_user = sender_res.scalars().first()
-    if not sender_user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sender user not found.")
-
     sender_balance = sender_user.credits or 0
     if sender_balance < credits:
         raise HTTPException(
@@ -173,10 +178,6 @@ async def execute_credit_transfer(
             detail=f"Insufficient funds. You have {sender_balance:,} credits available, but attempted to transfer {credits:,}.",
         )
 
-    # 5. Fetch and lock recipient row
-    recipient_stmt = select(User).where(User.id == recipient_id).with_for_update()
-    recipient_res = await db.execute(recipient_stmt)
-    recipient = recipient_res.scalars().first()
     if not recipient or not recipient.is_active:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

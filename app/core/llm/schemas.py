@@ -53,6 +53,11 @@ class LLMResponse(BaseModel):
     provider: str = ""
     model: str = ""
 
+    @property
+    def content(self) -> str:
+        """Compatibility property for code expecting `.content` instead of `.text`."""
+        return self.text
+
 class LLMStreamChunk(BaseModel):
     text: str = ""
     tool_calls: List[ToolCall] = Field(default_factory=list)
@@ -61,3 +66,8 @@ class LLMStreamChunk(BaseModel):
     reasoning_content: Optional[str] = None
     provider: str = ""
     model: str = ""
+
+    @property
+    def content(self) -> str:
+        """Compatibility property for code expecting `.content` instead of `.text`."""
+        return self.text

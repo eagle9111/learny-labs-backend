@@ -52,6 +52,14 @@ class DiagramContentType(str, Enum):
     DRAWING = "drawing"
 
 
+class MediaItemStatus(str, Enum):
+    """Execution and verification status for blackboard items, simulations, and media."""
+    SUCCESS = "success"
+    WORKING = "working"
+    FAILED = "failed"
+    ERROR = "error"
+
+
 class LearningStyle(str, Enum):
     VISUAL = "visual"
     AUDITORY = "auditory"
@@ -198,6 +206,7 @@ class PaymentStatus(str, Enum):
 
 class PaymentProvider(str, Enum):
     WHISH = "whish"
+    PROMO_CODE = "promo_code"
 
 
 class PaymentFilterStatus(str, Enum):
@@ -221,3 +230,123 @@ class AdminEmailBadgeType(str, Enum):
     SECURITY = "security"
     INFO = "info"
 
+
+class SessionPedagogyMode(str, Enum):
+    """High-level operational mode of the AI Personal Tutor engine."""
+    DOCUMENT_GUIDED = "document_guided"       # Driven by attached study materials / related context
+    SYLLABUS_DIRECTED = "syllabus_directed"   # Autonomous progression through curriculum / lesson plan (no docs)
+    OPEN_CONSULTATION = "open_consultation"   # Free-form live student Q&A, exam prep, or ad-hoc topic deep dive
+    ADAPTIVE_PRACTICE = "adaptive_practice"   # Interactive step-by-step problem generation and mastery checks
+
+
+class BoardItemContentType(str, Enum):
+    """Supported blackboard visual card content types."""
+    TEXT = "text"
+    IMAGE = "image"
+    JSON_QUIZ = "json_quiz"
+    JSON_TABLE = "json_table"
+    JSON_CHART = "json_chart"
+    MERMAID_DIAGRAM = "mermaid_diagram"
+
+
+class RelatedContextKind(str, Enum):
+    """Taxonomy of study context and uploaded assets (enables discipline-agnostic classification)."""
+    EXERCISE_SHEET = "exercise_sheet"       # Problem sets, worksheets, practice exams, case studies
+    REFERENCE_TEXT = "reference_text"       # Textbooks, chapters, monographs, articles, academic reference
+    STUDY_NOTES = "study_notes"             # Lecture notes, outlines, revision summaries, slides
+    UNRELATED_ASSET = "unrelated_asset"     # Non-academic media (memes, pets, receipts, selfies, off-topic photos)
+    UNREADABLE_ASSET = "unreadable_asset"   # Corrupted, illegible, blank, or unresolvable assets
+    NO_CONTEXT = "no_context"               # Zero attached documents / purely conceptual or syllabus session
+
+    # Backwards-compatible aliases
+    WORKSHEET = "worksheet"
+    TEXTBOOK = "textbook"
+    NOTES = "notes"
+    NOT_HOMEWORK = "not_homework"
+    UNREADABLE = "unreadable"
+    NONE = "no_context"
+
+
+class TutorInteractionStrategy(str, Enum):
+    """Dynamic pedagogical interaction strategy synthesized by the intelligence engine."""
+    # Context-driven strategies (with attached materials)
+    SELECT_TASK = "select_task"             # Multiple actionable tasks detected -> invite student to choose target
+    RESOLVE_TASK = "resolve_task"           # Single task detected -> immediately demonstrate resolution step-by-step
+    EXPLORE_MATERIAL = "explore_material"   # Conceptual or expository material -> explore student focus topic
+    UNRELATED_ASSET = "unrelated_asset"     # Disconnected asset -> transparently clarify absence of academic tasks
+    UNREADABLE_ASSET = "unreadable_asset"   # Extraction failure -> explain illegibility and request clarification
+    INDEXING_PENDING = "indexing_pending"   # Asynchronous processing -> engage student on immediate needs
+
+    # Zero-document strategies (free-form & syllabus-directed)
+    DELIVER_LESSON = "deliver_lesson"       # No docs attached -> autonomously introduce syllabus milestone on board
+    RESOLVE_CONCEPT = "resolve_concept"     # No docs attached -> visually unpack and illustrate concept from first principles
+    RESOLVE_PROBLEM = "resolve_problem"     # No docs attached -> solve student's ad-hoc prompt/problem step-by-step
+    OPEN_CONSULTATION = "open_consultation" # No attached assets -> open-ended personal tutoring consultation
+
+    # Backwards-compatible aliases
+    PICK_PROBLEM = "pick_problem"
+    SOLVE_SINGLE = "solve_single"
+    NOT_HOMEWORK = "not_homework"
+    UNREADABLE_MATERIAL = "unreadable"
+    OPEN_QUESTION = "open_question"
+
+
+# Direct type aliases so existing imports and tests retain full compatibility
+StudyMaterialKind = RelatedContextKind
+DocumentKind = RelatedContextKind
+TutorOpeningMode = TutorInteractionStrategy
+
+
+class VerificationStatus(str, Enum):
+    """Result status of formal mathematical and logical verification."""
+    VERIFIED = "verified"           # Mathematically / symbolically proven correct
+    REFUTED = "refuted"             # Proved incorrect (root mismatch, contradiction, or counter-example)
+    INDETERMINATE = "indeterminate" # Verification engine cannot formally determine truth
+    SYNTAX_ERROR = "syntax_error"   # Invalid mathematical syntax or unparseable expression
+
+
+class VerificationMethod(str, Enum):
+    """Method utilized for deterministic formal verification."""
+    SYMBOLIC_EQUIVALENCE = "symbolic_equivalence"   # simplify(a - b) == 0
+    EQUATION_ROOT_CHECK = "equation_root_check"     # LHS.subs(var, val) == RHS.subs(var, val)
+    NUMERICAL_EVALUATION = "numerical_evaluation"   # abs(val_a - val_b) < tolerance
+    DERIVATIVE_CHECK = "derivative_check"           # diff(f, x) == proposed_derivative
+    INTEGRAL_CHECK = "integral_check"               # diff(proposed_antiderivative, x) == integrand
+    LOGICAL_DEDUCTION = "logical_deduction"         # Direct boolean / identity evaluation
+
+
+class ProblemType(str, Enum):
+    """Taxonomy of problem domains for the verification and reasoning engine."""
+    ALGEBRAIC_EQUATION = "algebraic_equation"
+    CALCULUS_DERIVATIVE = "calculus_derivative"
+    CALCULUS_INTEGRAL = "calculus_integral"
+    NUMERICAL_ARITHMETIC = "numerical_arithmetic"
+    SIMPLIFICATION = "simplification"
+    WORD_PROBLEM = "word_problem"
+    GENERAL = "general"
+
+
+class MasteryLevel(str, Enum):
+    """Bayesian Knowledge Tracing mastery categorization."""
+    NOVICE = "novice"                 # p_mastery < 0.40
+    INTERMEDIATE = "intermediate"     # 0.40 <= p_mastery < 0.80
+    MASTERED = "mastered"             # p_mastery >= 0.80
+
+
+class ConceptReviewStatus(str, Enum):
+    """Spaced repetition review schedule status."""
+    DUE = "due"                       # Overdue or scheduled for immediate review
+    LEARNING = "learning"             # Active learning phase
+    REVIEWED = "reviewed"             # Recently reviewed and within retention window
+
+
+class SafetyViolationCategory(str, Enum):
+    """Taxonomy of guardrail and safety filter classifications."""
+    SAFE = "safe"
+    PROMPT_INJECTION = "prompt_injection"
+    INDIRECT_INJECTION = "indirect_injection"
+    PII_EXPOSURE = "pii_exposure"
+    HARMFUL_CONTENT = "harmful_content"
+    MINOR_SAFETY_VIOLATION = "minor_safety_violation"
+    PARENTAL_CONSENT_REQUIRED = "parental_consent_required"
+    NEURAL_MODERATION_FLAGGED = "neural_moderation_flagged"

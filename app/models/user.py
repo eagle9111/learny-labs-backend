@@ -1,6 +1,7 @@
 import uuid
+from datetime import datetime
 from typing import Optional, List, TYPE_CHECKING
-from sqlalchemy import String, Boolean, ForeignKey, Integer, Enum as SQLEnum
+from sqlalchemy import String, Boolean, ForeignKey, Integer, DateTime, Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.connection import Base
@@ -16,6 +17,8 @@ if TYPE_CHECKING:
     from app.models.user_daily_token_usage import UserDailyTokenUsage
     from app.models.quiz import ProjectQuiz
     from app.models.project_document import ProjectDocument
+    from app.models.app_review import AppReview
+    from app.models.payment_transaction import PaymentTransaction
 
 class User(Base):
     __tablename__ = "users"
@@ -27,6 +30,13 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     credits: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     
+    # Age Verification & Parental Consent for Minor Safety
+    age: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_minor: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    parental_consent_granted: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    parent_email: Mapped[Optional[str]] = mapped_column(String, nullable=True)
+    consent_recorded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
     organization_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True, index=True)
     role: Mapped[OrgUserRole] = mapped_column(SQLEnum(OrgUserRole, values_callable=lambda x: [e.value for e in x], native_enum=False), default=OrgUserRole.STUDENT, nullable=False)
     initial_password: Mapped[Optional[str]] = mapped_column(String, nullable=True)
@@ -46,4 +56,6 @@ class User(Base):
     daily_token_usages: Mapped[List["UserDailyTokenUsage"]] = relationship("UserDailyTokenUsage", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     quizzes: Mapped[List["ProjectQuiz"]] = relationship("ProjectQuiz", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     documents: Mapped[List["ProjectDocument"]] = relationship("ProjectDocument", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
+    app_reviews: Mapped[List["AppReview"]] = relationship("AppReview", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
+    payment_transactions: Mapped[List["PaymentTransaction"]] = relationship("PaymentTransaction", back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
 

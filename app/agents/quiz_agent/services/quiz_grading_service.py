@@ -217,10 +217,30 @@ class QuizGradingService:
         quiz.is_completed = True  # type: ignore[assignment]
         quiz.has_completed_once = True  # type: ignore[assignment]
         quiz.score = correct_count  # type: ignore[assignment]
-        quiz.percentage = percentage  # type: ignore[assignment]
         if submission.seconds_elapsed is not None and submission.seconds_elapsed > 0:
             quiz.seconds_elapsed = submission.seconds_elapsed  # type: ignore[assignment]
         await db.commit()
+
+        # Wire learner model: update Bayesian Knowledge Tracing (BKT) and spaced repetition
+        try:
+            from app.shared.services.mastery_engine_service import mastery_engine_service
+            subject_str = getattr(quiz, "subject", "General") or "General"
+            for g_res in grading_results:
+                concept_name = g_res.topic or subject_str
+                concept = await mastery_engine_service.get_or_create_concept(
+                    db,
+                    name=concept_name,
+                    subject=str(subject_str),
+                    difficulty=0.5
+                )
+                await mastery_engine_service.record_attempt(
+                    db,
+                    user_id=user_id,
+                    concept_id=concept.id,
+                    is_correct=g_res.is_correct
+                )
+        except Exception as m_err:
+            logger.warning(f"[QuizGradingService] Failed to record learner mastery attempts: {m_err}")
 
         return QuizSubmissionResultResponse(
             quiz_id=cast(UUID, quiz.id),

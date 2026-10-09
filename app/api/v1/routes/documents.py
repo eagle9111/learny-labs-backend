@@ -151,6 +151,14 @@ async def upload_document(
         await db.commit()
         await db.refresh(doc)
         
+        # Trigger asynchronous problem indexing so it is pre-warmed for the classroom agent
+        try:
+            import asyncio
+            from app.shared.services.document_index_service import document_index_service
+            asyncio.create_task(document_index_service.index_document(doc))
+        except Exception as idx_err:
+            logger.debug(f"[DocumentUpload] Pre-indexing trigger skipped: {idx_err}")
+
         return doc
     except Exception as e:
         import traceback
@@ -184,6 +192,14 @@ async def delete_document(
         
         # Purge from Redis / in-memory cache
         await cache_service.delete_document(cast(str, doc.file_path))
+
+        # Purge problem index cache
+        try:
+            from app.shared.services.document_index_service import document_index_service
+            fp = document_index_service.get_document_fingerprint(doc)
+            await cache_service.delete_problem_index(fp)
+        except Exception:
+            pass
         
         # Delete from DB
         await db.delete(doc)

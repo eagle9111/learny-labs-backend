@@ -26,3 +26,18 @@ async def test_code_node_executor_validation():
     }, None, "test-session")
     assert res2["status"] == "success"
     assert len(msgs2) > 0
+
+
+@pytest.mark.asyncio
+async def test_html_simulation_is_saved_as_simulation_and_committed():
+    from unittest.mock import AsyncMock, patch
+    db = AsyncMock()
+    item = {'id':'saved-html','content':'{}','content_type':'simulation','priority':'high'}
+    with patch.object(code_executor.board_manager_service,'add_item',new=AsyncMock(return_value=({'status':'added','item':item},[]))) as add, \
+         patch.object(code_executor.session_archive_service,'save_classroom_board_note',new=AsyncMock()):
+        result, events = await code_executor.execute({'title':'Wobble Sort Simulator','language':'html','code':'<canvas></canvas>'},db,'session')
+    assert result['status'] == 'success'
+    assert add.call_args.args[3] == 'simulation'
+    assert json.loads(add.call_args.args[2])['render_format'] == 'html'
+    db.commit.assert_awaited_once()
+    assert json.loads(events[0].removeprefix('data: '))['content_type'] == 'simulation'

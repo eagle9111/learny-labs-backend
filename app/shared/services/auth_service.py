@@ -706,6 +706,14 @@ async def delete_user_account(
     except Exception as e:
         logger.warning(f"[delete_user_account] Error during storage file erasure: {e}")
 
+    # Clean up associated app reviews to prevent constraint/nullification issues
+    try:
+        from app.models.app_review import AppReview
+        from sqlalchemy import delete as sa_delete
+        await db.execute(sa_delete(AppReview).filter(AppReview.user_id == user.id))
+    except Exception as e:
+        logger.warning(f"[delete_user_account] Error deleting user app reviews: {e}")
+
     await db.delete(user)
     await db.commit()
 

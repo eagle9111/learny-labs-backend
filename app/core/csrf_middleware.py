@@ -1,6 +1,7 @@
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from app.core.config import get_settings
 
 # Endpoints that are exempt from CSRF checks (public/read-only)
 _CSRF_EXEMPT_PREFIXES = (
@@ -36,6 +37,9 @@ class CSRFHeaderMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         if request.method in _CSRF_METHODS:
+            origin = request.headers.get("origin")
+            if origin and origin not in get_settings().cors_origins_list:
+                return JSONResponse(status_code=403, content={"detail": "Origin is not allowed"})
             # Skip exempt paths
             path = request.url.path
             if not any(path.startswith(prefix) for prefix in _CSRF_EXEMPT_PREFIXES):

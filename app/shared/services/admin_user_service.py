@@ -1,5 +1,8 @@
 import uuid
+import logging
 from typing import Optional
+
+logger = logging.getLogger(__name__)
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import func, or_, desc, asc
@@ -335,6 +338,14 @@ async def delete_admin_user(
 
     # Purge user documents and session images from Cloudflare R2 before DB cascade
     await purge_user_storage_assets(db, user_id)
+
+    # Clean up associated app reviews
+    try:
+        from app.models.app_review import AppReview
+        from sqlalchemy import delete as sa_delete
+        await db.execute(sa_delete(AppReview).filter(AppReview.user_id == user_id))
+    except Exception as e:
+        logger.warning(f"[delete_admin_user] Error deleting user app reviews: {e}")
 
     await db.delete(user)
     await db.commit()

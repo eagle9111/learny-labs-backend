@@ -3,7 +3,7 @@ import logging
 import uuid
 
 logger = logging.getLogger(__name__)
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -24,9 +24,13 @@ from app.shared.services.fair_usage_service import fair_usage_service
 router = APIRouter()
 
 from typing import Optional
+from app.schemas.simulation_feedback import SimulationFeedback
+from app.shared.services.simulation_feedback_service import build_simulation_feedback_context
+
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000, description="The user prompt with length limit for cost control")
     gender: Optional[str] = Field(None, max_length=50)
+    simulation_feedback: list[SimulationFeedback] = Field(default_factory=list, max_length=4)
 
 @router.post("/{session_id}/chat")
 @limiter.limit("300/minute")
@@ -139,30 +143,37 @@ async def stream_classroom_chat_interaction(
         elif chat_data.gender:
             tutor_voice = chat_data.gender
 
-        documents = None
-        if db_session.project_id:
-            from app.models.project_document import ProjectDocument
-            result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
-            documents = result_docs.scalars().all()
+        from app.agents.classroom_agent.services.board_command_service import is_clear_board_only
+        if is_clear_board_only(chat_data.message):
+            system_instruction = ''
+            tools = []
+        else:
+            documents = None
+            if db_session.project_id:
+                from app.models.project_document import ProjectDocument
+                result_docs = await db.execute(select(ProjectDocument).filter(ProjectDocument.project_id == db_session.project_id))
+                documents = result_docs.scalars().all()
 
-        # Generate lesson plan if it doesn't exist (runs in isolated session with race-safety)
-        from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
-        await lesson_plan_service.generate_lesson_plan(db, session_id)
+            # Generate lesson plan if it doesn't exist (runs in isolated session with race-safety)
+            from app.agents.classroom_agent.services.lesson_plan_service import lesson_plan_service
+            lesson_plan_service.schedule_lesson_plan(session_id)
 
-        system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
+            system_instruction = await tutor_prompt_builder.build_system_prompt(db, session_id)
+            system_instruction += build_simulation_feedback_context(chat_data.simulation_feedback)
 
-        has_board_items = False
-        try:
-            from app.models.active_board_item import ActiveBoardItem
-            res_b = await db.execute(select(ActiveBoardItem.id).filter(ActiveBoardItem.session_id == db_session.id).limit(1))
-            has_board_items = bool(res_b.scalars().first())
-        except Exception:
             has_board_items = False
+            try:
+                from app.models.active_board_item import ActiveBoardItem
+                res_b = await db.execute(select(ActiveBoardItem.id).filter(ActiveBoardItem.session_id == db_session.id).limit(1))
+                has_board_items = bool(res_b.scalars().first())
+            except Exception:
+                has_board_items = False
 
-        tools = get_tutor_agent_tools(
-            has_documents=bool(documents),
-            has_board_items=has_board_items
-        )
+            tools = get_tutor_agent_tools(
+                has_documents=bool(documents),
+                has_board_items=has_board_items,
+                exclude_simulation=False
+            )
 
     # DB connection is now returned to pool before SSE response streaming starts
     return StreamingResponse(
@@ -231,7 +242,9 @@ async def trigger_proactive_idle_ping(
                 detail=f"Daily token budget exceeded ({used_tokens:,}/{budget:,}). Please try again tomorrow."
             )
 
-        # Per-session auto ping cap (prevents Auto mode from infinite looping)
+        from app.shared.services.cache_service import cache_service
+        if await cache_service.get_active_turn(str(current_user.id)):
+            raise HTTPException(status_code=409, detail='The tutor is working. Idle check-in skipped.')
         ping_allowed, ping_count = await token_budget_service.increment_auto_ping_db(db, db_session)
         if not ping_allowed:
             raise HTTPException(
@@ -305,6 +318,9 @@ async def get_active_board_items(
     if db_session.user_id != current_user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to access this session")
 
+    from app.agents.classroom_agent.services.html_simulation_service import promote_saved_html_simulations
+    await promote_saved_html_simulations(db, session_id)
+
     from app.models.active_board_item import ActiveBoardItem
     result_items = await db.execute(
         select(ActiveBoardItem).filter(
@@ -313,7 +329,12 @@ async def get_active_board_items(
         ).order_by(ActiveBoardItem.created_at.asc())
     )
     items = result_items.scalars().all()
-    
+    if any(item.content_type in ("text", "json_chart") for item in items):
+        from app.agents.classroom_agent.services.board_manager_service import board_manager_service
+        await board_manager_service.remove_legacy_placeholders(db, session_id)
+        await db.commit()
+        items = [item for item in items if item.status == "visible"]
+
     return [
         {
             "id": str(item.id),
@@ -326,4 +347,81 @@ async def get_active_board_items(
     ]
 
 
+class UpdateActiveBoardItemPayload(BaseModel):
+    content: str
 
+
+@router.delete("/{session_id}/active_board_items/{item_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_active_board_item(
+    session_id: str,
+    item_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    try:
+        session_uuid = uuid.UUID(session_id)
+        item_uuid = uuid.UUID(item_id)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID format")
+
+    result = await db.execute(
+        select(SessionModel).filter(SessionModel.id == session_uuid)
+    )
+    db_session = result.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if db_session.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+
+    from app.models.active_board_item import ActiveBoardItem
+    res_item = await db.execute(
+        select(ActiveBoardItem).filter(
+            ActiveBoardItem.id == item_uuid,
+            ActiveBoardItem.session_id == session_uuid
+        )
+    )
+    item = res_item.scalars().first()
+    if item:
+        item.status = "hidden"
+        await db.commit()
+
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.patch("/{session_id}/active_board_items/{item_id}", status_code=status.HTTP_200_OK)
+async def update_active_board_item(
+    session_id: str,
+    item_id: str,
+    payload: UpdateActiveBoardItemPayload,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    try:
+        session_uuid = uuid.UUID(session_id)
+        item_uuid = uuid.UUID(item_id)
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid UUID format")
+
+    result = await db.execute(
+        select(SessionModel).filter(SessionModel.id == session_uuid)
+    )
+    db_session = result.scalars().first()
+    if not db_session:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if db_session.user_id != current_user.id:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized")
+
+    from app.models.active_board_item import ActiveBoardItem
+    res_item = await db.execute(
+        select(ActiveBoardItem).filter(
+            ActiveBoardItem.id == item_uuid,
+            ActiveBoardItem.session_id == session_uuid
+        )
+    )
+    item = res_item.scalars().first()
+    if not item:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
+
+    item.content = payload.content
+    await db.commit()
+    return {"id": str(item.id), "status": "updated"}

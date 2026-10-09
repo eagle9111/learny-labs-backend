@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
     ENVIRONMENT: str = "development"
+    STT_CONNECTION_LIMIT: str = "30/minute;600/hour"
     CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000,http://workspace.localhost:3000,http://admin.localhost:3000"
     COOKIE_DOMAIN: str = ""
     
@@ -29,12 +30,19 @@ class Settings(BaseSettings):
     QWEN_API_KEY: str = ""
     QWEN_MODEL: str = "qwen3.7-flash"
     QWEN_BASE_URL: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
-    QWEN_ENABLE_THINKING: bool = False
+    QWEN_ENABLE_THINKING: bool = True
+    QWEN_THINKING_BUDGET: int = 1024
+    AGENT_MAX_TOOL_ROUNDS: int = 64
     QWEN_VISION_MODEL: str = "qwen-vl-plus"
     PRIMARY_LLM_PROVIDER: str = "qwen"
     FALLBACK_LLM_PROVIDER: str = "deepseek"
     FALLBACK_LLM_PROVIDERS: str = "deepseek,gemini"
     BRAVE_SEARCH_API_KEY: str = ""
+    MATH_REASONING_PROVIDER: str = "deepseek"
+    MATH_REASONING_MODEL: str = "deepseek-reasoner"
+    LANGFUSE_PUBLIC_KEY: str = ""
+    LANGFUSE_SECRET_KEY: str = ""
+    LANGFUSE_HOST: str = "https://cloud.langfuse.com"
     CONTACT_EMAIL: str = ""
     SUPPORT_EMAIL: str = "help@learny-labs.com"
     DAILY_TOKEN_BUDGET: int = 4000000

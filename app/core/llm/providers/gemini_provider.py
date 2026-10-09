@@ -1,7 +1,7 @@
 import json
 import logging
 import asyncio
-from typing import AsyncGenerator, List, Optional, Dict, Any, cast
+from typing import AsyncGenerator, List, Optional, Dict, Any, cast, Union
 from google import genai
 from google.genai import types
 from app.core.config import get_settings
@@ -37,6 +37,27 @@ class GeminiProvider(BaseLLMProvider):
     def _get_default_model(self) -> str:
         return self._settings.GEMINI_MODEL or "gemini-3.1-flash-lite"
 
+    @staticmethod
+    def _format_content_to_str(content: Optional[Union[str, List[Dict[str, Any]]]]) -> str:
+        if not content:
+            return ""
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            chunks: List[str] = []
+            for item in content:
+                if isinstance(item, dict):
+                    if "text" in item and isinstance(item["text"], str):
+                        chunks.append(item["text"])
+                    elif "content" in item and isinstance(item["content"], str):
+                        chunks.append(item["content"])
+                    else:
+                        chunks.append(json.dumps(item))
+                else:
+                    chunks.append(str(item))
+            return "\n".join(chunks)
+        return str(content)
+
     def _convert_messages_to_gemini(
         self, messages: List[ChatMessage]
     ) -> tuple[Optional[str], List[types.ContentUnion]]:
@@ -46,15 +67,19 @@ class GeminiProvider(BaseLLMProvider):
         for msg in messages:
             role_str = msg.role.value if isinstance(msg.role, LLMRole) else str(msg.role)
             if role_str == LLMRole.SYSTEM.value:
-                if system_instruction:
-                    system_instruction += f"\n{msg.content or ''}"
-                else:
-                    system_instruction = msg.content or ""
+                content_text = self._format_content_to_str(msg.content)
+                if content_text:
+                    if system_instruction:
+                        system_instruction += f"\n{content_text}"
+                    else:
+                        system_instruction = content_text
                 continue
 
             parts: List[types.Part] = []
-            if msg.content:
-                parts.append(types.Part.from_text(text=msg.content))
+            if msg.content and role_str != LLMRole.TOOL.value:
+                content_text = self._format_content_to_str(msg.content)
+                if content_text:
+                    parts.append(types.Part.from_text(text=content_text))
 
             if msg.tool_calls:
                 for tc in msg.tool_calls:
@@ -137,8 +162,8 @@ class GeminiProvider(BaseLLMProvider):
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
-        if max_tokens:
-            config_kwargs["max_output_tokens"] = max_tokens
+        effective_max = max(max_tokens or 0, 8192) if tools else (max(max_tokens, 4096) if max_tokens else 4096)
+        config_kwargs["max_output_tokens"] = effective_max
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
         if response_format and response_format.get("type") == "json_object":
@@ -236,8 +261,8 @@ class GeminiProvider(BaseLLMProvider):
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
-        if max_tokens:
-            config_kwargs["max_output_tokens"] = max_tokens
+        effective_max = max(max_tokens or 0, 8192) if tools else (max(max_tokens, 4096) if max_tokens else 4096)
+        config_kwargs["max_output_tokens"] = effective_max
         if gemini_tools:
             config_kwargs["tools"] = gemini_tools
 

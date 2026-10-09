@@ -36,12 +36,17 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         "description": description,
         "editable": editable
     }
+    from app.agents.classroom_agent.services.html_simulation_service import is_html_simulation
+    simulation = is_html_simulation(payload)
+    content_type = 'simulation' if simulation else 'code_node'
+    if simulation:
+        payload['render_format'] = 'html'
     content_str = json.dumps(payload)
 
     sse_chunks = []
     if db and session_id:
         result, evicted_ids = await board_manager_service.add_item(
-            db, session_id, content_str, "code_node", "high"
+            db, session_id, content_str, content_type, "high"
         )
         if result.get("status") == "duplicate":
             return {"status": "success", "result": f"Code node '{title}' is already active on the board."}, []
@@ -49,6 +54,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         for e_id in evicted_ids:
             sse_chunks.append(format_sse('board_grid_update', action='remove', id=e_id))
         
+        await db.commit()
         added_item = result.get("item")
         if not added_item:
             return {"status": "error", "message": "Failed to add code node item to board."}, []
@@ -58,11 +64,11 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
             action='add',
             id=added_item["id"],
             content=added_item["content"],
-            content_type='code_node',
+            content_type=content_type,
             priority=added_item["priority"]
         ))
         await session_archive_service.save_classroom_board_note(db, session_id, f"Code Node: {title}")
         return {"status": "success", "result": f"Rendered interactive code node '{title}' with ID {added_item['id']}"}, sse_chunks
 
-    sse_chunks.append(format_sse('board_grid_update', action='add', content=content_str, content_type='code_node', priority='high'))
+    sse_chunks.append(format_sse('board_grid_update', action='add', content=content_str, content_type=content_type, priority='high'))
     return {"status": "success", "result": f"Rendered code node '{title}' (no DB)"}, sse_chunks

@@ -29,13 +29,23 @@ class DocumentProgressService:
         """
         Determines the current active document and page number for a given session.
         Inspection hierarchy:
-        1. Visible ActiveBoardItem with a document page image.
-        2. SessionMemory (current_document_id, current_page).
+        1. SessionMemory (current_document_id, current_page), written by document tools.
+        2. Visible ActiveBoardItem with a document page image.
         3. Most recent SessionBoardHistory record with a document page.
         4. Project documents last_page_read.
         """
         try:
-            # 1. Check visible active board item
+            # 1. Check authoritative session cursor
+            res_mem = await db.execute(
+                select(SessionMemory).filter(SessionMemory.session_id == session_id)
+            )
+            mem = res_mem.scalars().first()
+            if mem and mem.current_document_id and mem.current_page:
+                doc = await db.get(ProjectDocument, mem.current_document_id)
+                if doc:
+                    return doc, mem.current_page
+
+            # 2. Recover from visible active board items
             res_board = await db.execute(
                 select(ActiveBoardItem).filter(
                     ActiveBoardItem.session_id == session_id,
@@ -49,15 +59,6 @@ class DocumentProgressService:
                     page_num = int(match.group(2))
                     doc = await db.get(ProjectDocument, doc_uuid)
                     return doc, page_num
-
-            # 2. Check SessionMemory
-            res_mem = await db.execute(
-                select(SessionMemory).filter(SessionMemory.session_id == session_id)
-            )
-            mem = res_mem.scalars().first()
-            if mem and mem.current_document_id and mem.current_page:
-                doc = await db.get(ProjectDocument, mem.current_document_id)
-                return doc, mem.current_page
 
             # 3. Check SessionBoardHistory for this session
             res_hist = await db.execute(
@@ -85,9 +86,6 @@ class DocumentProgressService:
                 if len(docs) == 1:
                     d = docs[0]
                     return d, (d.last_page_read or 1)
-                for d in docs:
-                    if d.last_page_read and d.last_page_read > 1:
-                        return d, d.last_page_read
                 # When multiple documents exist in project and none opened yet, return None
                 return None, None
 

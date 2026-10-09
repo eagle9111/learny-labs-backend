@@ -202,11 +202,14 @@ class QwenProvider(BaseLLMProvider):
         if response_format:
             payload["response_format"] = response_format
 
-        # Thinking toggle (default False for low-latency voice streaming, True if configured)
-        enable_thinking = getattr(self._settings, "QWEN_ENABLE_THINKING", False)
+        # Use configured reasoning for better problem solving and generated simulations.
+        enable_thinking = getattr(self._settings, "QWEN_ENABLE_THINKING", True)
+        thinking_budget = getattr(self._settings, "QWEN_THINKING_BUDGET", 1024)
         payload["enable_thinking"] = bool(enable_thinking)
+        if enable_thinking and thinking_budget is not None:
+            payload["thinking_budget"] = int(thinking_budget)
 
-        http_timeout = httpx.Timeout(timeout=30.0, connect=8.0)
+        http_timeout = httpx.Timeout(timeout=60.0, connect=8.0)
         async with httpx.AsyncClient(timeout=http_timeout) as client:
             resp = await client.post(url, headers=headers, json=payload)
             if resp.status_code != 200:
@@ -251,6 +254,7 @@ class QwenProvider(BaseLLMProvider):
         temperature: float = 0.7,
         max_tokens: Optional[int] = None,
         tools: Optional[List[ToolDefinition]] = None,
+        thinking_budget: Optional[int] = None,
     ) -> AsyncGenerator[LLMStreamChunk, None]:
         api_key = self._get_api_key()
         if not api_key:
@@ -278,12 +282,22 @@ class QwenProvider(BaseLLMProvider):
             if formatted_tools:
                 payload["tools"] = formatted_tools
 
-        enable_thinking = getattr(self._settings, "QWEN_ENABLE_THINKING", False)
-        payload["enable_thinking"] = bool(enable_thinking)
+        if thinking_budget is not None:
+            if thinking_budget <= 0:
+                payload["enable_thinking"] = False
+            else:
+                payload["enable_thinking"] = True
+                payload["thinking_budget"] = int(thinking_budget)
+        else:
+            enable_thinking = getattr(self._settings, "QWEN_ENABLE_THINKING", True)
+            tb = getattr(self._settings, "QWEN_THINKING_BUDGET", 1024)
+            payload["enable_thinking"] = bool(enable_thinking)
+            if enable_thinking and tb is not None:
+                payload["thinking_budget"] = int(tb)
 
-        logger.info(f"🌐 [Qwen API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max} | enable_thinking={enable_thinking}")
+        logger.info(f"🌐 [Qwen API Stream Request] model={target_model} | messages={len(payload.get('messages', []))} | tools={len(payload.get('tools', []))} | max_tokens={effective_max} | enable_thinking={payload.get('enable_thinking')} | thinking_budget={payload.get('thinking_budget')}")
 
-        http_timeout = httpx.Timeout(timeout=60.0, connect=8.0, read=15.0)
+        http_timeout = httpx.Timeout(timeout=90.0, connect=10.0, read=45.0)
         async with httpx.AsyncClient(timeout=http_timeout) as client:
             async with client.stream("POST", url, headers=headers, json=payload) as resp:
                 if resp.status_code != 200:

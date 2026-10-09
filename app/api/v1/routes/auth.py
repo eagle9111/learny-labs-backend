@@ -241,7 +241,8 @@ async def personal_register(
     return {"message": "Account registered successfully", "user": user, "access_token": access_token, "refresh_token": None}
 
 
-@router.post("/jwt/register/organization", response_model=OrgRegistrationResponse)
+# Organization features are disabled until their backend authorization is reviewed.
+# @router.post("/jwt/register/organization", response_model=OrgRegistrationResponse)
 @limiter.limit("5/minute;15/hour;30/day")
 async def org_register(request: Request, request_data: OrgRegistrationRequest, db: AsyncSession = Depends(get_db)):
     await register_organization(request_data, db, request)
@@ -251,7 +252,7 @@ async def org_register(request: Request, request_data: OrgRegistrationRequest, d
         verification_email=request_data.verification_email,
     )
 
-@router.post("/jwt/upload-logo")
+# @router.post("/jwt/upload-logo")
 @limiter.limit("5/minute")
 async def upload_logo(request: Request, file: UploadFile = File(...)):
     if not file.content_type or not file.content_type.startswith("image/"):
@@ -271,7 +272,7 @@ async def upload_logo(request: Request, file: UploadFile = File(...)):
     
     return {"url": result["secure_url"]}
 
-@router.put("/organization", response_model=UserResponse)
+# @router.put("/organization", response_model=UserResponse)
 @limiter.limit("10/minute")
 async def update_org_profile(
     request: Request,
@@ -305,36 +306,20 @@ async def refresh_token(
     result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == token_hash))
     blocked = result.scalars().first()
     if blocked:
-        # Allow a 30-second concurrency grace window for token rotation race conditions (e.g. concurrent in-flight requests)
-        now = datetime.now(timezone.utc)
-        blocked_at = blocked.blocked_at
-        if blocked_at and blocked_at.tzinfo is None:
-            blocked_at = blocked_at.replace(tzinfo=timezone.utc)
-        if blocked_at and (now - blocked_at).total_seconds() < 30:
-            user_id = verify_token(token, is_refresh=True)
-            if user_id:
-                result_user = await db.execute(
-                    select(User).options(selectinload(User.organization)).filter(User.id == user_id)
-                )
-                user = result_user.scalars().first()
-                if user and user.is_active:
-                    new_access_token = create_access_token(subject=str(user.id))
-                    new_refresh_token = create_refresh_token(subject=str(user.id))
-                    set_auth_cookies(request, response, new_access_token, new_refresh_token)
-                    return {"message": "Successfully refreshed token", "user": user, "access_token": new_access_token, "refresh_token": None}
-
         raise HTTPException(status_code=401, detail="Token has been revoked")
 
     user, new_access_token, new_refresh_token = await refresh_user_token(token, db)
 
-    # Blocklist the old refresh token so it can't be reused.
-    # Use INSERT ... ON CONFLICT DO NOTHING to safely handle concurrent refresh
-    # calls that race to blocklist the same JTI (prevents UniqueViolationError 500s).
-    await db.execute(
+    # Atomically consume the token; concurrent replays must not issue cookies.
+    claimed = await db.execute(
         pg_insert(TokenBlocklist)
         .values(jti=token_hash, blocked_at=datetime.now(timezone.utc))
         .on_conflict_do_nothing(index_elements=["jti"])
+        .returning(TokenBlocklist.jti)
     )
+    if claimed.scalar_one_or_none() is None:
+        await db.rollback()
+        raise HTTPException(status_code=401, detail="Token has been revoked")
     await db.commit()
 
     # Probabilistically clean up expired tokens from the blocklist
@@ -379,14 +364,12 @@ async def logout(
                 unique_hashes.add(_hash_token(tok_clean))
 
     for t_hash in unique_hashes:
-        result = await db.execute(select(TokenBlocklist).filter(TokenBlocklist.jti == t_hash))
-        if not result.scalars().first():
-            db.add(TokenBlocklist(jti=t_hash, blocked_at=datetime.now(timezone.utc)))
-    
-    try:
-        await db.commit()
-    except Exception:
-        await db.rollback()
+        await db.execute(
+            pg_insert(TokenBlocklist)
+            .values(jti=t_hash, blocked_at=datetime.now(timezone.utc))
+            .on_conflict_do_nothing(index_elements=["jti"])
+        )
+    await db.commit()
 
     # Delete cookies across all domain scopes and host
     clear_auth_cookies(request, response)
