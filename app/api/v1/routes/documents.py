@@ -155,7 +155,12 @@ async def upload_document(
         try:
             import asyncio
             from app.shared.services.document_index_service import document_index_service
+            from app.shared.services.cache_service import cache_service
+            await cache_service.set_document(str(doc.file_path), file_bytes, ttl_seconds=1800)
             asyncio.create_task(document_index_service.index_document(doc))
+            if str(doc.filename).lower().endswith('.pdf'):
+                from app.shared.services.document_search_service import prewarm_document
+                asyncio.create_task(prewarm_document(doc, file_bytes))
         except Exception as idx_err:
             logger.debug(f"[DocumentUpload] Pre-indexing trigger skipped: {idx_err}")
 

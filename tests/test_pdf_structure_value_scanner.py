@@ -48,10 +48,12 @@ async def test_failed_vision_does_not_fall_back_or_claim_success():
 
 @pytest.mark.asyncio
 async def test_read_returns_exact_visual_page_and_marks_search_scope():
-    doc = SimpleNamespace(id=uuid.uuid4(), filename='physics.pdf')
+    doc = SimpleNamespace(id=uuid.uuid4(), filename='physics.pdf', size_bytes=1024, file_path='test.pdf')
     with patch('app.shared.tools.document_tool._load_document_bytes', new=AsyncMock(return_value=make_pdf())), \
-         patch('app.shared.services.document_visual_service.vision_service.describe_image', new=AsyncMock(return_value='Question 2: v = 7 m/s')):
-        content, image = await _extract_single_doc(doc, 'velocity', 2, 2)
+         patch('app.shared.services.document_visual_service.vision_service.describe_image', new=AsyncMock(return_value='Question 2: v = 7 m/s')), \
+         patch('app.shared.tools.document_tool.get_cached_page', new=AsyncMock(return_value=None)), \
+         patch('app.shared.tools.document_tool.cache_page', new=AsyncMock()):
+        content, image = await _extract_single_doc(doc, 'velocity', 2, 2, raw_start=2)
     assert image.endswith('/pages/2')
     assert 'Question 2: v = 7 m/s' in content
     assert 'Only pages 2-2' in content

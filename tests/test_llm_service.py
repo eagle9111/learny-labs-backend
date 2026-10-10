@@ -12,7 +12,7 @@ def test_llm_settings():
     assert settings.PRIMARY_LLM_PROVIDER == "qwen"
     assert "deepseek" in settings.fallback_llm_providers_list
     assert "gemini" in settings.fallback_llm_providers_list
-    assert settings.QWEN_MODEL == "qwen3.7-flash"
+    assert settings.QWEN_MODEL == "qwen3.8-flash"
     assert settings.QWEN_API_KEY != ""
     assert settings.DEEPSEEK_API_KEY != ""
     assert settings.GEMINI_API_KEY != ""

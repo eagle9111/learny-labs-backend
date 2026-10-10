@@ -63,10 +63,11 @@ class ContextPipelineService:
                     parts.append(docs_section.strip())
 
                 if active_doc and active_page:
-                    from app.shared.tools.document_tool import _extract_single_doc
+                    from app.shared.services.document_visual_service import get_cached_page
                     try:
-                        page_content, _ = await _extract_single_doc(active_doc, "", active_page, active_page)
-                        parts.append(f"<active_document_memory>\n{page_content}\n"
+                        page_content = await get_cached_page(active_doc, active_page)
+                        if page_content:
+                            parts.append(f"<active_document_memory>\n{page_content}\n"
                                      "A short follow-up such as 'continue' refers to this document and current exercise. "
                                      "Finish its pending step before moving to another exercise or page.\n</active_document_memory>")
                     except Exception as error:
@@ -78,7 +79,10 @@ class ContextPipelineService:
                         from app.shared.services.document_index_service import document_index_service
                         idx_info = await document_index_service.get_session_documents_index(
                             documents=list(documents),
-                            active_doc_id=active_doc.id if active_doc else None
+                            active_doc_id=active_doc.id if active_doc else None,
+                            cached_only=True,
+                            session_goal=str(session.learning_goal or ""),
+                            session_name=str(session.name or "")
                         )
                         related_context_prompt = idx_info.get("prompt_context", "")
                         if related_context_prompt.strip():

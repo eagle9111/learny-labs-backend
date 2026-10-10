@@ -852,7 +852,10 @@ class ClassroomAgentService:
 
                 logger.info(f"🚀 [AI ⚡ LLM Invoked] iteration={tool_iterations} | messages_count={len(chat_messages)} | tools={len(tool_defs or [])} | provider={settings.PRIMARY_LLM_PROVIDER}")
 
-                iteration_thinking_budget = None
+                iteration_thinking_budget = (
+                    None if simulation_required and not simulation_handled
+                    else settings.CLASSROOM_THINKING_BUDGET
+                )
                 if tool_iterations > 1:
                     if simulation_required and not simulation_handled:
                         # Retrying specifically to generate a missing simulation: keep thinking enabled!

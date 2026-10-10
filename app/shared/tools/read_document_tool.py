@@ -6,7 +6,7 @@ def get_read_document_tool() -> types.FunctionDeclaration:
         description=(
             "Visually read problems, diagrams, tables, formulas, and data with cached Qwen Vision from attached project documents, sheets, homework, or PDFs. "
             "Preserves physical page numbers and visual layout. "
-            "Only requested pages are inspected; never imply the whole file was searched. "
+            "For a question without a page number, pass query and omit start_page: searches a cached visual map of ALL physical pages, then reads up to 3 matching originals. "
             "Reads 3 pages at a time by default to keep token usage lean. "
             "PAGE NAVIGATION & CONTINUATION: When the student asks to go to a specific page (e.g. 'go to page 18'), "
             "set start_page to that page number and end_page to start_page+2. "
@@ -29,7 +29,7 @@ def get_read_document_tool() -> types.FunctionDeclaration:
                 ),
                 "end_page": types.Schema(
                     type=types.Type.INTEGER,
-                    description="End page number (1-indexed, inclusive). Defaults to start_page+2 to read 3 pages. For page navigation, set to start_page+2. For full document scan, use a higher value."
+                    description="End page number (1-indexed, inclusive). Defaults to start_page+2 to read 3 pages. For page navigation, set to start_page+2. Explicit reads are limited to 8 pages; omit start_page and pass query to search the entire visual page map."
                 ),
                 "query": types.Schema(
                     type=types.Type.STRING,

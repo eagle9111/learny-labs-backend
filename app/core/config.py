@@ -28,12 +28,14 @@ class Settings(BaseSettings):
     DEEPSEEK_BASE_URL: str = "https://api.deepseek.com"
     DEEPSEEK_ENABLE_THINKING: bool = False
     QWEN_API_KEY: str = ""
-    QWEN_MODEL: str = "qwen3.7-flash"
+    QWEN_MODEL: str = "qwen3.8-flash"
     QWEN_BASE_URL: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
     QWEN_ENABLE_THINKING: bool = True
     QWEN_THINKING_BUDGET: int = 1024
     AGENT_MAX_TOOL_ROUNDS: int = 64
-    QWEN_VISION_MODEL: str = "qwen-vl-plus"
+    QWEN_VISION_MODEL: str = "qwen3-vl-plus"
+    QWEN_VISION_FALLBACK_MODELS: str = "qwen-vl-ocr-2025-11-20"
+    CLASSROOM_THINKING_BUDGET: int = 0
     PRIMARY_LLM_PROVIDER: str = "qwen"
     FALLBACK_LLM_PROVIDER: str = "deepseek"
     FALLBACK_LLM_PROVIDERS: str = "deepseek,gemini"

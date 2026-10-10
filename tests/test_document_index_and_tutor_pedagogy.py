@@ -209,6 +209,45 @@ async def test_get_session_documents_index_prompt_builder():
 
 
 @pytest.mark.asyncio
+async def test_get_session_documents_index_ignores_unrelated_math_worksheet_when_session_is_physics():
+    math_doc_id = uuid.uuid4()
+    math_doc = ProjectDocument(
+        id=math_doc_id,
+        filename="conversion_graph.webp",
+        file_path="https://r2.example.com/conversion.webp",
+        size_bytes=2048,
+        user_id=uuid.uuid4(),
+    )
+
+    indexed_math = {
+        "document_id": str(math_doc_id),
+        "filename": "conversion_graph.webp",
+        "kind": DocumentKind.WORKSHEET.value,
+        "subject": "Mathematics",
+        "domain": "Mathematics",
+        "summary": "Conversion graphs for litres and pints",
+        "problems": [
+            {"number": "1a", "label": "Fill table", "page": 1, "text": "Fill the table"},
+        ],
+        "total_problems": 1,
+        "opening_mode": TutorOpeningMode.PICK_PROBLEM.value,
+    }
+
+    with patch.object(document_index_service, "index_document", new_callable=AsyncMock) as mock_idx:
+        mock_idx.return_value = indexed_math
+
+        res = await document_index_service.get_session_documents_index(
+            [math_doc],
+            active_doc_id=None,
+            session_goal="physics",
+            session_name="physics"
+        )
+        assert res["overall_opening_mode"] == TutorOpeningMode.OPEN_QUESTION.value
+        assert "OPENING TURN (TOPIC-FIRST SESSION)" in res["prompt_context"]
+        assert "unrelated document" in res["prompt_context"]
+
+
+@pytest.mark.asyncio
 async def test_document_tool_honesty_on_query_not_found():
     db = AsyncMock()
     session_id = str(uuid.uuid4())
@@ -235,14 +274,15 @@ async def test_document_tool_honesty_on_query_not_found():
 
     with patch("app.shared.tools.document_tool._extract_single_doc", new_callable=AsyncMock) as mock_extract, \
          patch("app.shared.services.document_progress_service.document_progress_service.get_active_document_and_page", new_callable=AsyncMock) as mock_prog, \
-         patch("app.shared.services.document_progress_service.document_progress_service.record_active_document_page", new_callable=AsyncMock):
+         patch("app.shared.services.document_progress_service.document_progress_service.record_active_document_page", new_callable=AsyncMock) as record_page:
         mock_prog.return_value = (mock_doc, 1)
         mock_extract.return_value = (f"{QUERY_NOT_FOUND_MARKER} No pages matching query 'matrix' were found.", None)
 
         payload, sse = await execute_doc_tool({"query": "matrix"}, db, session_id)
         assert payload["status"] == "not_found"
-        assert "was NOT found in this document" in payload["message"]
+        assert "No relevant candidate was found" in payload["message"]
         assert "Tell the student honestly" in payload["message"]
+        record_page.assert_not_awaited()
 
 
 @pytest.mark.asyncio

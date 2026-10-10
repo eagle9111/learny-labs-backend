@@ -30,34 +30,37 @@ logger = logging.getLogger(__name__)
 MAX_TURNS_PER_WINDOW = 15          # turns allowed in the sliding window
 WINDOW_SECONDS = 60               # sliding window duration in seconds
 
-# Qwen 3.7 Flash current pricing in USD
+# Qwen 3.8 Flash current pricing in USD ($0.10/1M in, $0.40/1M out)
 QWEN_FLASH_INPUT_COST_PER_M = 0.10   # $0.10 per 1M input tokens
 QWEN_FLASH_OUTPUT_COST_PER_M = 0.40  # $0.40 per 1M output tokens
 QWEN_FLASH_INPUT_COST_PER_TOKEN = QWEN_FLASH_INPUT_COST_PER_M / 1_000_000
 QWEN_FLASH_OUTPUT_COST_PER_TOKEN = QWEN_FLASH_OUTPUT_COST_PER_M / 1_000_000
 
-# Backward-compatibility aliases
+# Aliases for backward compatibility
+QWEN_PLUS_INPUT_COST_PER_M = QWEN_FLASH_INPUT_COST_PER_M
+QWEN_PLUS_OUTPUT_COST_PER_M = QWEN_FLASH_OUTPUT_COST_PER_M
+QWEN_PLUS_INPUT_COST_PER_TOKEN = QWEN_FLASH_INPUT_COST_PER_TOKEN
+QWEN_PLUS_OUTPUT_COST_PER_TOKEN = QWEN_FLASH_OUTPUT_COST_PER_TOKEN
 DEEPSEEK_INPUT_COST_PER_M = QWEN_FLASH_INPUT_COST_PER_M
 DEEPSEEK_OUTPUT_COST_PER_M = QWEN_FLASH_OUTPUT_COST_PER_M
 DEEPSEEK_INPUT_COST_PER_TOKEN = QWEN_FLASH_INPUT_COST_PER_TOKEN
 DEEPSEEK_OUTPUT_COST_PER_TOKEN = QWEN_FLASH_OUTPUT_COST_PER_TOKEN
 
-# 50 cents ($0.50) standard compute budget per session when far from completion
+# Compute budget per session calibrated for Qwen 3.8 Flash
 SESSION_COST_LIMIT_USD = 0.50
-# 52 cents ($0.52) grace compute budget when session is near completion (so students aren't banned right at the end)
-SESSION_COST_NEAR_END_CAP_USD = 0.52
+# Grace compute budget when session is near completion
+SESSION_COST_NEAR_END_CAP_USD = 0.55
 NEAR_END_REMAINING_MINUTES = 2.0
 NEAR_END_REMAINING_RATIO = 0.15
-EXTREME_TOKEN_LIFETIME = 2_500_000  # Backward-compatibility alias for token count cap reference
+EXTREME_TOKEN_LIFETIME = 2_500_000
 
-
-def calculate_qwen_flash_cost(input_tokens: int, output_tokens: int) -> float:
-    """Calculates session dollar cost using baseline Qwen 3.7 Flash token rates ($0.10/1M in, $0.40/1M out)."""
+def calculate_qwen_cost(input_tokens: int, output_tokens: int) -> float:
+    """Calculates session dollar cost using baseline Qwen 3.8 Flash token rates ($0.10/1M in, $0.40/1M out)."""
     return (input_tokens * QWEN_FLASH_INPUT_COST_PER_TOKEN) + (output_tokens * QWEN_FLASH_OUTPUT_COST_PER_TOKEN)
 
-
-# Backward-compatibility alias
-calculate_deepseek_cost = calculate_qwen_flash_cost
+# Backward-compatibility aliases
+calculate_qwen_flash_cost = calculate_qwen_cost
+calculate_deepseek_cost = calculate_qwen_cost
 
 
 class FairUsageService:

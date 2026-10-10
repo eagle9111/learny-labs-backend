@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 from app.common.enums import (
@@ -14,6 +15,47 @@ from app.models.project_document import ProjectDocument
 from app.shared.services.cache_service import cache_service
 
 logger = logging.getLogger("learny.document_index")
+
+
+def _is_doc_relevant_to_session(
+    doc_idx: Dict[str, Any],
+    session_goal: Optional[str] = None,
+    session_name: Optional[str] = None
+) -> bool:
+    goal_text = f"{session_goal or ''} {session_name or ''}".strip().lower()
+    if not goal_text or goal_text in {"general", "study", "learn", "homework", "session", "lesson", "none", "core principles"}:
+        return True
+
+    doc_text = " ".join([
+        str(doc_idx.get("filename", "")),
+        str(doc_idx.get("subject", "")),
+        str(doc_idx.get("domain", "")),
+        str(doc_idx.get("summary", "")),
+    ]).lower()
+
+    keywords = [w for w in re.findall(r'[a-zA-Z0-9_\u0600-\u06FF]+', goal_text) if len(w) >= 3]
+    if not keywords:
+        return True
+
+    for kw in keywords:
+        if kw in doc_text:
+            return True
+
+    domain = str(doc_idx.get("domain", doc_idx.get("subject", ""))).lower()
+    physics_terms = {"physics", "quantum", "diffusion", "thermodynamics", "kinematics", "relativity", "nuclear"}
+    math_terms = {"math", "mathematics", "calculus", "algebra", "geometry", "trigonometry", "statistics"}
+
+    goal_is_physics = any(term in goal_text for term in physics_terms)
+    doc_is_math = any(term in domain for term in math_terms) or "conversion graph" in doc_text
+    if goal_is_physics and doc_is_math and not any(term in doc_text for term in physics_terms):
+        return False
+
+    goal_is_math = any(term in goal_text for term in math_terms)
+    doc_is_physics = any(term in domain for term in physics_terms)
+    if goal_is_math and doc_is_physics and not any(term in doc_text for term in math_terms):
+        return False
+
+    return True
 
 
 class DocumentIndexService:
@@ -223,7 +265,11 @@ class DocumentIndexService:
     async def get_session_documents_index(
         self,
         documents: List[ProjectDocument],
-        active_doc_id: Optional[uuid.UUID | str] = None
+        active_doc_id: Optional[uuid.UUID | str] = None,
+        *,
+        cached_only: bool = False,
+        session_goal: Optional[str] = None,
+        session_name: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Indexes all attached documents for a session and builds the structured prompt context.
@@ -237,14 +283,20 @@ class DocumentIndexService:
                 "prompt_context": ""
             }
 
-        tasks = [self.index_document(doc) for doc in documents]
+        async def load_index(doc: ProjectDocument):
+            if not cached_only:
+                return await self.index_document(doc)
+            cached = await cache_service.get_problem_index(self.get_document_fingerprint(doc))
+            return json.loads(cached) if cached else None
+
+        tasks = [load_index(doc) for doc in documents]
         indexes = await asyncio.gather(*tasks, return_exceptions=True)
 
         valid_indexes: List[Dict[str, Any]] = []
         for i, idx in enumerate(indexes):
             if isinstance(idx, dict):
                 valid_indexes.append(idx)
-            else:
+            elif idx is not None:
                 logger.error(f"[DocumentIndex] Error indexing doc {documents[i].filename}: {idx}")
 
         if not valid_indexes:
@@ -255,20 +307,40 @@ class DocumentIndexService:
                 "prompt_context": ""
             }
 
-        primary = valid_indexes[0]
+        primary = None
         if active_doc_id:
             s_active = str(active_doc_id)
             for idx in valid_indexes:
                 if idx.get("document_id") == s_active:
                     primary = idx
                     break
-        else:
-            for idx in valid_indexes:
+
+        if not primary:
+            # Check if any document is relevant to the session's topic/goal
+            relevant_indexes = [
+                idx for idx in valid_indexes
+                if _is_doc_relevant_to_session(idx, session_goal, session_name)
+            ]
+            # Among relevant documents, prefer worksheets with tasks
+            for idx in relevant_indexes:
                 if (idx.get("kind") == DocumentKind.WORKSHEET.value or idx.get("material_kind") == StudyMaterialKind.EXERCISE_SHEET.value) and idx.get("total_problems", 0) > 0:
                     primary = idx
                     break
+            if not primary and relevant_indexes:
+                primary = relevant_indexes[0]
 
-        overall_opening_mode = primary.get("opening_mode", TutorOpeningMode.OPEN_QUESTION.value)
+        is_primary_relevant = True
+        if not primary:
+            # All project documents are unrelated to current session topic
+            primary = valid_indexes[0]
+            is_primary_relevant = False
+            overall_opening_mode = TutorOpeningMode.OPEN_QUESTION.value
+        else:
+            is_primary_relevant = _is_doc_relevant_to_session(primary, session_goal, session_name)
+            if not is_primary_relevant:
+                overall_opening_mode = TutorOpeningMode.OPEN_QUESTION.value
+            else:
+                overall_opening_mode = primary.get("opening_mode", TutorOpeningMode.OPEN_QUESTION.value)
 
         # Build clean markdown prompt context
         lines = [
@@ -306,7 +378,7 @@ class DocumentIndexService:
                 lines.append("• Expository/Reference material without numbered problem sets.")
 
         lines.append("\nPERSONAL TUTOR OPENING & PROBLEM-SOLVING MANDATE:")
-        if overall_opening_mode in (TutorOpeningMode.PICK_PROBLEM.value, TutorInteractionStrategy.SELECT_TASK.value):
+        if overall_opening_mode in (TutorOpeningMode.PICK_PROBLEM.value, TutorInteractionStrategy.SELECT_TASK.value) and is_primary_relevant:
             probs = primary.get("problems", [])
             p_nums = [str(p.get("number")) for p in probs[:5]]
             p_str = ", ".join(f"Problem {n}" for n in p_nums)
@@ -316,9 +388,10 @@ class DocumentIndexService:
                 f"1. OPENING TURN (MULTIPLE PROBLEMS / TASKS DETECTED): You have study material '{primary_fname}' with multiple problems ({p_str}).\n"
                 f"   - On the blackboard: IMMEDIATELY display the material/image using `manage_board_grid(action='add', content_type='image', content='/api/v1/documents/{primary_id}/pages/1')`.\n"
                 f"   - Spoken TTS: Greet warmly and ask which problem the student wants to tackle first (e.g. 'I see the exercises on your worksheet! Which problem would you like to start with, or shall we begin with Problem 1?').\n"
-                f"   - NEVER ask 'What do you see in the image?' — you already know what is on the page!"
+                f"   - NEVER ask 'What do you see in the image?' — you already know what is on the page!\n"
+                f"   - BOARD ACCURACY: If the blackboard is currently empty, do NOT claim 'I see you have X on the board'. If you post the worksheet card in this turn, you may say 'I\\'ve placed your worksheet on the board'."
             )
-        elif overall_opening_mode in (TutorOpeningMode.SOLVE_SINGLE.value, TutorInteractionStrategy.RESOLVE_TASK.value):
+        elif overall_opening_mode in (TutorOpeningMode.SOLVE_SINGLE.value, TutorInteractionStrategy.RESOLVE_TASK.value) and is_primary_relevant:
             primary_fname = primary.get("filename", "worksheet")
             prob = primary.get("problems", [{}])[0]
             lines.append(
@@ -346,11 +419,19 @@ class DocumentIndexService:
             )
         else:
             primary_fname = primary.get("filename", "document")
-            lines.append(
-                f"1. OPENING TURN (STUDY MATERIAL): Document '{primary_fname}' is active.\n"
-                f"   - On the blackboard: Display the relevant substantive page or concept card.\n"
-                f"   - Spoken TTS: Welcome the student and ask which chapter or topic they want to master today."
-            )
+            effective_topic = session_goal or session_name or "today's topic"
+            if is_primary_relevant and active_doc_id:
+                lines.append(
+                    f"1. OPENING TURN (STUDY MATERIAL): Document '{primary_fname}' is active.\n"
+                    f"   - On the blackboard: Display the relevant substantive page or concept card.\n"
+                    f"   - Spoken TTS: Welcome the student warmly, introduce the topic '{effective_topic}', and ask which chapter or topic they want to master today."
+                )
+            else:
+                lines.append(
+                    f"1. OPENING TURN (TOPIC-FIRST SESSION): The current session learning goal is '{effective_topic}'.\n"
+                    f"   - Note: Attached project documents are reference materials only. Do NOT force or display an unrelated document unless the learner explicitly asks for it.\n"
+                    f"   - Spoken TTS: Welcome the student warmly to their {effective_topic} lesson and introduce the core concept in one sentence."
+                )
 
         lines.append(
             "\n2. STEP-BY-STEP SOLVING DISCIPLINE (TRUE PERSONAL TUTOR):\n"

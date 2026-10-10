@@ -487,9 +487,9 @@ async def test_get_user_funds_summary():
 
         summary = await get_user_funds_summary(db=db, user=user)
         assert summary.credits == 300
-        assert "300 Minutes" in summary.session_minutes_estimate
-        assert "1,800" in summary.mcq_questions_estimate
-        assert "$5.00 USD" in summary.usd_value_estimate
+        assert "5 Hours" in summary.session_minutes_estimate
+        assert "1,200" in summary.mcq_questions_estimate
+        assert "$6.25 USD" in summary.usd_value_estimate
         assert summary.total_spent_usd == 15.0
         assert summary.total_purchases_count == 1
 
@@ -801,7 +801,7 @@ async def test_payments_endpoints_e2e():
                 assert res_funds.status_code == 200
                 data_funds = res_funds.json()
                 assert data_funds["credits"] == 150
-                assert "150 Minutes" in data_funds["session_minutes_estimate"]
+                assert "2 Hours 30 Mins" in data_funds["session_minutes_estimate"]
 
                 # 2. GET /api/v1/payments/transfer/search-users?q=Beta
                 res_search = await client.get("/api/v1/payments/transfer/search-users", params={"q": "Beta"})

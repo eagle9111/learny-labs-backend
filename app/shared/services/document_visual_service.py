@@ -5,9 +5,26 @@ from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from app.shared.services.gemini_vision_service import vision_service
+from app.shared.services.cache_service import cache_service
 
 logger = logging.getLogger(__name__)
 VISION_ERROR_MARKER = "[VISION_UNAVAILABLE]"
+
+
+def _page_key(doc, page: int) -> str:
+    from app.shared.services.document_index_service import document_index_service
+    return f'visual-page:v1:{document_index_service.get_document_fingerprint(doc)}:{page}'
+
+
+async def get_cached_page(doc, page: int) -> str | None:
+    """Prompt hydration must never trigger a cold download or vision request."""
+    return await cache_service.get(_page_key(doc, page))
+
+
+async def cache_page(doc, page: int, content: str) -> None:
+    from app.shared.services.guardrails_service import guardrails_service
+    content = guardrails_service.sanitize_document_text(content)
+    await cache_service.set(_page_key(doc, page), content, expire=86400)
 
 
 def render_pages(data: bytes, filename: str, start: int, end: int) -> tuple[list[tuple[int, bytes, str]], int]:

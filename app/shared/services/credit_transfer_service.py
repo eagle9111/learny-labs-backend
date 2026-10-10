@@ -312,10 +312,9 @@ async def get_user_funds_summary(
         await db.refresh(refreshed_user)
     credits = refreshed_user.credits if refreshed_user else 0
 
-    # 1 credit = 1 min live session; 60 credits = $1.00 USD; 25 credits = 150 MCQs (6 MCQs/credit)
-    session_minutes = f"~{credits} Minutes Live Voice Tutoring"
-    mcq_count = f"~{(credits * 6):,} MCQ Questions"
-    usd_val = f"${(credits / 60.0):.2f} USD"
+    from app.shared.services.pricing_service import calculate_estimates, CREDITS_PER_USD
+    session_minutes, mcq_count = calculate_estimates(credits)
+    usd_val = f"${(credits / float(CREDITS_PER_USD)):.2f} USD"
 
     # Lifetime spend metrics
     stats_stmt = (

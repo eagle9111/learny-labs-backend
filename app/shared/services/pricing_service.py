@@ -19,32 +19,37 @@ from app.schemas.pricing_schema import (
 
 logger = logging.getLogger(__name__)
 
-CREDITS_PER_USD: int = 60
-MINUTES_PER_CREDIT: int = 1
-MCQS_PER_BATCH: int = 150
-CREDITS_PER_MCQ_BATCH: int = 25
+CREDITS_PER_USD: int = 48
+SESSION_MINUTES_TARGET: int = 170
+CREDITS_FOR_SESSION_TARGET: int = 170
+MCQ_TARGET: int = 680
+CREDITS_FOR_MCQ_TARGET: int = 170
 
 def calculate_estimates(credits: int) -> tuple[str, str]:
     """
     Computes human-friendly estimates for session time and MCQ questions based on credit count.
-    60 credits = $1.00 USD.
-    1 credit = 1 minute of live dashboard.
-    25 credits = 150 MCQ questions (6 MCQs per credit).
+    Model: Qwen 3.8 Flash.
+    1 credit = 1 minute of live session.
+    170 credits = ~2 Hours 50 Mins (~2.83 hours) of live session.
+    170 credits = ~680 MCQ questions (4 MCQs per credit).
     """
-    total_minutes = credits * MINUTES_PER_CREDIT
+    if not credits or credits <= 0:
+        return "~0 Mins Live Session", "~0 MCQ Questions"
+
+    total_minutes = credits
     hours = total_minutes // 60
     mins = total_minutes % 60
-    
+
     if hours == 0:
         session_time = f"~{mins} Mins Live Session"
     elif mins == 0:
         session_time = f"~{hours} {'Hour' if hours == 1 else 'Hours'} Live Session"
     else:
         session_time = f"~{hours} {'Hour' if hours == 1 else 'Hours'} {mins} Mins Live Session"
-        
-    total_mcqs = credits * (MCQS_PER_BATCH // CREDITS_PER_MCQ_BATCH)
+
+    total_mcqs = credits * 4
     mcq_questions = f"~{total_mcqs:,} MCQ Questions"
-    
+
     return session_time, mcq_questions
 
 def get_volume_discount_percent(credits: int) -> int:
@@ -75,7 +80,7 @@ def get_volume_discount_percent(credits: int) -> int:
 def calculate_dynamic_price(credits: int) -> float:
     """
     Calculates dynamic price with subtle volume discount based on credit count.
-    Base rate: 60 credits = $1.00 ($1.00 / 60 per credit).
+    Base rate: 48 credits = $1.00 ($1.00 / 48 per credit).
     """
     if not credits or credits <= 0:
         return 0.0
@@ -90,12 +95,11 @@ MCQ_DOCUMENT_GROUNDING_CREDITS: int = 5
 def calculate_mcq_credits(question_count: int) -> int:
     """
     Calculates the base credits required for a given number of MCQ questions.
-    Each 150 MCQ questions cost 25 credits (6 MCQs per credit).
-    Rounds up to max credits (ceiling, no decimals, e.g. 1.4 -> 2).
+    Calibrated for Qwen 3.8 Flash: 4 questions per credit (ceil, no decimals).
     """
     if not question_count or question_count <= 0:
         return 0
-    return math.ceil((question_count * CREDITS_PER_MCQ_BATCH) / MCQS_PER_BATCH)
+    return math.ceil(question_count / 4.0)
 
 def calculate_quiz_credits(
     question_count: int,
@@ -104,7 +108,7 @@ def calculate_quiz_credits(
 ) -> int:
     """
     Calculates total credits for generating an MCQ quiz:
-    - Base: 25 credits per 150 questions (original price kept if nothing added).
+    - Base: Calibrated for Qwen 3.8 Flash (4 questions per credit).
     - Session context attached: +5 credits.
     - PDF/document context attached: +5 credits.
     - Both attached: +10 credits.
@@ -120,24 +124,24 @@ def calculate_quiz_credits(
 def calculate_dashboard_credits(minutes: float) -> int:
     """
     Calculates the credits required for live dashboard session minutes.
-    Each credit = 1 minute of live dashboard.
-    Rounds up to max credits (ceiling, no decimals, e.g. 1.4 -> 2).
+    Calibrated for Qwen 3.8 Flash: 1 credit per minute.
+    Rounds up to max credits (ceiling, no decimals).
     """
     if not minutes or minutes <= 0:
         return 0
-    return math.ceil(minutes / float(MINUTES_PER_CREDIT))
+    return math.ceil(minutes)
 
 def calculate_session_credits(duration_minutes: int) -> int:
     """
     Calculates credits for live tutoring session:
-    1 credit per 1 minute.
+    Calibrated for Qwen 3.8 Flash: 1 credit per minute.
     No extra surcharge for sessions (just MCQs).
     """
     return calculate_dashboard_credits(float(duration_minutes))
 
 def calculate_credits_for_usd(amount_usd: float) -> int:
     """
-    Calculates base credits for a given USD price (60 credits per $1.00).
+    Calculates base credits for a given USD price (48 credits per $1.00).
     Rounds up to whole credits.
     """
     if not amount_usd or amount_usd <= 0:
@@ -257,8 +261,8 @@ async def get_active_public_pricing_plans(
                 sale_end_date=p.sale_end_date if sale_valid else None,
                 remaining_hours=remaining_hours,
                 badge_text=badge if sale_valid else p.badge_text,
-                session_time=p.session_time_estimate or default_session_time,
-                mcq_questions=p.mcq_estimate or default_mcq,
+                session_time=default_session_time,
+                mcq_questions=default_mcq,
                 display_order=p.display_order,
             )
         )
@@ -483,7 +487,7 @@ class SeededPlanData(TypedDict):
 DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
     {
         "name": "Starter Pack",
-        "credits": 210,
+        "credits": 170,
         "price_usd": 3.50,
         "category": PricingPlanCategory.USERS.value,
         "badge_text": None,
@@ -491,15 +495,15 @@ DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
     },
     {
         "name": "Basic Pack",
-        "credits": 380,
+        "credits": 310,
         "price_usd": 6.00,
         "category": PricingPlanCategory.USERS.value,
-        "badge_text": "+20 BONUS",
+        "badge_text": "+22 BONUS",
         "display_order": 200,
     },
     {
         "name": "Student Pack",
-        "credits": 660,
+        "credits": 540,
         "price_usd": 10.00,
         "category": PricingPlanCategory.USERS.value,
         "badge_text": "POPULAR",
@@ -507,15 +511,15 @@ DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
     },
     {
         "name": "Scholar Pack",
-        "credits": 1050,
+        "credits": 850,
         "price_usd": 15.00,
         "category": PricingPlanCategory.USERS.value,
-        "badge_text": "+150 BONUS",
+        "badge_text": "+130 BONUS",
         "display_order": 400,
     },
     {
         "name": "Pro Pack",
-        "credits": 1500,
+        "credits": 1200,
         "price_usd": 20.00,
         "category": PricingPlanCategory.USERS.value,
         "badge_text": "GREAT VALUE",
@@ -523,7 +527,7 @@ DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
     },
     {
         "name": "Master Pack",
-        "credits": 2240,
+        "credits": 1750,
         "price_usd": 28.00,
         "category": PricingPlanCategory.USERS.value,
         "badge_text": "BEST VALUE",
@@ -533,7 +537,8 @@ DEFAULT_SEEDED_PLANS: list[SeededPlanData] = [
 
 async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
     """
-    Ensures the category column is migrated and seeds the 6 agreed pricing plans if table is empty.
+    Ensures the category column is migrated, seeds default pricing plans if empty,
+    or synchronizes default seeded plans with updated credit calibrations.
     """
     # Safe auto-migration for existing SQLite/PostgreSQL instances
     try:
@@ -546,6 +551,8 @@ async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
     try:
         count_res = await db.execute(select(PricingPlan))
         existing_plans = count_res.scalars().all()
+        existing_by_name = {p.name: p for p in existing_plans}
+
         if len(existing_plans) == 0:
             logger.info("[Pricing] Seeding 6 default pricing plans...")
             for plan_data in DEFAULT_SEEDED_PLANS:
@@ -566,6 +573,22 @@ async def seed_default_pricing_plans_if_empty(db: AsyncSession) -> None:
                 db.add(plan)
             await db.commit()
             logger.info(f"[Pricing] Successfully seeded {len(DEFAULT_SEEDED_PLANS)} default pricing plans.")
+        else:
+            # Synchronize known seeded plans if their calibrated credits need updating
+            updated_any = False
+            for plan_data in DEFAULT_SEEDED_PLANS:
+                plan_obj = existing_by_name.get(plan_data["name"])
+                if plan_obj and plan_obj.credits != plan_data["credits"]:
+                    s_time, mcq = calculate_estimates(int(plan_data["credits"]))
+                    plan_obj.credits = plan_data["credits"]
+                    plan_obj.price_usd = plan_data["price_usd"]
+                    plan_obj.badge_text = plan_data["badge_text"]
+                    plan_obj.session_time_estimate = s_time
+                    plan_obj.mcq_estimate = mcq
+                    updated_any = True
+            if updated_any:
+                await db.commit()
+                logger.info("[Pricing] Successfully synchronized default pricing plans to updated credits.")
     except Exception as e:
         logger.error(f"[Pricing] Failed to seed default pricing plans: {e}")
         await db.rollback()

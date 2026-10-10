@@ -201,13 +201,23 @@ class LLMService:
                     stream_iter = prov_inst.stream_chat(**stream_kwargs).__aiter__()
 
                     FIRST_CHUNK_TIMEOUT = 15
+                    deadline = asyncio.get_running_loop().time() + FIRST_CHUNK_TIMEOUT
                     try:
-                        first_chunk = await asyncio.wait_for(
-                            anext(stream_iter),
-                            timeout=FIRST_CHUNK_TIMEOUT,
-                        )
+                        # Empty role/usage frames do not mean the model has responded.
+                        while True:
+                            first_chunk = await asyncio.wait_for(
+                                anext(stream_iter),
+                                timeout=max(0.001, deadline - asyncio.get_running_loop().time()),
+                            )
+                            if first_chunk.text or first_chunk.tool_calls:
+                                break
+                            yield first_chunk
                     except (asyncio.TimeoutError, TimeoutError):
+                        await stream_iter.aclose()
                         raise TimeoutError(f"{prov_name} timed out after {FIRST_CHUNK_TIMEOUT}s waiting for first stream chunk")
+                    except StopAsyncIteration:
+                        prov_failed = True
+                        break
 
                     if first_chunk.text or first_chunk.tool_calls:
                         has_yielded = True
