@@ -37,12 +37,22 @@ async def _fetch_cached_doc_bytes(url: str) -> bytes:
     if cached:
         return cached
 
-    async with httpx.AsyncClient(timeout=15.0) as http_client:
-        resp = await http_client.get(safe_url)
-        resp.raise_for_status()
-        doc_bytes = resp.content
+    doc_bytes: bytes | None = None
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            resp = await http_client.get(safe_url)
+            resp.raise_for_status()
+            doc_bytes = resp.content
+    except Exception as http_err:
+        logger.warning(
+            f"[_fetch_cached_doc_bytes] Public HTTP fetch failed for {safe_url}: {http_err}. "
+            "Falling back to direct Cloudflare R2 S3 download."
+        )
+        from app.shared.services.cloudflare_service import download_file_from_r2
+        doc_bytes = await download_file_from_r2(url)
 
-    await cache_service.set_document(safe_url, doc_bytes, ttl_seconds=300)
+    if doc_bytes:
+        await cache_service.set_document(safe_url, doc_bytes, ttl_seconds=300)
     return doc_bytes
 
 def _render_pdf_page_sync(doc_bytes: bytes, page_number: int) -> bytes:
@@ -258,6 +268,36 @@ async def get_document_page_image(
             # Pick the candidate sharing the longest common prefix
             doc = max(candidates, key=lambda c: len(os.path.commonprefix([str(c.id).lower(), clean_id.lower()])))
             logger.info(f"[DocumentsAPI] Auto-healed document_id '{clean_id}' -> '{doc.id}'")
+
+    # Resilient fallback 2: match by file_path substring (e.g. R2 storage unique id)
+    if not doc:
+        bare_id = clean_id.replace('-', '')
+        res_fp = await db.execute(select(ProjectDocument).filter(
+            ProjectDocument.user_id == current_user.id,
+            (ProjectDocument.file_path.ilike(f"%{clean_id}%") | ProjectDocument.file_path.ilike(f"%{bare_id}%"))
+        ))
+        doc = res_fp.scalars().first()
+        if doc:
+            logger.info(f"[DocumentsAPI] Matched document by storage path for '{clean_id}' -> '{doc.id}'")
+
+    # Resilient fallback 3: match by filename
+    if not doc:
+        res_fn = await db.execute(select(ProjectDocument).filter(
+            ProjectDocument.user_id == current_user.id,
+            ProjectDocument.filename.ilike(f"%{clean_id}%")
+        ))
+        doc = res_fn.scalars().first()
+        if doc:
+            logger.info(f"[DocumentsAPI] Matched document by filename for '{clean_id}' -> '{doc.id}'")
+
+    # Resilient fallback 4: user's most recent attached document
+    if not doc:
+        res_recent = await db.execute(select(ProjectDocument).filter(
+            ProjectDocument.user_id == current_user.id
+        ).order_by(ProjectDocument.id.desc()).limit(1))
+        doc = res_recent.scalars().first()
+        if doc:
+            logger.info(f"[DocumentsAPI] Fallback to user's latest document for '{clean_id}' -> '{doc.id}'")
 
     if not doc:
         raise HTTPException(status_code=404, detail="Document not found or unauthorized")

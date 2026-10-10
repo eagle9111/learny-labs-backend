@@ -27,10 +27,19 @@ async def _load_document_bytes(doc: ProjectDocument) -> bytes:
     from app.core.url_validator import validate_safe_storage_url
     safe_url = validate_safe_storage_url(url)
     logger.info(f"[Document Tool] Reading document: {doc.filename} from {safe_url}")
-    async with httpx.AsyncClient(timeout=15.0) as http_client:
-        resp = await http_client.get(safe_url)
-        resp.raise_for_status()
-        data = resp.content
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as http_client:
+            resp = await http_client.get(safe_url)
+            resp.raise_for_status()
+            data = resp.content
+    except Exception as http_err:
+        logger.warning(
+            f"[Document Tool] Public HTTP failed for {doc.filename}: {http_err}. "
+            "Falling back to direct Cloudflare R2 S3 download."
+        )
+        from app.shared.services.cloudflare_service import download_file_from_r2
+        data = await download_file_from_r2(url)
+
     await cache_service.set_document(url, data, ttl_seconds=1800)
     return data
 

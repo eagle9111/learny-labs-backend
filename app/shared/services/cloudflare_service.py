@@ -147,3 +147,30 @@ async def delete_file_from_r2(secure_url: str) -> None:
     Asynchronously deletes a file from Cloudflare R2 bucket without blocking the event loop.
     """
     await asyncio.to_thread(_sync_delete_file_from_r2, secure_url)
+
+def _sync_download_file_from_r2(secure_url: str) -> bytes:
+    r2_client = get_r2_client()
+    if not r2_client:
+        raise ValueError("[CloudflareService] R2 client not initialized. Cannot download file.")
+
+    public_url_base = settings.CLOUDFLARE_R2_PUBLIC_URL.rstrip("/")
+    if secure_url.startswith(public_url_base):
+        object_key = secure_url[len(public_url_base):].lstrip("/")
+    else:
+        parsed = urllib.parse.urlparse(secure_url)
+        object_key = parsed.path.lstrip("/")
+
+    object_key = urllib.parse.unquote(object_key)
+    logger.info(f"[CloudflareService] Direct R2 S3 download for key: {object_key}")
+    resp = r2_client.get_object(
+        Bucket=settings.CLOUDFLARE_R2_BUCKET_NAME,
+        Key=object_key
+    )
+    return resp["Body"].read()
+
+async def download_file_from_r2(secure_url: str) -> bytes:
+    """
+    Downloads file bytes directly from Cloudflare R2 bucket via S3 API.
+    Bypasses public gateway latency, propagation delays, and TLS cold starts.
+    """
+    return await asyncio.to_thread(_sync_download_file_from_r2, secure_url)

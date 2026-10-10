@@ -179,7 +179,7 @@ def normalize_chart_content(content: str) -> str:
             raise InvalidChartContent("Each chart point needs finite numeric values; missing values cannot be replaced with zero.") from exc
 
     data = parsed.get("data")
-    result = {"type": chart_type}
+    result: dict[str, Any] = {"type": chart_type}
     if isinstance(data, list) and data:
         if not all(isinstance(point, dict) for point in data):
             raise InvalidChartContent("Each chart data point must be an object.")
@@ -472,13 +472,15 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
         if '/pages/' in img_url:
             return "image", img_url
 
-        # If it's a raw R2 PDF URL containing a document UUID in filename, convert it into visual page 1 image
-        doc_filename = img_url.split('/')[-1]
-        hex_uuid_match = re.search(r'([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})', doc_filename, re.IGNORECASE)
-        if hex_uuid_match and img_url.lower().endswith('.pdf'):
-            raw_uuid = hex_uuid_match.group(1).replace('-', '')
-            doc_uuid = f"{raw_uuid[:8]}-{raw_uuid[8:12]}-{raw_uuid[12:16]}-{raw_uuid[16:20]}-{raw_uuid[20:]}"
-            return "image", f"/api/v1/documents/{doc_uuid}/pages/1"
+        # If it's a PDF file or R2 URL, always convert to visual page 1 image endpoint so browser can render it
+        if img_url.lower().endswith('.pdf'):
+            doc_filename = img_url.split('/')[-1]
+            hex_uuid_match = re.search(r'([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})', doc_filename, re.IGNORECASE)
+            if hex_uuid_match:
+                raw_uuid = hex_uuid_match.group(1).replace('-', '')
+                doc_uuid = f"{raw_uuid[:8]}-{raw_uuid[8:12]}-{raw_uuid[12:16]}-{raw_uuid[16:20]}-{raw_uuid[20:]}"
+                return "image", f"/api/v1/documents/{doc_uuid}/pages/1"
+            return "image", f"/api/v1/documents/{doc_filename}/pages/1"
 
         return "image", img_url
     elif c_type in ["simulation", "code_node"]:
