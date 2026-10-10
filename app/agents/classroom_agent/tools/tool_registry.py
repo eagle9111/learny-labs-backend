@@ -37,6 +37,9 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
         elif fn_name == "solve_problem":
             from app.agents.classroom_agent.tools import solve_problem_executor
             res, msgs = await solve_problem_executor.execute(fn_args, db, session_id)
+        elif fn_name in ("present_quiz", "create_quiz", "mcq_tool", "quiz_tool"):
+            from app.agents.classroom_agent.tools import present_quiz_executor
+            res, msgs = await present_quiz_executor.execute(fn_args, db, session_id)
         elif fn_name == "update_session_label":
             from app.agents.classroom_agent.tools import update_session_label_executor
             res, msgs = await update_session_label_executor.execute(fn_args, db, session_id)
@@ -45,7 +48,20 @@ async def route_tool_call(fn_name: str, fn_args: dict[str, Any], db: AsyncSessio
             res, msgs = await update_learning_goal_executor.execute(fn_args, db, session_id)
         else:
             logger.warning(f"Unknown tool called: {fn_name}")
-            return {"status": "error", "message": "Unknown tool"}, []
+            available = [
+                "manage_board_grid", "present_quiz", "render_simulation",
+                "render_code_node", "solve_problem", "search_image",
+                "search_web", "read_project_document"
+            ]
+            return {
+                "status": "error",
+                "message": (
+                    f"Tool '{fn_name}' does not exist. Available tools: {', '.join(available)}. "
+                    "Rule: If the student requested a capability you do not have directly, adapt and build a SIMILAR supported visual "
+                    "(e.g. present_quiz for quizzes/flashcards, render_simulation for interactive models, mermaid_diagram for processes, "
+                    "json_table for comparisons). If no similar format exists, honestly state that you cannot do that and provide 2-3 recommendations."
+                )
+            }, []
 
         # Keep structured results intact. Cutting JSON or visual observations here loses
         # document givens and prevents the agent from inspecting/repairing its own output.

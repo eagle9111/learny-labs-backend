@@ -140,7 +140,17 @@ def strip_markdown_tables_for_transcript(text: str) -> str:
     cleaned = re.sub(r',\s*,+', ', ', cleaned)
     cleaned = re.sub(r'\s{2,}', ' ', cleaned)
     return cleaned.strip()
-
+def strip_raw_json_for_transcript(text: str) -> str:
+    """Removes raw JSON code blocks and stringified JSON payloads from conversational transcript text."""
+    if not text:
+        return ""
+    # 1. Remove ```json ... ``` code blocks
+    cleaned = re.sub(r'```(?:json)?\s*[\{\[][\s\S]*?[\}\]]\s*```', ' ', text, flags=re.IGNORECASE)
+    # 2. Remove raw JSON objects or arrays containing typical quiz/table/data keys
+    cleaned = re.sub(r'\{\s*"(?:question|questions|options|choices|title|columns|rows|data|entries|summary|concepts)"\s*:[\s\S]*?\}', ' ', cleaned)
+    # 3. Clean up extra spaces
+    cleaned = re.sub(r'\s{2,}', ' ', cleaned)
+    return cleaned.strip()
 
 def extract_board_problem_card(text: str) -> tuple[str | None, str | None, str]:
     """

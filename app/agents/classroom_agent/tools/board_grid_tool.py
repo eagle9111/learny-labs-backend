@@ -13,11 +13,11 @@ def get_board_grid_tool() -> types.FunctionDeclaration:
                 ),
                 "content": types.Schema(
                   type=types.Type.STRING,
-                  description="Content for 'add' or 'replace': LaTeX/Markdown for 'text' (e.g. math exercises/formulas), image URL for 'image', pure Mermaid for 'mermaid_diagram', or JSON string for 'json_table'/'json_chart'/'json_quiz'."
+                  description="Content for 'add' or 'replace': LaTeX/Markdown for 'text' (e.g. math exercises/formulas), image URL for 'image', pure Mermaid for 'mermaid_diagram', JSON string for 'json_table'/'json_chart', or JSON string for 'json_quiz' (schema: {'question': string, 'options': [string], 'correct_index': integer, 'explanation': string})."
                 ),
                 "content_type": types.Schema(
                   type=types.Type.STRING,
-                  description="Strict content type: 'mermaid_diagram','json_table','json_chart','json_quiz','code_node','text','formula','simulation','image','vocabulary','timeline','steps','concept_map'. Structured learning cards use a JSON string with title and entries, each entry containing label and detail strings."
+                  description="Strict content type: 'mermaid_diagram','json_table','json_chart','json_quiz','code_node','text','formula','simulation','image','vocabulary','timeline','steps','concept_map'. For 'json_quiz', use JSON with question, options list, correct_index (0-based integer), and explanation."
                 ),
                 "item_id": types.Schema(
                   type=types.Type.STRING,

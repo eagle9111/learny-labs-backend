@@ -16,6 +16,142 @@ def _clean_json_string(raw: str) -> str:
     text = text.strip()
     return text
 
+def safe_parse_json(raw: str) -> Any:
+    """
+    Robustly parses JSON strings that may contain Markdown code fences,
+    trailing brackets, or unescaped LaTeX backslashes (\\int, \\frac, \\prime, etc.).
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+    cleaned = _clean_json_string(raw)
+    
+    # 1. Direct parse attempt
+    try:
+        return json.loads(cleaned)
+    except Exception:
+        pass
+        
+    # 2. Repair unescaped LaTeX backslashes (e.g. \\int, \\prime, \\frac) that break standard json.loads
+    try:
+        repaired = re.sub(r'\\(?!["\\/bfnrt]|u[0-9a-fA-F]{4})', r'\\\\', cleaned)
+        return json.loads(repaired)
+    except Exception:
+        pass
+
+    # 3. Aggressive escape: inside quoted strings, double-escape any backslash not already followed by " or \
+    try:
+        aggressive = re.sub(r'\\(?!["\\])', r'\\\\', cleaned)
+        return json.loads(aggressive)
+    except Exception:
+        pass
+
+    # 4. Truncate trailing garbage/unclosed tokens
+    curr = cleaned
+    while len(curr) > 5:
+        try:
+            return json.loads(curr)
+        except Exception:
+            curr = curr[:-1]
+
+    return None
+
+def extract_first_json_object(raw: str) -> Any:
+    """
+    Tries parsing full string via safe_parse_json, and if that fails, searches for
+    any embedded markdown json fences or balanced { ... } / [ ... ] substrings.
+    """
+    if not raw or not isinstance(raw, str):
+        return None
+        
+    direct = safe_parse_json(raw)
+    if direct is not None:
+        return direct
+        
+    # Check for markdown code fences
+    fence_match = re.search(r'```(?:json)?\s*([\{\[][\s\S]+?[\}\]])\s*```', raw, flags=re.IGNORECASE)
+    if fence_match:
+        parsed_fence = safe_parse_json(fence_match.group(1))
+        if parsed_fence is not None:
+            return parsed_fence
+            
+    # Search for outermost matching braces { ... }
+    first_brace = raw.find('{')
+    last_brace = raw.rfind('}')
+    if first_brace != -1 and last_brace > first_brace:
+        parsed_brace = safe_parse_json(raw[first_brace:last_brace+1])
+        if parsed_brace is not None:
+            return parsed_brace
+            
+    # Search for outermost matching brackets [ ... ]
+    first_bracket = raw.find('[')
+    last_bracket = raw.rfind(']')
+    if first_bracket != -1 and last_bracket > first_bracket:
+        parsed_bracket = safe_parse_json(raw[first_bracket:last_bracket+1])
+        if parsed_bracket is not None:
+            return parsed_bracket
+            
+    return None
+
+def extract_quiz_from_html(html_str: str) -> dict[str, Any] | None:
+    """
+    Extracts question and multiple-choice options from HTML quiz snippets
+    (e.g., generated in render_code_node instead of present_quiz).
+    """
+    if not html_str or not isinstance(html_str, str):
+        return None
+    
+    text = html_str.strip()
+    if not any(k in text.lower() for k in ["quiz", "question", "radio", "option"]):
+        return None
+        
+    question = ""
+    # 1. Prefer element containing '?'
+    q_with_mark = re.search(r'<(?:p|h[1-4]|div|span)[^>]*>([^<]*\?[^<]*)</(?:p|h[1-4]|div|span)>', text, re.I)
+    if q_with_mark:
+        question = re.sub(r'<[^>]+>', ' ', q_with_mark.group(1)).strip()
+
+    # 2. Check element with class/id containing question
+    if not question:
+        q_match = re.search(r'<(?:h[2-4]|p|div)[^>]*(?:class=["\'](?:[^"\']*question[^"\']*)["\']|id=["\'](?:[^"\']*question[^"\']*)["\'])[^>]*>([\s\S]*?)</(?:h[2-4]|p|div)>', text, re.I)
+        if q_match:
+            question = re.sub(r'<[^>]+>', ' ', q_match.group(1)).strip()
+
+    # 3. Fallback to paragraph or heading
+    if not question:
+        for tag in ["p", "h3", "h2", "h4"]:
+            m = re.search(rf'<{tag}[^>]*>([\s\S]*?)</{tag}>', text, re.I)
+            if m:
+                cand = re.sub(r'<[^>]+>', ' ', m.group(1)).strip()
+                if cand and cand.lower() not in {"practice question", "quiz", "question"}:
+                    question = cand
+                    break
+            
+    options: list[str] = []
+    radio_opts = re.findall(r'<label[^>]*>([\s\S]*?)</label>', text, re.I)
+    for ro in radio_opts:
+        cleaned_ro = re.sub(r'<input[^>]*>', '', ro, flags=re.I)
+        cleaned_ro = re.sub(r'<[^>]+>', ' ', cleaned_ro).strip()
+        cleaned_ro = re.sub(r'^[A-D][\)\.\:\-]\s*', '', cleaned_ro).strip()
+        if cleaned_ro and len(cleaned_ro) > 1 and cleaned_ro.lower() not in {"submit", "next", "check"}:
+            options.append(cleaned_ro)
+            
+    if len(options) < 2:
+        btn_opts = re.findall(r'<(?:button|li|div)[^>]*class=["\'][^"\']*(?:option|choice)[^"\']*["\'][^>]*>([\s\S]*?)</(?:button|li|div)>', text, re.I)
+        for bo in btn_opts:
+            cleaned_bo = re.sub(r'<[^>]+>', ' ', bo).strip()
+            cleaned_bo = re.sub(r'^[A-D][\)\.\:\-]\s*', '', cleaned_bo).strip()
+            if cleaned_bo and len(cleaned_bo) > 1 and cleaned_bo.lower() not in {"submit", "next", "check"}:
+                options.append(cleaned_bo)
+                
+    if question and len(options) >= 2:
+        return {
+            "question": question,
+            "options": options,
+            "correct_index": 0,
+            "explanation": "Practice check"
+        }
+    return None
+
 def _parse_markdown_table(md_text: str) -> Tuple[list[str], list[list[str]]] | None:
     """Parses standard markdown table (| Header 1 | Header 2 |) into columns and rows."""
     first_pipe = md_text.find("|")
@@ -209,60 +345,141 @@ def normalize_chart_content(content: str) -> str:
         result["title"] = str(parsed["title"])
     return json.dumps(result, ensure_ascii=False, allow_nan=False)
 
-def is_meaningful_quiz(parsed: Any) -> TypeGuard[dict[str, Any]]:
-    """Validates whether a dictionary is a real multiple-choice quiz with non-placeholder options."""
+def extract_canonical_quiz(parsed: Any) -> dict[str, Any] | None:
+    """
+    Extracts a canonical multiple-choice quiz dict from arbitrary parsed JSON structures:
+    - Standard: {"question": "...", "options": ["A", "B", ...], "correct_index": 0, "explanation": "..."}
+    - Wrapped: {"title": "...", "questions": [{"text": "...", "options": [{"id": "a", "text": "..."}]}]}
+    - Root array: [{"question": "...", "options": [...]}]
+    - Key-value dicts: {"question": "...", "options": {"A": "...", "B": "..."}}
+    - Alternate keys: prompt, text, q, question_text, choices, opts, answer, correct_answer, solution
+    """
+    if not parsed:
+        return None
+
+    if isinstance(parsed, str):
+        extracted_obj = extract_first_json_object(parsed)
+        if extracted_obj and extracted_obj != parsed:
+            canonical = extract_canonical_quiz(extracted_obj)
+            if canonical:
+                return canonical
+        html_quiz = extract_quiz_from_html(parsed)
+        if html_quiz:
+            return html_quiz
+        return None
+
+    # Case 1: Root array of questions -> take first question
+    if isinstance(parsed, list) and len(parsed) > 0:
+        first = parsed[0]
+        if isinstance(first, dict):
+            return extract_canonical_quiz(first)
+        return None
+
     if not isinstance(parsed, dict):
-        return False
-    question = str(parsed.get("question") or parsed.get("prompt") or "").strip()
-    if not question:
-        return False
-    raw_opts = parsed.get("options") or parsed.get("choices")
-    if not isinstance(raw_opts, list) or len(raw_opts) < 2:
-        return False
-    clean_opts = [str(o).strip() for o in raw_opts if str(o).strip()]
-    if len(clean_opts) < 2:
-        return False
+        return None
+
+    # Case 2: Wrapped in "questions" array
+    if "questions" in parsed and isinstance(parsed["questions"], list) and len(parsed["questions"]) > 0:
+        first_q = parsed["questions"][0]
+        if isinstance(first_q, dict):
+            extracted = extract_canonical_quiz(first_q)
+            if extracted:
+                return extracted
+
+    # Extract question text
+    question = str(
+        parsed.get("question")
+        or parsed.get("question_text")
+        or parsed.get("prompt")
+        or parsed.get("text")
+        or parsed.get("q")
+        or ""
+    ).strip()
+
+    # Extract options
+    raw_opts = parsed.get("options") or parsed.get("choices") or parsed.get("opts")
+    options: list[str] = []
+
+    if isinstance(raw_opts, list):
+        for o in raw_opts:
+            if isinstance(o, dict):
+                opt_text = str(o.get("text") or o.get("value") or o.get("content") or o.get("label") or "").strip()
+                if opt_text:
+                    options.append(opt_text)
+            elif isinstance(o, (str, int, float)):
+                opt_str = str(o).strip()
+                if opt_str:
+                    options.append(opt_str)
+    elif isinstance(raw_opts, dict):
+        for k in sorted(raw_opts.keys()):
+            val = str(raw_opts[k]).strip()
+            if val:
+                options.append(val)
+
+    if not question or len(options) < 2:
+        return None
+
     # Check if options are all dummy placeholders like "Option A", "Option B", "A", "B", "Choice A"
-    dummy_pattern = re.compile(r'^(?:option\s*[a-d]|choice\s*[a-d]|[a-d])$', re.IGNORECASE)
-    if all(dummy_pattern.match(o) for o in clean_opts):
-        return False
-    return True
+    dummy_pattern = re.compile(r'^(?:option\s*[a-e]|choice\s*[a-e]|[a-e])$', re.IGNORECASE)
+    if all(dummy_pattern.match(o) for o in options):
+        return None
+
+    # Extract correct index
+    correct_idx = 0
+    raw_ans = (
+        parsed.get("correct_index")
+        or parsed.get("correctIndex")
+        or parsed.get("correct_answer")
+        or parsed.get("correct_option")
+        or parsed.get("correct_option_id")
+        or parsed.get("answer")
+        or parsed.get("correct")
+        or parsed.get("solution")
+        or parsed.get("a")
+    )
+
+    if isinstance(raw_ans, int):
+        correct_idx = raw_ans
+    elif isinstance(raw_ans, str):
+        raw_ans = raw_ans.strip()
+        if raw_ans.upper() in ["A", "B", "C", "D", "E"]:
+            correct_idx = ord(raw_ans.upper()) - 65
+        else:
+            try:
+                correct_idx = int(raw_ans)
+            except ValueError:
+                matched = False
+                for idx, opt in enumerate(options):
+                    if raw_ans.lower() == opt.lower():
+                        correct_idx = idx
+                        matched = True
+                        break
+                if not matched:
+                    correct_idx = 0
+
+    correct_idx = max(0, min(correct_idx, len(options) - 1))
+    explanation = str(parsed.get("explanation") or parsed.get("explain") or "").strip()
+
+    return {
+        "question": question,
+        "options": options,
+        "correct_index": correct_idx,
+        "explanation": explanation
+    }
+
+def is_meaningful_quiz(parsed: Any) -> TypeGuard[dict[str, Any]]:
+    """Validates whether a parsed structure contains a valid, solvable quiz."""
+    return extract_canonical_quiz(parsed) is not None
 
 def normalize_quiz_content(content: str) -> str:
     """
     Normalizes interactive quiz JSON into canonical format:
     {"question": "...", "options": ["A", "B", "C", "D"], "correct_index": 0, "explanation": "..."}
     """
-    cleaned = _clean_json_string(content)
-    try:
-        parsed = json.loads(cleaned)
-    except Exception:
-        parsed = None
-
-    if is_meaningful_quiz(parsed):
-        question = str(parsed.get("question") or parsed.get("prompt") or "Knowledge Check").strip()
-        raw_opts = parsed.get("options") or parsed.get("choices") or []
-        options = [str(o).strip() for o in raw_opts if str(o).strip()]
-
-        correct_idx = parsed.get("correct_index", parsed.get("correctIndex", 0))
-        if isinstance(correct_idx, str):
-            if correct_idx.upper() in ["A", "B", "C", "D"]:
-                correct_idx = ord(correct_idx.upper()) - 65
-            else:
-                try:
-                    correct_idx = int(correct_idx)
-                except ValueError:
-                    correct_idx = 0
-        elif not isinstance(correct_idx, int):
-            correct_idx = 0
-
-        explanation = str(parsed.get("explanation", ""))
-        return json.dumps({
-            "question": question,
-            "options": options,
-            "correct_index": max(0, min(correct_idx, len(options) - 1)),
-            "explanation": explanation
-        }, ensure_ascii=False)
+    parsed = safe_parse_json(content)
+    canonical = extract_canonical_quiz(parsed)
+    if canonical:
+        return json.dumps(canonical, ensure_ascii=False)
 
     return json.dumps({
         "question": "Practice Check",
@@ -354,6 +571,80 @@ def normalize_image_content(content: str) -> str:
         
     return cleaned
 
+def format_nested_data_to_markdown(data: Any, indent_level: int = 0) -> str:
+    """
+    Recursively transforms arbitrary nested dictionaries, lists, and primitives into
+    clean, human-readable Markdown with zero JSON syntax (no braces, brackets, quotes).
+    """
+    indent = "  " * indent_level
+    if isinstance(data, dict):
+        lines = []
+        for k, v in data.items():
+            key_label = str(k).replace("_", " ").strip().capitalize()
+            if isinstance(v, (dict, list)):
+                nested_str = format_nested_data_to_markdown(v, indent_level + 1)
+                lines.append(f"{indent}- **{key_label}**:\n{nested_str}")
+            else:
+                lines.append(f"{indent}- **{key_label}**: {str(v).strip()}")
+        return "\n".join(lines)
+    elif isinstance(data, list):
+        lines = []
+        for item in data:
+            if isinstance(item, dict):
+                title_key = next((k for k in ["text", "question", "name", "title", "label", "topic", "id"] if k in item), None)
+                if title_key:
+                    item_title = str(item[title_key]).strip()
+                    rest = {k: v for k, v in item.items() if k != title_key and k not in ["id", "type"]}
+                    if rest:
+                        sub = format_nested_data_to_markdown(rest, indent_level + 1)
+                        lines.append(f"{indent}- **{item_title}**\n{sub}")
+                    else:
+                        lines.append(f"{indent}- **{item_title}**")
+                else:
+                    lines.append(format_nested_data_to_markdown(item, indent_level))
+            elif isinstance(item, list):
+                lines.append(format_nested_data_to_markdown(item, indent_level + 1))
+            else:
+                lines.append(f"{indent}- {str(item).strip()}")
+        return "\n".join(lines)
+    else:
+        return f"{indent}{str(data).strip()}"
+
+def format_dict_to_markdown_card(parsed: dict[str, Any]) -> str:
+    """
+    Unpacks an arbitrary dictionary into an elegant human-readable Markdown card.
+    Guarantees that raw JSON braces, brackets, and quotes are never shown to users.
+    """
+    title = parsed.get("title") or parsed.get("header") or parsed.get("topic") or parsed.get("heading")
+    body = parsed.get("body") or parsed.get("text") or parsed.get("content") or parsed.get("notes") or parsed.get("description") or parsed.get("summary")
+    
+    if title and isinstance(body, str):
+        return normalize_board_markdown(f"### {title}\n\n{body}")
+    elif isinstance(body, str) and not title:
+        return normalize_board_markdown(body)
+        
+    remaining = {k: v for k, v in parsed.items() if k not in ["title", "header", "topic", "heading"]}
+    md = format_nested_data_to_markdown(remaining) if remaining else (str(body) if body else "")
+    if title:
+        return normalize_board_markdown(f"### {title}\n\n{md}")
+    return normalize_board_markdown(md)
+
+def unpack_embedded_json_in_markdown(content: str) -> str:
+    """
+    Finds any ```json ... ``` or raw JSON blocks within markdown text and converts
+    them to clean, human-readable Markdown lists/sections with ZERO JSON syntax.
+    """
+    def replace_json_block(match: re.Match) -> str:
+        block_content = match.group(1).strip()
+        parsed = extract_first_json_object(block_content)
+        if isinstance(parsed, dict):
+            return "\n\n" + format_dict_to_markdown_card(parsed) + "\n\n"
+        elif isinstance(parsed, list):
+            return "\n\n" + format_nested_data_to_markdown(parsed) + "\n\n"
+        return block_content
+
+    return re.sub(r'```(?:json)?\s*([\{\[][\s\S]+?[\}\]])\s*```', replace_json_block, content, flags=re.IGNORECASE)
+
 def normalize_text_content(content: str) -> Tuple[str, str]:
     """
     If the LLM passes a JSON object string when content_type is 'text' or 'formula',
@@ -363,7 +654,8 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
     3. If it's a chart JSON -> promote to json_chart
     4. If it's Mermaid code -> promote to mermaid_diagram
     5. If it's a direct image URL -> promote to image
-    6. If it's a dictionary with title/body/notes/text -> format into clean Markdown
+    6. If it's an HTML quiz -> promote to json_quiz
+    7. If it's a dictionary or list -> format into clean Markdown (ZERO JSON syntax)
     """
     cleaned = content.strip()
     candidate = _clean_json_string(content)
@@ -379,54 +671,50 @@ def normalize_text_content(content: str) -> Tuple[str, str]:
        re.match(r'^(?:!\[.*?\]\()?https?://[^\s)]+/(?:images|uploads)/[^\s)]+\.(?:png|jpg|jpeg|webp|gif|svg|avif)(?:\?[^\s)]*)?\)?$', cleaned, re.IGNORECASE):
         return "image", normalize_image_content(cleaned)
 
-    # Check for JSON structure
-    if (cleaned.startswith('{') and cleaned.endswith('}')) or (cleaned.startswith('[') and cleaned.endswith(']')):
+    # Check for HTML quiz
+    html_quiz = extract_quiz_from_html(cleaned)
+    if html_quiz:
+        return "json_quiz", json.dumps(html_quiz, ensure_ascii=False)
+
+    # Check for JSON structure anywhere in candidate or cleaned
+    parsed = extract_first_json_object(cleaned)
+    if isinstance(parsed, dict) or isinstance(parsed, list):
         try:
-            parsed = json.loads(cleaned)
-            if isinstance(parsed, dict):
-                # 0. Image JSON detection
-                if any(k in parsed for k in ["image_url", "url", "file_path", "src"]) and any(str(parsed.get(k, '')).endswith(('.webp', '.png', '.jpg', '.jpeg', '.svg')) for k in ["image_url", "url", "file_path", "src"]):
-                    return "image", normalize_image_content(cleaned)
+            # 0. Image JSON detection
+            if isinstance(parsed, dict) and any(k in parsed for k in ["image_url", "url", "file_path", "src"]) and any(str(parsed.get(k, '')).endswith(('.webp', '.png', '.jpg', '.jpeg', '.svg')) for k in ["image_url", "url", "file_path", "src"]):
+                return "image", normalize_image_content(cleaned)
 
-                # 1. Quiz detection
-                if ("question" in parsed or "prompt" in parsed) and ("options" in parsed or "choices" in parsed):
-                    if is_meaningful_quiz(parsed):
-                        return "json_quiz", normalize_quiz_content(cleaned)
-                
-                # 2. Table detection
-                if ("columns" in parsed or "headers" in parsed) and ("rows" in parsed or "data" in parsed):
-                    return "json_table", normalize_table_content(cleaned)
-                
-                # 2.5 Simulation detection
-                if "code" in parsed and ("simulation_type" in parsed or "parameters_json" in parsed or "parameters" in parsed):
-                    return "simulation", _normalize_code_or_simulation("simulation", cleaned)[1]
+            # 1. Quiz detection
+            canonical_quiz = extract_canonical_quiz(parsed)
+            if canonical_quiz:
+                return "json_quiz", json.dumps(canonical_quiz, ensure_ascii=False)
+            
+            # 2. Table detection
+            if isinstance(parsed, dict) and ("columns" in parsed or "headers" in parsed) and ("rows" in parsed or "data" in parsed):
+                return "json_table", normalize_table_content(cleaned)
+            
+            # 2.5 Simulation detection
+            if isinstance(parsed, dict) and "code" in parsed and ("simulation_type" in parsed or "parameters_json" in parsed or "parameters" in parsed):
+                return "simulation", _normalize_code_or_simulation("simulation", cleaned)[1]
 
-                # 3. Chart detection
-                if ("type" in parsed or "chart_type" in parsed) and ("data" in parsed or "labels" in parsed) and "code" not in parsed and "simulation_type" not in parsed:
-                    return "json_chart", normalize_chart_content(cleaned)
+            # 3. Chart detection
+            if isinstance(parsed, dict) and ("type" in parsed or "chart_type" in parsed) and ("data" in parsed or "labels" in parsed) and "code" not in parsed and "simulation_type" not in parsed:
+                return "json_chart", normalize_chart_content(cleaned)
 
-                # 4. Text dictionary unpacking (title, body, notes, description, etc.)
-                title = parsed.get("title") or parsed.get("header") or parsed.get("topic") or parsed.get("heading")
-                body = parsed.get("body") or parsed.get("text") or parsed.get("content") or parsed.get("notes") or parsed.get("description") or parsed.get("summary")
-                
-                if title and body:
-                    return "text", normalize_board_markdown(f"### {title}\n\n{body}")
-                elif body:
-                    return "text", normalize_board_markdown(body)
-                elif title:
-                    return "text", f"### {title}".strip()
-                else:
-                    # Generic dict formatting: turn key-value pairs into clean bullet points
-                    lines = []
-                    for k, v in parsed.items():
-                        lines.append(f"**{k.replace('_', ' ').capitalize()}**: {v}")
-                    return "text", "\n\n".join(lines)
+            # 4. If the entire content was this JSON object/array, format as Markdown card
+            if (cleaned.startswith('{') and cleaned.endswith('}')) or (cleaned.startswith('[') and cleaned.endswith(']')):
+                if isinstance(parsed, dict):
+                    return "text", format_dict_to_markdown_card(parsed)
+                elif isinstance(parsed, list):
+                    return "text", normalize_board_markdown(format_nested_data_to_markdown(parsed))
         except InvalidChartContent:
             raise
         except Exception:
             pass
 
-    return "text", normalize_board_markdown(cleaned)
+    # Unpack any embedded ```json ... ``` blocks within the markdown
+    unpacked = unpack_embedded_json_in_markdown(cleaned)
+    return "text", normalize_board_markdown(unpacked)
 
 def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     """
@@ -436,9 +724,29 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     c_type = (content_type or "text").lower().strip()
     raw_content = str(content or "").strip()
 
+    alias_map = {
+        "quiz": "json_quiz",
+        "mcq": "json_quiz",
+        "multiple_choice": "json_quiz",
+        "table": "json_table",
+        "data_table": "json_table",
+        "comparison_table": "json_table",
+        "chart": "json_chart",
+        "graph": "json_chart",
+        "plot": "json_chart",
+        "diagram": "mermaid_diagram",
+        "flowchart": "mermaid_diagram",
+        "mindmap": "mermaid_diagram",
+        "sim": "simulation",
+        "code": "code_node",
+        "flashcards": "vocabulary",
+        "flashcard": "vocabulary",
+    }
+    c_type = alias_map.get(c_type, c_type)
+
     if c_type in {"vocabulary", "timeline", "steps", "concept_map"}:
         try:
-            parsed = json.loads(raw_content)
+            parsed = extract_first_json_object(raw_content)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("title"), str):
                 raise ValueError("Learning card needs a string title")
             entries = parsed.get("entries")
@@ -454,25 +762,26 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
     elif c_type == "json_chart":
         return "json_chart", normalize_chart_content(raw_content)
     elif c_type == "json_quiz":
-        cleaned = _clean_json_string(raw_content)
-        parsed = None
-        try:
-            parsed = json.loads(cleaned)
-        except Exception:
-            pass
-        if not is_meaningful_quiz(parsed):
-            q_text = str(parsed.get("question") or parsed.get("prompt") or raw_content) if isinstance(parsed, dict) else raw_content
-            return "text", normalize_board_markdown(f"### Practice Question\n\n{q_text}")
-        return "json_quiz", normalize_quiz_content(raw_content)
+        parsed = extract_first_json_object(raw_content)
+        canonical = extract_canonical_quiz(parsed)
+        if canonical:
+            return "json_quiz", json.dumps(canonical, ensure_ascii=False)
+        html_quiz = extract_quiz_from_html(raw_content)
+        if html_quiz:
+            return "json_quiz", json.dumps(html_quiz, ensure_ascii=False)
+        if isinstance(parsed, dict):
+            return "text", format_dict_to_markdown_card(parsed)
+        elif isinstance(parsed, list):
+            return "text", normalize_board_markdown(format_nested_data_to_markdown(parsed))
+        cleaned_text = re.sub(r'^[{\[\s"]+|[}\]\s"]+$', '', raw_content.strip())
+        return "text", normalize_board_markdown(f"### Practice Question\n\n{cleaned_text}")
     elif c_type == "mermaid_diagram":
         return "mermaid_diagram", normalize_mermaid_content(raw_content)
     elif c_type == "image":
         img_url = normalize_image_content(raw_content)
-        # Check if it's already an API page image endpoint like /api/v1/documents/.../pages/1
         if '/pages/' in img_url:
             return "image", img_url
 
-        # If it's a PDF file or R2 URL, always convert to visual page 1 image endpoint so browser can render it
         if img_url.lower().endswith('.pdf'):
             doc_filename = img_url.split('/')[-1]
             hex_uuid_match = re.search(r'([0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12})', doc_filename, re.IGNORECASE)
@@ -492,10 +801,28 @@ def normalize_board_content(content_type: str, content: str) -> Tuple[str, str]:
 def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, str]:
     text = (raw_content or "").strip()
     try:
-        parsed = json.loads(text)
+        parsed = extract_first_json_object(text)
         if isinstance(parsed, dict):
+            # Check if it contains an interactive quiz
+            quiz = extract_canonical_quiz(parsed.get("code") or parsed)
+            if quiz:
+                return "json_quiz", json.dumps(quiz, ensure_ascii=False)
+
+            # Check if code contains an HTML quiz
+            code_candidate = parsed.get("code") or ""
+            html_quiz = extract_quiz_from_html(code_candidate)
+            if html_quiz:
+                return "json_quiz", json.dumps(html_quiz, ensure_ascii=False)
+
+            # If language is JSON or code is pure JSON, unpack into clean Markdown card
+            if parsed.get("language") == "json" or (isinstance(code_candidate, str) and code_candidate.strip().startswith(("{", "["))):
+                inner = extract_first_json_object(code_candidate) or parsed
+                if isinstance(inner, dict):
+                    return "text", format_dict_to_markdown_card(inner)
+                elif isinstance(inner, list):
+                    return "text", normalize_board_markdown(format_nested_data_to_markdown(inner))
+
             if "code" in parsed and isinstance(parsed["code"], str) and parsed["code"].strip():
-                # Check if "code" itself was accidentally wrapped in JSON
                 code_inner = parsed["code"].strip()
                 if code_inner.startswith("{") and code_inner.endswith("}"):
                     try:
@@ -508,7 +835,6 @@ def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, s
             elif "parameters_json" in parsed and "code" in parsed:
                 return c_type, text
             elif c_type == "simulation" and not parsed.get("code"):
-                # JSON object with title/desc but NO executable code - fallback to text card
                 card_title = parsed.get("title") or "Simulation Overview"
                 card_desc = parsed.get("description") or ""
                 card_body = f"### {card_title}\n\n{card_desc}" if card_desc else f"### {card_title}"
@@ -533,6 +859,24 @@ def _normalize_code_or_simulation(c_type: str, raw_content: str) -> tuple[str, s
             elif "<html" in text.lower() or "<div" in text.lower():
                 lang = "html"
         
+        # Check if the code body is an HTML quiz
+        html_quiz = extract_quiz_from_html(code_body)
+        if html_quiz:
+            return "json_quiz", json.dumps(html_quiz, ensure_ascii=False)
+
+        # Check if the code body is a JSON quiz
+        quiz = extract_canonical_quiz(code_body)
+        if quiz:
+            return "json_quiz", json.dumps(quiz, ensure_ascii=False)
+
+        # If language is json, unpack into Markdown card
+        if lang == "json" or code_body.strip().startswith(("{", "[")):
+            parsed_inner = extract_first_json_object(code_body)
+            if isinstance(parsed_inner, dict):
+                return "text", format_dict_to_markdown_card(parsed_inner)
+            elif isinstance(parsed_inner, list):
+                return "text", normalize_board_markdown(format_nested_data_to_markdown(parsed_inner))
+
         normalized = {
             "title": "Code Snippet",
             "language": lang,

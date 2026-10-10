@@ -130,3 +130,7 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
         return {"status": "success", "result": "Added to board (no DB)"}, sse_chunks
 
     return {"status": "error", "message": f"Unknown action: {action}"}, sse_chunks
+
+
+# Alias for compatibility with external references
+execute_board_grid_tool = execute

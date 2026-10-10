@@ -33,7 +33,10 @@ def clean_markdown_for_tts(text: str) -> str:
     # 3.1 Remove markdown tables (| col1 | col2 |) completely from spoken TTS
     text = re.sub(r'(\|(?:\s*[^|\n]+\s*\|){2,})', ' ', text)
     text = re.sub(r'(?:^\s*\|[^\n]+\|\s*$\n?)+', ' ', text, flags=re.MULTILINE)
-    # 3.2 Remove inline code completely if it's very symbol-heavy, but usually stripping backticks is enough.
+    # 3.2 Remove raw JSON blocks or stringified dicts so TTS never speaks JSON syntax
+    text = re.sub(r'\{[^{}]*"(?:question|options|text|title|prompt|id)"[^{}]*\}', ' ', text)
+    text = re.sub(r'\{(?:[^{}]*|\{[^{}]*\})*\}', ' ', text)
+    # 3.3 Remove inline code completely if it's very symbol-heavy, but usually stripping backticks is enough.
     # 4. Remove image links ![alt](url) -> ""
     text = re.sub(r'!\[([^\]]*)\]\([^)]+\)', ' ', text)
     # 5. Replace markdown links [text](url) -> text

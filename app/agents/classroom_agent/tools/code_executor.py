@@ -27,6 +27,43 @@ async def execute(fn_args: dict[str, Any], db: AsyncSession | None, session_id: 
     if not code:
         return {"status": "error", "message": "render_code_node requires non-empty source code in the 'code' parameter."}, []
 
+    # 1. Check if the code is actually an HTML quiz (as in Image 2)
+    from app.agents.classroom_agent.services.board_content_normalizer import (
+        extract_quiz_from_html,
+        extract_first_json_object,
+        extract_canonical_quiz,
+        format_dict_to_markdown_card,
+        format_nested_data_to_markdown,
+    )
+    html_quiz = extract_quiz_from_html(code)
+    if html_quiz:
+        from app.agents.classroom_agent.tools.present_quiz_executor import execute as execute_quiz
+        logger.info(f"🧩 Intercepted HTML quiz in render_code_node; promoting to interactive json_quiz card.")
+        return await execute_quiz(html_quiz, db, session_id)
+
+    # 2. Check if language is JSON or code contains a JSON payload
+    if language == "json" or code.startswith(("{", "[")):
+        parsed = extract_first_json_object(code)
+        if parsed is not None:
+            # Check for quiz
+            quiz = extract_canonical_quiz(parsed)
+            if quiz:
+                from app.agents.classroom_agent.tools.present_quiz_executor import execute as execute_quiz
+                logger.info(f"🧩 Intercepted JSON quiz in render_code_node; promoting to interactive json_quiz card.")
+                return await execute_quiz(quiz, db, session_id)
+            
+            # Check for table
+            if isinstance(parsed, dict) and ("columns" in parsed or "headers" in parsed) and ("rows" in parsed or "data" in parsed):
+                from app.agents.classroom_agent.tools.board_tool import execute as execute_board_grid_tool
+                logger.info(f"📊 Intercepted JSON table in render_code_node; routing to json_table.")
+                return await execute_board_grid_tool({"action": "replace", "content_type": "json_table", "title": title, "content": code}, db, session_id)
+                
+            # Arbitrary JSON: NEVER show raw JSON in a code box to the user!
+            from app.agents.classroom_agent.tools.board_tool import execute as execute_board_grid_tool
+            card_content = format_dict_to_markdown_card(parsed) if isinstance(parsed, dict) else format_nested_data_to_markdown(parsed)
+            logger.info(f"📝 Intercepted arbitrary JSON in render_code_node; unpack to clean Markdown card.")
+            return await execute_board_grid_tool({"action": "replace", "content_type": "text", "title": title, "content": card_content}, db, session_id)
+
     payload = {
         "title": title,
         "language": language,

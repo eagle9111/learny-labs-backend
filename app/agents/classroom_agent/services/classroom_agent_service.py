@@ -19,6 +19,11 @@ from app.agents.classroom_agent.services.board_command_service import (
     promises_document_inspection,
     extract_board_problem_card,
     strip_markdown_tables_for_transcript,
+    strip_raw_json_for_transcript,
+)
+from app.agents.classroom_agent.services.board_content_normalizer import (
+    safe_parse_json,
+    extract_canonical_quiz,
 )
 
 from app.agents.classroom_agent.services.board_claim_guard import (
@@ -1336,7 +1341,7 @@ class ClassroomAgentService:
                                 tools[0].function_declarations.append(doc_tool)
                             else:
                                 tools.append(types.Tool(function_declarations=[doc_tool]))
-                    config.tools = tools
+                    config.tools = cast(list[types.ToolUnion], tools)
 
                     # Ensure strictly alternating user/model dialogue sequence in API history
                     model_reply = turn_text_full or held_sim_full or "Let me take a look at what is on the worksheet."
@@ -1675,7 +1680,21 @@ class ClassroomAgentService:
                             if code_match:
                                 lang = (code_match.group(1) or "python").lower()
                                 code_str = code_match.group(2).strip()
-                                if lang in ("mermaid", "diagram") or code_str.startswith(("graph ", "flowchart ", "sequenceDiagram", "classDiagram", "stateDiagram", "pie ")):
+                                
+                                # Check if code block contains a JSON quiz before treating as generic code node
+                                quiz_from_code = extract_canonical_quiz(safe_parse_json(code_str))
+                                if quiz_from_code:
+                                    b_res, b_sse = await route_tool_call(
+                                        "manage_board_grid",
+                                        {"action": "replace", "content_type": "json_quiz", "title": "Practice Quiz", "content": json.dumps(quiz_from_code, ensure_ascii=False)},
+                                        local_db,
+                                        session_id
+                                    )
+                                    for chunk in b_sse:
+                                        yield chunk
+                                    logger.info("❓ [Turn Board Sync] Auto-posted json_quiz from code block to board")
+                                    tools_called_this_turn.append("manage_board_grid")
+                                elif lang in ("mermaid", "diagram") or code_str.startswith(("graph ", "flowchart ", "sequenceDiagram", "classDiagram", "stateDiagram", "pie ")):
                                     b_res, b_sse = await route_tool_call(
                                         "manage_board_grid",
                                         {"action": "replace", "content_type": "mermaid_diagram", "title": "Concept Diagram", "content": code_str},
@@ -1697,6 +1716,38 @@ class ClassroomAgentService:
                                         yield chunk
                                     logger.info("🎮 [Turn Board Sync] Auto-posted simulation canvas to board")
                                     tools_called_this_turn.append("render_simulation")
+                                elif lang == "json" or code_str.startswith(("{", "[")):
+                                    from app.agents.classroom_agent.services.board_content_normalizer import (
+                                        extract_first_json_object,
+                                        format_dict_to_markdown_card,
+                                        format_nested_data_to_markdown,
+                                    )
+                                    parsed_j = extract_first_json_object(code_str)
+                                    if parsed_j is not None:
+                                        quiz_p = extract_canonical_quiz(parsed_j)
+                                        if quiz_p:
+                                            b_res, b_sse = await route_tool_call(
+                                                "manage_board_grid",
+                                                {"action": "replace", "content_type": "json_quiz", "title": "Practice Quiz", "content": json.dumps(quiz_p, ensure_ascii=False)},
+                                                local_db,
+                                                session_id
+                                            )
+                                            for chunk in b_sse:
+                                                yield chunk
+                                            logger.info("❓ [Turn Board Sync] Auto-posted json_quiz from JSON code block to board")
+                                            tools_called_this_turn.append("manage_board_grid")
+                                        else:
+                                            card_text = format_dict_to_markdown_card(parsed_j) if isinstance(parsed_j, dict) else format_nested_data_to_markdown(parsed_j)
+                                            b_res, b_sse = await route_tool_call(
+                                                "manage_board_grid",
+                                                {"action": "replace", "content_type": "text", "title": parsed_j.get("title") if isinstance(parsed_j, dict) else "Summary", "content": card_text},
+                                                local_db,
+                                                session_id
+                                            )
+                                            for chunk in b_sse:
+                                                yield chunk
+                                            logger.info("📝 [Turn Board Sync] Auto-posted unpacked Markdown card from JSON code block to board")
+                                            tools_called_this_turn.append("manage_board_grid")
                                 else:
                                     b_res, b_sse = await route_tool_call(
                                         "render_code_node",
@@ -1710,15 +1761,16 @@ class ClassroomAgentService:
                                     tools_called_this_turn.append("render_code_node")
 
                         # 2.5 JSON Quiz Auto-Extraction
-                        if not tools_called_this_turn and ("\"options\"" in spoken_raw or "'options'" in spoken_raw) and ("\"question\"" in spoken_raw or "'question'" in spoken_raw):
-                            q_json_match = re.search(r'\{[^{}]*"(?:question|options)"[^{}]*\}', spoken_raw, re.DOTALL)
+                        if not tools_called_this_turn and any(k in spoken_raw for k in ["options", "choices", "question", "questions"]):
+                            q_json_match = re.search(r'(\{(?:[^{}]*|\{[^{}]*\})*\})', spoken_raw, re.DOTALL)
                             if q_json_match:
                                 try:
-                                    parsed_q = json.loads(q_json_match.group(0))
-                                    if "question" in parsed_q and "options" in parsed_q:
+                                    parsed_q = safe_parse_json(q_json_match.group(1))
+                                    canonical_q = extract_canonical_quiz(parsed_q)
+                                    if canonical_q:
                                         b_res, b_sse = await route_tool_call(
                                             "manage_board_grid",
-                                            {"action": "replace", "content_type": "json_quiz", "title": "Quick Quiz", "content": json.dumps(parsed_q)},
+                                            {"action": "replace", "content_type": "json_quiz", "title": "Practice Quiz", "content": json.dumps(canonical_q, ensure_ascii=False)},
                                             local_db,
                                             session_id
                                         )
@@ -1843,8 +1895,10 @@ class ClassroomAgentService:
 
         # 3. Clean full AI transcript, deduplicate any duplicate greeting blocks or sentences, and save to DB
         full_ai_text = "".join(ai_accumulated_text).strip()
-        cleaned_ai_text = strip_markdown_tables_for_transcript(
-            _sanitize_ai_text(strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text)))
+        cleaned_ai_text = strip_raw_json_for_transcript(
+            strip_markdown_tables_for_transcript(
+                _sanitize_ai_text(strip_duplicate_turn_greetings(deduplicate_consecutive_sentences(full_ai_text)))
+            )
         )
 
         budget_info = None
