@@ -40,7 +40,8 @@ def test_simulation_tool_declaration():
     assert "parameters" in decl.parameters.properties
 
 @pytest.mark.asyncio
-async def test_simulation_executor_with_dynamic_controls():
+@pytest.mark.parametrize("control_slice", [slice(0, 2), slice(2, 4)])
+async def test_simulation_executor_with_dynamic_controls(control_slice):
     # 1. Test simulation with mixed controls (button, switch, radio, slider)
     params = [
         {"name": "Launch Rocket", "key": "launch", "type": "button"},
@@ -53,7 +54,7 @@ async def test_simulation_executor_with_dynamic_controls():
         "simulation_type": "physics",
         "description": "Interactive rocket launch",
         "code": "<script>function onAction(action,params,state){if(action==='launch')state.launched=true;} function draw(ctx,width,height,time,params){const speed=params.speed; const gravity=params.gravity; const wave=params.wave_type; ctx.arc(width/2,height/2,speed,0,Math.PI*2); ctx.fill();}</script>",
-        "parameters": params
+        "parameters": params[control_slice]
     }, None, "test-session")
 
     assert res["status"] == "success"
@@ -66,11 +67,7 @@ async def test_simulation_executor_with_dynamic_controls():
     assert "ctx.arc" in sim_data["code"]
     
     parsed_params = json.loads(sim_data["parameters_json"])
-    assert len(parsed_params) == 4
-    assert parsed_params[0]["type"] == "button"
-    assert parsed_params[1]["type"] == "switch"
-    assert parsed_params[2]["type"] == "radio"
-    assert parsed_params[3]["type"] == "slider"
+    assert [p['type'] for p in parsed_params] == [p['type'] for p in params[control_slice]]
 
 @pytest.mark.asyncio
 async def test_simulation_executor_visual_only():
@@ -177,3 +174,18 @@ async def test_existing_simulation_is_redelivered_to_a_browser_missing_the_card(
     assert update['id'] == 'existing-engine'
     assert update['content_type'] == 'simulation'
     save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('controls', [
+    [{'key': key, 'type': 'slider'} for key in ['a', 'b', 'c']],
+    [{'key': key, 'type': 'action'} for key in ['step', 'launch']],
+])
+async def test_complex_simulations_require_simplification_before_delivery(controls):
+    result, events = await simulation_executor.execute({
+        'code': 'function onAction(action,p,s){} function draw(){ctx.fillRect(0,0,20,20);}',
+        'parameters': controls,
+    }, None, 'test')
+    assert result['status'] == 'error'
+    assert 'at most' in result['message']
+    assert events == []

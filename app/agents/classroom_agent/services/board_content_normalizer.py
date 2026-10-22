@@ -489,59 +489,22 @@ def normalize_quiz_content(content: str) -> str:
     }, ensure_ascii=False)
 
 def normalize_mermaid_content(content: str) -> str:
-    """
-    Cleans, repairs, and sanitizes Mermaid diagram syntax deterministically (non-AI):
-    1. Strips markdown code fences (```mermaid ... ```)
-    2. Removes any conversational preface before diagram definition
-    3. Guarantees diagram header exists (defaults to graph TD)
-    4. Auto-quotes unquoted bracket, paren, and curly node labels containing spaces or special characters
-    """
-    cleaned = _clean_json_string(content)
+    """Unwrap diagrams without rewriting Mermaid's shape or indentation syntax."""
+    cleaned = _clean_json_string(content).replace('\\n', '\n').replace('\r', '')
     if not cleaned:
         return 'graph TD\n  A["Overview"] --> B["Key Concepts"]'
 
-    # Remove any conversational text before diagram header if present
-    header_match = re.search(r'^(graph\s+[A-Za-z]{2}|flowchart\s+[A-Za-z]{2}|sequenceDiagram|classDiagram|stateDiagram|erDiagram|gantt|pie|mindmap)', cleaned, re.MULTILINE | re.IGNORECASE)
+    # Keep frontmatter and initialization directives in place. Mindmaps depend on
+    # indentation, and class/ER diagrams use braces and parentheses as syntax.
+    headers = r'(?:graph|flowchart)\s+(?:TB|TD|BT|RL|LR)\b|(?:sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|mindmap|gitGraph|journey|quadrantChart|timeline|sankey-beta|xychart(?:-beta)?|block-beta|packet-beta|architecture-beta|kanban|requirementDiagram|C4Context|C4Container|C4Component|C4Dynamic|C4Deployment|zenuml|radar-beta|treemap-beta)\b'
+    header_match = re.search(r'^(?:' + headers + r')', cleaned, re.MULTILINE)
     if header_match:
-        cleaned = cleaned[header_match.start():].strip()
-    else:
-        # Default header if missing
-        cleaned = f"graph TD\n{cleaned}"
+        prefix = cleaned[:header_match.start()].strip()
+        if prefix and not prefix.startswith(('---', '%%')):
+            cleaned = cleaned[header_match.start():]
+        return cleaned
+    return f"graph TD\n{cleaned}"
 
-    # Auto-quote unquoted bracket node labels: A[Label (with parens)] -> A["Label (with parens)"]
-    def quote_brackets(m: re.Match) -> str:
-        node_id = m.group(1)
-        text = m.group(2).strip()
-        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
-            return m.group(0)
-        safe_text = text.replace('"', "'")
-        return f'{node_id}["{safe_text}"]'
-
-    cleaned = re.sub(r'([A-Za-z0-9_-]+)\[([^\[\]\n]+)\]', quote_brackets, cleaned)
-
-    # Auto-quote unquoted round node labels: A(Label) -> A("Label")
-    def quote_parens(m: re.Match) -> str:
-        node_id = m.group(1)
-        text = m.group(2).strip()
-        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
-            return m.group(0)
-        safe_text = text.replace('"', "'")
-        return f'{node_id}("{safe_text}")'
-
-    cleaned = re.sub(r'([A-Za-z0-9_-]+)\(([^()\n]+)\)', quote_parens, cleaned)
-
-    # Auto-quote unquoted curly node labels: A{Label} -> A{"Label"}
-    def quote_curlies(m: re.Match) -> str:
-        node_id = m.group(1)
-        text = m.group(2).strip()
-        if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
-            return m.group(0)
-        safe_text = text.replace('"', "'")
-        return f'{node_id}{{"{safe_text}"}}'
-
-    cleaned = re.sub(r'([A-Za-z0-9_-]+)\{([^{}\n]+)\}', quote_curlies, cleaned)
-
-    return cleaned
 
 def normalize_image_content(content: str) -> str:
     """

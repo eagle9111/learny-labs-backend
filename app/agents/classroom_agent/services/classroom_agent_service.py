@@ -912,10 +912,27 @@ class ClassroomAgentService:
                     if next_chunk_task is None:
                         next_chunk_task = asyncio.create_task(_get_next_chunk())
                     try:
-                        chunk = await asyncio.wait_for(
-                            asyncio.shield(next_chunk_task),
-                            timeout=HEARTBEAT_INTERVAL_SECONDS
+                        # Speech may finish while the provider is still thinking or
+                        # streaming tool arguments. Deliver it without waiting for
+                        # another LLM text token to wake the audio queue.
+                        waiters = {next_chunk_task}
+                        if tts_tasks:
+                            waiters.add(tts_tasks[0])
+                        completed, _ = await asyncio.wait(
+                            waiters, timeout=HEARTBEAT_INTERVAL_SECONDS,
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
+                        if not completed:
+                            raise asyncio.TimeoutError()
+                        while tts_tasks and tts_tasks[0].done():
+                            original_text, audio_content = await tts_tasks.pop(0)
+                            if audio_content == "FALLBACK_TO_WEB_TTS":
+                                yield format_sse('audio_fallback', text=original_text)
+                            elif audio_content:
+                                yield format_sse('audio', audioContent=audio_content)
+                        if next_chunk_task not in completed:
+                            continue
+                        chunk = next_chunk_task.result()
                         next_chunk_task = None
                         last_chunk_time = asyncio.get_event_loop().time()
                     except StopAsyncIteration:
@@ -1179,6 +1196,16 @@ class ClassroomAgentService:
                                 active_question_emitted = True
                                 yield format_sse('active_question', question=tagged_q, turn_id=turn_id)
                     stream_text_buffer = ""
+
+                # This round's spoken text is complete. Start synthesis before
+                # executing tools or waiting for the next provider round.
+                tts_buffer, round_texts = extract_tts_text_chunks(tts_buffer, is_final=True)
+                for round_text in round_texts:
+                    cleaned_round = clean_text_for_tts(round_text)
+                    if cleaned_round.strip() and not text_only_response:
+                        async def wrap_tts_round(c_t=cleaned_round):
+                            return c_t, await tts_service.synthesize(c_t, session_lang_code, gender)
+                        tts_tasks.append(asyncio.create_task(wrap_tts_round()))
 
                 # Assemble and validate all accumulated tool calls once streaming chunk reception completes
                 if tool_call_accumulators:
@@ -1490,9 +1517,29 @@ class ClassroomAgentService:
                 # Route tool execution
                 async with AsyncSessionLocal() as local_db:
                     try:
-                        result_payload, sse_chunks = await asyncio.wait_for(
+                        tool_task = asyncio.create_task(asyncio.wait_for(
                             route_tool_call(fn_name, fn_args, local_db, session_id), timeout=60,
-                        )
+                        ))
+                        try:
+                            while not tool_task.done():
+                                waiters = {tool_task}
+                                if tts_tasks:
+                                    waiters.add(tts_tasks[0])
+                                await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+                                while tts_tasks and tts_tasks[0].done():
+                                    original_text, audio_content = await tts_tasks.pop(0)
+                                    if audio_content == "FALLBACK_TO_WEB_TTS":
+                                        yield format_sse('audio_fallback', text=original_text)
+                                    elif audio_content:
+                                        yield format_sse('audio', audioContent=audio_content)
+                            result_payload, sse_chunks = tool_task.result()
+                        finally:
+                            if not tool_task.done():
+                                tool_task.cancel()
+                                try:
+                                    await tool_task
+                                except (asyncio.CancelledError, Exception):
+                                    pass
                     except asyncio.TimeoutError:
                         result_payload, sse_chunks = {"status": "error", "message": "Tool execution exceeded its 60-second budget. Simplify or repair the request before retrying; completion was not verified."}, []
                     except Exception:

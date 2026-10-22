@@ -7,7 +7,7 @@ def get_simulation_tool() -> types.FunctionDeclaration:
         description=(
             "Renders an interactive 2D HTML5 canvas simulation onto the student's blackboard. "
             "Provide the title, simulation_type ('physics'|'math'|'algorithm'|'chemistry'|'custom'), "
-            "description, JavaScript canvas drawing code, and interactive parameters (sliders, switches, buttons). "
+            "description, JavaScript canvas drawing code, and at most two interactive parameters. Keep one focused model and a short implementation; omit decorative panels, modes and extra scenarios. Prefer zero or one slider; add at most one custom action only when essential. "
             "Run inside an isolated Worker, with no document, window, DOM, imports, fetch or external libraries. "
             "Define init(params,state), draw(ctx,width,height,time,params,dt), and optional onAction(action,params,state). "
             "For continuous state changes use optional update(dt,params,state), called only while playing; draw should render without advancing state when dt=0. "
@@ -42,7 +42,7 @@ def get_simulation_tool() -> types.FunctionDeclaration:
                         },
                         required=["name", "key", "type"]
                     ),
-                    description="User-interactive controls."
+                    max_items=2, description="Zero to two essential controls only. Prefer sliders; at most one custom action. Play/Pause and Reset are built in."
                 ),
                 "concept": types.Schema(type=types.Type.STRING, description="Optional conceptual summary of the simulation."),
                 "replace_existing": types.Schema(type=types.Type.BOOLEAN, description="True only if replacing a previous simulation."),

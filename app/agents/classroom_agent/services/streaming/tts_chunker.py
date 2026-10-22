@@ -29,7 +29,7 @@ def extract_tts_text_chunks(
     if "[BOARD]" in tts_buffer.upper() and "[/BOARD]" not in tts_buffer.upper():
         return tts_buffer, text_chunks
 
-    pattern = r'([.!?](\s+|\n)|(?:\n\s*\n))'
+    pattern = r'([.!?؟。！？](\s+|\n)|(?:\n\s*\n))'
     match = re.search(pattern, tts_buffer)
     
     while match:
@@ -37,7 +37,7 @@ def extract_tts_text_chunks(
         chunk = tts_buffer[:split_idx].strip()
         
         # If chunk is too short (< 35 chars) and doesn't end with strong sentence punctuation, wait for more text
-        if len(chunk) < 35 and not (chunk and chunk[-1] in '.!?'):
+        if len(chunk) < 35 and not (chunk and chunk[-1] in '.!?؟。！？'):
             break
 
         tts_buffer = tts_buffer[split_idx:]

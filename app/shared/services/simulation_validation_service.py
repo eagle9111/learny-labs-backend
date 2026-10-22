@@ -13,6 +13,10 @@ def wrap_simulation_code(code: str) -> str:
 
 
 async def validate_simulation(code: str, controls: list[dict[str, Any]]) -> str | None:
+    if len(controls) > 2:
+        return 'Simplify the simulation to at most two essential controls. The host already provides Play/Pause and Reset.'
+    if sum(control.get('type') in {'action', 'button'} for control in controls) > 1:
+        return 'Use at most one custom action. Prefer built-in playback and one essential slider.'
     if len(code) > 100_000:
         return 'Simulation exceeds the supported code size.'
     if not re.search(r'\bctx\s*(?:\.\s*(?:fill|stroke|draw|putImageData|arc|rect)|\[)', code):

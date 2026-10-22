@@ -12,7 +12,7 @@ def get_code_node_tool() -> types.FunctionDeclaration:
             "Instead say 'look at the code', 'study this', or 'copy it to your own IDE/compiler'. "
             "RULES: Keep total code UNDER 50 lines. "
             "ONLY use this tool when the student EXPLICITLY asks to see code or the lesson is about programming. "
-            "Use at most 5 values/objects in simulation examples unless the student specifies more. "
+            "For simulations use render_simulation instead. Programming demos should illustrate one concept with at most two inputs and only essential working buttons. Use at most 5 values/objects unless the student specifies more. "
             "Keep the preview compact and avoid oversized panels or empty space. "
             "HTML/React previews must be responsive at 320px: use flexible widths, wrap controls, "
             "scale canvas to its container, and compute drawing positions from canvas dimensions. "
